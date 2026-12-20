@@ -122,7 +122,7 @@ pub fn transcribe_samples(samples: &[f32]) -> Result<Vec<Word>> {
                 continue;
             }
             let path = dir.join(format!("chunk{i}.wav"));
-            write_wav(&path, chunk)?;
+            std::fs::write(&path, wav(chunk)).with_context(|| format!("writing {}", path.display()))?;
             let offset = a as f64 / RATE * 1000.0;
             for mut w in recognize_file(&path)? {
                 w.start += offset;
@@ -137,7 +137,7 @@ pub fn transcribe_samples(samples: &[f32]) -> Result<Vec<Word>> {
     Ok(words)
 }
 
-fn write_wav(path: &Path, samples: &[f32]) -> Result<()> {
+pub(crate) fn wav(samples: &[f32]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut b = Vec::with_capacity(44 + data_len as usize);
     b.extend_from_slice(b"RIFF");
@@ -155,7 +155,7 @@ fn write_wav(path: &Path, samples: &[f32]) -> Result<()> {
     for s in samples {
         b.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
     }
-    std::fs::write(path, b).with_context(|| format!("writing {}", path.display()))
+    b
 }
 
 fn class(name: &str) -> Result<&'static AnyClass> {

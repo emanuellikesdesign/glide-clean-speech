@@ -186,6 +186,12 @@ enum Cmd {
         #[arg(long, default_value_t = 1500)]
         height: u32,
     },
+    /// Upload narration to Mistral and list possible cuts without editing.
+    Fillers {
+        project: PathBuf,
+        #[arg(long, required = true)]
+        dry_run: bool,
+    },
     /// Transcribe a project's microphone track into captions.
     Transcribe {
         project: PathBuf,
@@ -379,6 +385,12 @@ fn main() -> Result<()> {
                 println!("no content moves under masks");
             }
             Ok(())
+        }
+        Some(Cmd::Fillers { project, dry_run }) => {
+            if !dry_run {
+                bail!("fillers requires --dry-run");
+            }
+            glide::fillers::report(&Package::new(project))
         }
         Some(Cmd::Transcribe { project, engine }) => {
             let engine = glide::transcribe::Engine::parse(&engine).ok_or_else(|| anyhow::anyhow!("unknown engine {engine:?}"))?;

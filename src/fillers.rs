@@ -1,0 +1,313 @@
+//! Read-only inspection of raw narration. Keep cloud transcripts separate
+//! from editable captions, even when the same recording supplies both.
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+use crate::project::{Package, recording::Word};
+use crate::transcribe::{downsample, wav};
+
+// Transcribe 3 supports only segment timestamps.
+const MODEL: &str = "voxtral-mini-latest";
+const BIAS: [&str; 6] = ["uhmm", "uh", "um", "uhh", "like", "you know"];
+
+pub fn report(pkg: &Package) -> Result<()> {
+    let project = pkg.load_project()?;
+    let voices = &project.timeline.voiceovers;
+    if voices.is_empty() {
+        let rec = pkg.load_recording()?;
+        let mic = rec
+            .meta
+            .mic
+            .context("no voice-over or microphone track in this project")?;
+        inspect(pkg, &mic.file, mic.track, "microphone")?;
+    } else {
+        for vo in voices {
+            inspect(pkg, &vo.file, 0, &format!("voice-over {}", vo.id))?;
+        }
+    }
+    Ok(())
+}
+
+fn inspect(pkg: &Package, file: &str, track: usize, label: &str) -> Result<()> {
+    let root = pkg.root.canonicalize()?;
+    let path = pkg
+        .rec(file)
+        .canonicalize()
+        .context("cannot locate narration")?;
+    ensure!(
+        path.starts_with(root.join("recording")),
+        "voice file outside recording directory"
+    );
+    let mono = downsample(&crate::media::read_audio(&path, track)?);
+    ensure!(
+        mono.iter()
+            .any(|v| v.abs() > crate::export::audio::SILENT_PEAK),
+        "{label} is silent"
+    );
+    let audio = wav(&mono);
+    let dir = PathBuf::from(env::var_os("HOME").context("HOME is unset")?)
+        .join("Library/Caches/Glide/fillers");
+    let cache = cache_path(&dir, &root, &audio);
+    let words = cached_words(&cache, mono.len() as f64 / 16.0, || request(&audio))?;
+    println!("{label}: {} words (seconds from track start)", words.len());
+    for (i, w) in words.iter().enumerate() {
+        println!(
+            "{i:4}  {:.3}..{:.3}  {:?}",
+            w.start / 1000.,
+            w.end / 1000.,
+            w.text
+        );
+    }
+    let cuts = candidates(&words);
+    println!("{} candidate cuts (dry run)", cuts.len());
+    for (i, end, reason) in cuts {
+        let text = words[i..end]
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "{:.3}..{:.3}  {reason}: {text:?}",
+            words[i].start / 1000.,
+            words[end - 1].end / 1000.
+        );
+    }
+    Ok(())
+}
+
+fn cache_path(dir: &Path, project: &Path, audio: &[u8]) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(project.as_os_str().as_encoded_bytes());
+    hash.update(b"\0word\0");
+    hash.update(MODEL);
+    hash.update(BIAS.join("\0"));
+    hash.update(audio);
+    dir.join(format!("{:x}.json", hash.finalize()))
+}
+
+fn cached_words(
+    path: &Path,
+    duration_ms: f64,
+    fetch: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<Vec<Word>> {
+    if path.try_exists()? {
+        return parse(&fs::read(path)?, duration_ms).context("invalid cached Voxtral transcript");
+    }
+    let data = fetch()?;
+    let words = parse(&data, duration_ms)?;
+    let dir = path.parent().context("missing cache directory")?;
+    fs::create_dir_all(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    temp.write_all(&data)?;
+    temp.persist(path)?;
+    Ok(words)
+}
+
+fn request(audio: &[u8]) -> Result<Vec<u8>> {
+    let key = env::var("MISTRAL_API_KEY")
+        .ok()
+        .context("set MISTRAL_API_KEY to transcribe narration")?;
+    ensure!(
+        !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
+        "invalid MISTRAL_API_KEY"
+    );
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("voice.wav"), audio)?;
+    // Pass the authorization header through a pipe, never argv or curl diagnostics.
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.current_dir(dir.path())
+        .env_remove("MISTRAL_API_KEY")
+        .args([
+            "-q",
+            "--silent",
+            "--max-time",
+            "120",
+            "--connect-timeout",
+            "10",
+            "--header",
+            "@-",
+            "--write-out",
+            "%{http_code}",
+            "-F",
+            "file=@voice.wav;type=audio/wav",
+            "-F",
+            "timestamp_granularities=word",
+            "-F",
+            &format!("model={MODEL}"),
+        ]);
+    for hint in BIAS {
+        cmd.args(["-F", &format!("context_bias={hint}")]);
+    }
+    let mut child = cmd
+        .arg("https://api.mistral.ai/v1/audio/transcriptions")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let header = writeln!(child.stdin.take().unwrap(), "Authorization: Bearer {key}");
+    let output = child.wait_with_output()?;
+    header.context("could not send Mistral authorization")?;
+    ensure!(
+        output.status.success(),
+        "Mistral connection failed (curl {})",
+        output.status
+    );
+    let mut body = output.stdout;
+    ensure!(body.len() >= 3, "missing Mistral HTTP status");
+    let status = body.split_off(body.len() - 3);
+    ensure!(
+        status == b"200",
+        "Mistral transcription failed (HTTP {})",
+        String::from_utf8_lossy(&status)
+    );
+    Ok(body)
+}
+
+#[derive(Deserialize)]
+struct Response {
+    segments: Vec<Segment>,
+}
+
+#[derive(Deserialize)]
+struct Segment {
+    start: f64,
+    end: f64,
+    text: String,
+}
+
+fn parse(data: &[u8], duration_ms: f64) -> Result<Vec<Word>> {
+    let response: Response =
+        serde_json::from_slice(data).context("invalid Voxtral transcription")?;
+    ensure!(
+        !response.segments.is_empty(),
+        "Voxtral returned no timed words"
+    );
+    let mut words = Vec::new();
+    let mut previous = 0.;
+    for s in response.segments {
+        ensure!(
+            s.text.split_whitespace().count() == 1,
+            "Voxtral did not return individual word timestamps"
+        );
+        let (start, end) = (s.start * 1000., s.end * 1000.);
+        ensure!(
+            start >= previous && end > start && end <= duration_ms,
+            "invalid Voxtral word timing at index {}",
+            words.len()
+        );
+        words.push(Word {
+            start,
+            end,
+            text: s.text.trim().into(),
+        });
+        previous = end;
+    }
+    Ok(words)
+}
+
+// Half-open word ranges. Ambiguous phrases are for manual inspection only.
+fn candidates(words: &[Word]) -> Vec<(usize, usize, &'static str)> {
+    let tokens: Vec<_> = words
+        .iter()
+        .map(|w| {
+            w.text
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .collect();
+    let mut cuts = vec![];
+    let mut i = 0;
+    while i < tokens.len() {
+        let rest = &tokens[i..];
+        let repeat = (1..=4.min(rest.len() / 2))
+            .rev()
+            .find(|&n| rest[..n] == rest[n..2 * n]);
+        let (n, reason) = match (rest[0].as_str(), repeat) {
+            ("", _) => {
+                i += 1;
+                continue;
+            }
+            (_, Some(n)) => (n, "repeat"),
+            ("uhmm" | "uh" | "um" | "umm" | "uhh", _) => (1, "filler"),
+            ("like", _) => (1, "possible filler"),
+            ("you", _) if rest.get(1).is_some_and(|s| s == "know") => (2, "possible filler"),
+            _ if words[i].text.ends_with(['-', '—']) => (1, "possible restart"),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        cuts.push((i, i + n, reason));
+        i += n;
+    }
+    cuts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &[u8] = br#"{"segments":[
+        {"start":0.1,"end":0.3,"text":" Um,"},
+        {"start":0.4,"end":0.6,"text":"go"}
+    ]}"#;
+
+    #[test]
+    fn converts_seconds_and_rejects_unusable_times() {
+        let words = parse(SAMPLE, 600.).unwrap();
+        assert_eq!((words[0].start, words[0].end), (100., 300.));
+        assert_eq!(candidates(&words), [(0, 1, "filler")]);
+        assert!(parse(SAMPLE, 500.).is_err());
+        for data in [
+            r#"{"segments":[]}"#,
+            r#"{"segments":[{"text":"Um go","start":0,"end":1}]}"#,
+            r#"{"segments":[{"text":"go","start":1,"end":1}]}"#,
+            r#"{"segments":[{"text":"go","start":0,"end":1},{"text":"on","start":0.9,"end":2}]}"#,
+        ] {
+            assert!(parse(data.as_bytes(), 2000.).is_err());
+        }
+    }
+
+    #[test]
+    fn flags_only_the_first_copy_and_labels_uncertain_words() {
+        let words = "I- we can we can you know start."
+            .split_whitespace()
+            .map(|s| Word {
+                text: s.into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            candidates(&words),
+            [
+                (0, 1, "possible restart"),
+                (1, 3, "repeat"),
+                (5, 7, "possible filler")
+            ]
+        );
+        assert!(candidates(&words[3..5]).is_empty());
+    }
+
+    #[test]
+    fn caches_only_valid_results_by_project_and_audio() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = |project: &str, audio: &[u8]| cache_path(temp.path(), Path::new(project), audio);
+        let path = key("one", b"audio");
+        assert_ne!(path, key("two", b"audio"));
+        assert_ne!(path, key("one", b"changed"));
+        assert!(cached_words(&path, 600., || anyhow::bail!("offline")).is_err());
+        assert!(cached_words(&path, 600., || Ok(vec![])).is_err());
+        assert!(!path.exists());
+        let first = cached_words(&path, 600., || Ok(SAMPLE.into())).unwrap();
+        assert_eq!(
+            first,
+            cached_words(&path, 600., || panic!("unexpected request")).unwrap()
+        );
+    }
+}

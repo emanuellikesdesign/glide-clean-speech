@@ -15,6 +15,7 @@ pub mod media;
 pub mod export;
 pub mod recorder;
 pub mod transcribe;
+pub mod fillers;
 pub mod exposure;
 pub mod audiocheck;
 pub mod whisper;

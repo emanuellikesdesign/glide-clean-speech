@@ -103,6 +103,26 @@ scripts/selftest.sh --audio         # just the audio round trip
 scripts/bench.sh                    # performance measurements
 ```
 
+### Inspect possible speech cuts (experimental)
+
+Set `MISTRAL_API_KEY` in the shell environment, then run:
+
+```sh
+dist/glide fillers Project.glide --dry-run
+```
+
+This sends each full voice-over, or the full microphone track if there are
+no voice-overs, to Mistral for transcription. It includes trimmed audio.
+It prints word times and tentative cuts in seconds from each track's start.
+Review ambiguous phrases such as “like” and “you know” in context.
+The project and captions stay unchanged. Successful responses are cached
+per project and audio content in `~/Library/Caches/Glide/fillers/`.
+Delete that folder to clear the transcripts.
+
+The experiment uses `voxtral-mini-latest` for word timestamps. Mistral
+lists this model for retirement on April 30, 2027. Voxtral Transcribe 3
+currently provides only segment timestamps.
+
 ## Layout
 
 - `src/engine` — pure, tested model of every frame: springs, deterministic
