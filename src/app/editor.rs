@@ -735,7 +735,8 @@ impl Editor {
 
     fn presets_menu(&mut self, ui: &mut Ui) {
         use crate::project::presets;
-        ui.menu_button("Presets", |ui| {
+        let button = egui::Button::new("Presets      ").frame_when_inactive(false).min_size(vec2(0., theme::CONTROL_H));
+        let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(220.0);
             let list = presets::list();
             let default = presets::default_name();
@@ -796,9 +797,10 @@ impl Editor {
                 });
             }
         });
+        super::home::chevron(ui, &response);
+        response.on_hover_text("Apply or save a style preset");
     }
 
-    /// Draw the editor. `back` is set when the user leaves for the library.
     /// The editor window. `chrome` draws the app-level title-bar controls
     /// (Back, the title with recent recordings, Record) and collects their
     /// action.
@@ -810,26 +812,34 @@ impl Editor {
         // Toolbar.
         egui::Panel::top("editor-toolbar")
             .exact_size(theme::TOOLBAR_H)
-            .frame(egui::Frame::new().fill(p.window).inner_margin(egui::Margin { left: theme::toolbar_left(), right: 12, top: 0, bottom: 0 }))
+            .frame(egui::Frame::new().fill(p.window).inner_margin(egui::Margin { left: theme::toolbar_left(), right: theme::PANEL_INSET, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 super::toolbar_drag(ui);
                 ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+                    let divider = |ui: &mut Ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(24., 18.), Sense::hover());
+                        ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1., p.separator));
+                    };
                     chrome.title_left(ui, &self.project.name, Some(&self.package.root));
+                    divider(ui);
+                    if widgets::icon_button(ui, widgets::Icon::Undo, !self.undo.is_empty()).on_hover_text("Undo ⌘Z").clicked() {
+                        self.undo();
+                    }
+                    if widgets::icon_button(ui, widgets::Icon::Redo, !self.redo.is_empty()).on_hover_text("Redo ⇧⌘Z").clicked() {
+                        self.redo();
+                    }
+                    ui.add_space(theme::DETAIL_GAP);
+                    self.presets_menu(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::primary(ui, "Export").clicked() {
+                        if widgets::primary_sized(ui, "Export", vec2(76., theme::CONTROL_H)).clicked() {
                             self.export.open = true;
                         }
-                        ui.add_enabled_ui(self.voice.is_none(), super::key_settings::button);
-                        ui.add_space(6.0);
-                        self.presets_menu(ui);
-                        ui.add_space(4.0);
-                        if widgets::icon_button(ui, widgets::Icon::Redo, !self.redo.is_empty()).on_hover_text("Redo ⇧⌘Z").clicked() {
-                            self.redo();
-                        }
-                        if widgets::icon_button(ui, widgets::Icon::Undo, !self.undo.is_empty()).on_hover_text("Undo ⌘Z").clicked() {
-                            self.undo();
-                        }
-                        ui.add_space(10.0);
+                        ui.add_space(theme::ROW_GAP);
+                        ui.add_enabled_ui(self.voice.is_none(), |ui| {
+                            super::key_settings::request_on_click(widgets::icon_button(ui, widgets::Icon::Settings, true));
+                        });
+                        divider(ui);
                         chrome.record_controls(ui);
                     });
                 });

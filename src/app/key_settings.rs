@@ -18,12 +18,13 @@ fn request_id() -> Id {
 }
 
 pub fn button(ui: &mut Ui) {
-    if ui
-        .button("Settings")
-        .on_hover_text("Mistral API key  ⌘,")
-        .clicked()
-    {
-        ui.ctx().data_mut(|d| d.insert_temp(request_id(), true));
+    request_on_click(ui.button("Settings"));
+}
+
+pub fn request_on_click(response: egui::Response) {
+    let response = response.on_hover_text("Settings · Mistral API key  ⌘,");
+    if response.clicked() {
+        response.ctx.data_mut(|d| d.insert_temp(request_id(), true));
     }
 }
 

@@ -31,16 +31,22 @@
 <div class="editor">
 	<div class="toolbar">
 		<TrafficLights />
-		<span class="button">‹ Back</span>
+		<svg class="back" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 2 5 8l6 6" /></svg>
 		<span class="button title">Product tour <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
-		<span class="spacer"></span>
-		<span class="button record"><i></i>Record</span>
-		<span class="button">Window <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
+		<span class="divider"></span>
 		<span class="icons">
 			<svg viewBox="0 0 16 16"><path d="M6 4.5 3 7.5l3 3M3.5 7.5h6a3 3 0 0 1 0 6H8" /></svg>
 			<svg viewBox="0 0 16 16"><path d="M10 4.5l3 3-3 3M12.5 7.5h-6a3 3 0 0 0 0 6H8" /></svg>
 		</span>
-		<span class="button">Presets</span>
+		<span class="button">Presets <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
+		<span class="spacer"></span>
+		<span class="button record"><i></i>Record Window <span><svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span></span>
+		<span class="divider"></span>
+		<svg class="settings" viewBox="0 0 20 20" aria-hidden="true">
+			<circle cx="10" cy="10" r="2.5" />
+			<circle cx="10" cy="10" r="6.5" />
+			<path d="M10 1v3m0 12v3M1 10h3m12 0h3M3.6 3.6l2 2m8.8 8.8 2 2M3.6 16.4l2-2m8.8-8.8 2-2" />
+		</svg>
 		<span class={['primary', { pressed: pressed === 'export' }]} data-target="export">Export</span>
 	</div>
 
@@ -120,9 +126,9 @@
 		inset: 0 0 auto;
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 4px;
 		height: 40px;
-		padding: 0 12px 0 88px;
+		padding: 0 20px 0 88px;
 		border-bottom: 1px solid var(--separator);
 	}
 
@@ -131,11 +137,9 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		height: 24px;
+		height: 30px;
 		padding: 0 9px;
 		border-radius: 6px;
-		background: var(--control);
-		box-shadow: inset 0 0 0 0.5px var(--control-edge);
 		white-space: nowrap;
 	}
 
@@ -155,9 +159,31 @@
 		flex: 1;
 	}
 
+	.back, .settings {
+		width: 30px;
+		height: 18px;
+		stroke-width: 1.7;
+		stroke-linejoin: round;
+	}
+
+	.divider {
+		width: 1px;
+		height: 18px;
+		margin: 0 11.5px;
+		background: var(--separator);
+	}
+
 	.record {
-		color: var(--record);
-		font-weight: 600;
+		background: var(--control);
+		padding-right: 0;
+	}
+
+	.record span {
+		display: grid;
+		place-items: center;
+		width: 30px;
+		height: 100%;
+		border-left: 1px solid var(--window);
 	}
 
 	.record i {
@@ -170,11 +196,11 @@
 	.icons {
 		display: flex;
 		gap: 4px;
-		margin: 0 4px 0 6px;
+		margin-right: 4px;
 	}
 
 	.icons svg {
-		width: 26px;
+		width: 30px;
 		height: 16px;
 		stroke: var(--tertiary);
 		stroke-width: 1.5;
@@ -183,7 +209,9 @@
 	}
 
 	.primary {
-		margin-left: 2px;
+		margin-left: 8px;
+		width: 76px;
+		justify-content: center;
 		background: var(--accent);
 		box-shadow: none;
 		color: #fff;

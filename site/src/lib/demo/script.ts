@@ -38,7 +38,7 @@ export const TARGETS = {
 	swatches: { x: 1045.5, y: 229, step: 57 },
 	padding: { x: 1204, y: 378 },
 	roundness: { x: 1204, y: 442 },
-	export: { x: 1278.4, y: 19.5 },
+	export: { x: 1262, y: 19.5 },
 	go: { x: 803.7, y: 392 }
 };
 

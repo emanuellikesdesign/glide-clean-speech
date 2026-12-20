@@ -776,7 +776,7 @@ fn recent_list(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
 
 /// A small down chevron at the right end of a menu button (Inter has no ▾;
 /// the label leaves room for it).
-fn chevron(ui: &Ui, r: &egui::Response) {
+pub(super) fn chevron(ui: &Ui, r: &egui::Response) {
     let c = egui::pos2(r.rect.right() - 13.0, r.rect.center().y + 1.0);
     let stroke = Stroke::new(1.5, pal(ui).secondary);
     ui.painter().line_segment([c + vec2(-4.0, -2.5), c], stroke);
@@ -802,26 +802,42 @@ impl Chrome<'_> {
 
     /// Back, then the title, which opens recent recordings.
     pub fn title_left(&mut self, ui: &mut Ui, title: &str, open: Option<&Path>) {
-        if open.is_some() && ui.button("‹ Back").on_hover_text("Close this recording and set up a new one").clicked() {
+        if open.is_some() && widgets::icon_button(ui, widgets::Icon::Back, true).on_hover_text("Back to recording setup").clicked() {
             self.set(Action::Back);
         }
-        ui.add_space(8.0);
         let dir = self.settings.dir();
         let mut a = Action::None;
-        let r = ui.menu_button(RichText::new(format!("{title}      ")).font(theme::semibold(theme::BODY)), |ui| {
+        let font = theme::semibold(theme::BODY);
+        let text = if open.is_some() {
+            // Reserve room for editing and recording controls at the minimum window width.
+            let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font, pal(ui).text);
+            job.wrap.max_width = (ui.available_width() - 640.0).clamp(120.0, 360.0);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            egui::Button::new((galley, "    ")).frame_when_inactive(false).min_size(vec2(0., theme::CONTROL_H))
+        } else {
+            ui.add_space(8.);
+            egui::Button::new(RichText::new(format!("{title}      ")).font(font))
+        };
+        let (r, _) = egui::containers::menu::MenuButton::from_button(text).ui(ui, |ui| {
             a = recents(ui, self.projects, self.thumbs, open, &dir);
         });
-        chevron(ui, &r.response);
-        r.response.on_hover_text("Recent recordings");
+        chevron(ui, &r);
+        r.on_hover_text(if open.is_some() { format!("{title}\nRecent recordings") } else { "Recent recordings".into() });
         self.set(a);
     }
 
-    /// Compact record controls: Record now, and a menu for the source and
-    /// audio/camera (laid out right to left, so Record comes last).
+    /// The main button records immediately. Its chevron edits the next capture.
     pub fn record_controls(&mut self, ui: &mut Ui) {
         let s = &mut *self.settings;
         let mut a = Action::None;
-        let r = ui.menu_button(format!("{}      ", source_name(s.source)), |ui| {
+        ui.spacing_mut().item_spacing.x = 1.;
+        let source = source_name(s.source);
+        let menu = egui::Button::new("").min_size(vec2(30., theme::CONTROL_H))
+            .corner_radius(egui::CornerRadius { ne: 7, se: 7, ..Default::default() });
+        let (r, _) = egui::containers::menu::MenuButton::from_button(menu).ui(ui, |ui| {
+            ui.label(RichText::new("Next recording").font(theme::semibold(theme::BODY)));
             for k in [SourceKind::Display, SourceKind::Window, SourceKind::Area, SourceKind::Device] {
                 if ui.selectable_label(s.source == k, source_name(k)).clicked() {
                     s.source = k;
@@ -836,10 +852,15 @@ impl Chrome<'_> {
                 a = Action::Back;
             }
         });
-        chevron(ui, &r.response);
-        r.response.on_hover_text("What to record");
-        let rec = egui::Button::new(RichText::new("●  Record").color(Color32::from_rgb(255, 69, 58)).font(theme::semibold(theme::BODY)));
-        if ui.add(rec).on_hover_text(format!("{}  ({})", source_summary(s, self.devices), s.hotkeys.record_label())).clicked() {
+        let c = r.rect.center();
+        ui.painter().add(egui::Shape::line(vec![c + vec2(-4., -2.), c + vec2(0., 2.), c + vec2(4., -2.)], Stroke::new(1.5, pal(ui).secondary)));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Recording options"));
+        r.on_hover_text("Recording options");
+        let rec = egui::Button::new(format!("     Record {source}")).min_size(vec2(0., theme::CONTROL_H))
+            .corner_radius(egui::CornerRadius { nw: 7, sw: 7, ..Default::default() });
+        let response = ui.add(rec);
+        ui.painter().circle_filled(response.rect.left_center() + vec2(12., 0.), 4., RED);
+        if response.on_hover_text(format!("{}  ({})", source_summary(s, self.devices), s.hotkeys.record_label())).clicked() {
             a = Action::Record;
         }
         self.set(a);
@@ -1166,6 +1187,38 @@ mod tests {
 
     fn win(id: u32, label: &str) -> WindowEntry {
         WindowEntry { id, label: label.into(), size: (800.0, 600.0), display: (1440.0, 900.0) }
+    }
+
+    #[test]
+    fn editor_title_leaves_room_for_capture_and_editing() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx);
+        let mut settings = Settings { source: SourceKind::Device, ..Default::default() };
+        let mut devices = Devices::default();
+        let mut thumbs = Thumbs::default();
+        let mut chrome = Chrome { settings: &mut settings, devices: &mut devices, projects: &[], thumbs: &mut thumbs, action: Action::None };
+        let width = 980. - theme::TRAFFIC_LIGHTS_W - f32::from(theme::PANEL_INSET);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, theme::TOOLBAR_H))),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+                chrome.title_left(ui, &"Long recording name ".repeat(20), Some(Path::new("test.glide")));
+                // Divider, history buttons, presets and a draggable gap.
+                ui.add_space(220.);
+                let left = ui.cursor().left();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Export, Settings and divider.
+                    ui.add_space(150.);
+                    chrome.record_controls(ui);
+                    assert!(ui.cursor().right() >= left, "controls overlap: {} < {left}", ui.cursor().right());
+                    assert!(ui.min_rect().height() <= theme::TOOLBAR_H);
+                });
+            });
+        });
     }
 
     #[test]

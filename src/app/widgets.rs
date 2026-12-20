@@ -233,12 +233,16 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
 
 /// Primary (accent) button.
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
+    primary_sized(ui, text, vec2(0., 26.))
+}
+
+pub fn primary_sized(ui: &mut Ui, text: &str, size: egui::Vec2) -> Response {
     ui.add(
         egui::Button::new(RichText::new(text).color(Color32::WHITE).font(theme::semibold(theme::BODY)))
             .fill(theme::accent())
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(7))
-            .min_size(vec2(0.0, 26.0)),
+            .min_size(size),
     )
 }
 
@@ -281,6 +285,8 @@ pub fn fmt_time(ms: f64) -> String {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
+    Back,
+    Settings,
     Undo,
     Redo,
     Restart,
@@ -291,8 +297,17 @@ pub enum Icon {
 
 /// Small borderless toolbar button with a vector icon (Inter has no arrows).
 pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
+    let toolbar = matches!(icon, Icon::Back | Icon::Settings | Icon::Undo | Icon::Redo);
+    let size = if toolbar { vec2(theme::CONTROL_H, theme::CONTROL_H) } else { vec2(26.0, 22.0) };
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let p = pal(ui);
+    if toolbar {
+        let label = match icon { Icon::Back => "Back to recording setup", Icon::Settings => "Settings", Icon::Undo => "Undo", _ => "Redo" };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled && ui.is_enabled(), label));
+        if resp.has_focus() {
+            ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+        }
+    }
     if enabled && resp.hovered() {
         let fill = if resp.is_pointer_button_down_on() { p.pressed } else { p.hover };
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
@@ -311,6 +326,18 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
     };
     use std::f32::consts::PI;
     match icon {
+        Icon::Back => {
+            painter.add(egui::Shape::line(vec![c + vec2(3., -6.), c + vec2(-3., 0.), c + vec2(3., 6.)], Stroke::new(2., color)));
+        }
+        Icon::Settings => {
+            let teeth = (0..8).flat_map(|i| {
+                [(-0.25, 6.), (-0.16, 8.), (0.16, 8.), (0.25, 6.)].map(|(offset, radius)| {
+                    c + egui::Vec2::angled((i as f32 + offset) * PI / 4.) * radius
+                })
+            }).collect();
+            painter.add(egui::Shape::closed_line(teeth, stroke));
+            painter.circle_stroke(c, 2.5, stroke);
+        }
         Icon::Undo | Icon::Redo => {
             let flip = if icon == Icon::Redo { -1.0 } else { 1.0 };
             let mut pts = vec![egui::pos2(c.x + flip * 5.5, c.y + 5.0)];
