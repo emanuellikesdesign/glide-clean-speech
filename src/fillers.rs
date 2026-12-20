@@ -15,7 +15,8 @@ use crate::transcribe::{downsample, wav};
 
 // Transcribe 3 supports only segment timestamps.
 const MODEL: &str = "voxtral-mini-latest";
-const BIAS: [&str; 6] = ["uhmm", "uh", "um", "uhh", "like", "you know"];
+// Voxtral 2 rejects whitespace inside a multipart context_bias entry.
+const BIAS: [&str; 6] = ["uhmm", "uh", "um", "uhh", "like", "you_know"];
 
 pub fn report(pkg: &Package) -> Result<()> {
     let project = pkg.load_project()?;
@@ -57,6 +58,10 @@ fn inspect(pkg: &Package, file: &str, track: usize, label: &str) -> Result<()> {
     let cache = cache_path(&dir, &root, &audio);
     let words = cached_words(&cache, mono.len() as f64 / 16.0, || request(&audio))?;
     println!("{label}: {} words (seconds from track start)", words.len());
+    let points = words.iter().filter(|w| w.start == w.end).count();
+    if points > 0 {
+        println!("{points} zero-duration words excluded from candidate cuts");
+    }
     for (i, w) in words.iter().enumerate() {
         println!(
             "{i:4}  {:.3}..{:.3}  {:?}",
@@ -197,7 +202,7 @@ fn parse(data: &[u8], duration_ms: f64) -> Result<Vec<Word>> {
         );
         let (start, end) = (s.start * 1000., s.end * 1000.);
         ensure!(
-            start >= previous && end > start && end <= duration_ms,
+            start >= previous && end >= start && end <= duration_ms,
             "invalid Voxtral word timing at index {}",
             words.len()
         );
@@ -235,7 +240,7 @@ fn candidates(words: &[Word]) -> Vec<(usize, usize, &'static str)> {
             }
             (_, Some(n)) => (n, "repeat"),
             ("uhmm" | "uh" | "um" | "umm" | "uhh", _) => (1, "filler"),
-            ("like", _) => (1, "possible filler"),
+            ("like" | "you_know", _) => (1, "possible filler"),
             ("you", _) if rest.get(1).is_some_and(|s| s == "know") => (2, "possible filler"),
             _ if words[i].text.ends_with(['-', '—']) => (1, "possible restart"),
             _ => {
@@ -243,7 +248,9 @@ fn candidates(words: &[Word]) -> Vec<(usize, usize, &'static str)> {
                 continue;
             }
         };
-        cuts.push((i, i + n, reason));
+        if words[i..i + n].iter().all(|w| w.end > w.start) {
+            cuts.push((i, i + n, reason));
+        }
         i += n;
     }
     cuts
@@ -267,7 +274,7 @@ mod tests {
         for data in [
             r#"{"segments":[]}"#,
             r#"{"segments":[{"text":"Um go","start":0,"end":1}]}"#,
-            r#"{"segments":[{"text":"go","start":1,"end":1}]}"#,
+            r#"{"segments":[{"text":"go","start":1,"end":0.9}]}"#,
             r#"{"segments":[{"text":"go","start":0,"end":1},{"text":"on","start":0.9,"end":2}]}"#,
         ] {
             assert!(parse(data.as_bytes(), 2000.).is_err());
@@ -275,12 +282,28 @@ mod tests {
     }
 
     #[test]
+    fn point_timestamps_preserve_context_without_proposing_empty_cuts() {
+        let words = parse(
+            br#"{"segments":[
+            {"text":"um","start":0.4,"end":0.4},
+            {"text":" you_know,","start":0.6,"end":1.0}
+        ]}"#,
+            1000.,
+        )
+        .unwrap();
+        assert_eq!(words.len(), 2);
+        assert_eq!(candidates(&words), [(1, 2, "possible filler")]);
+    }
+
+    #[test]
     fn flags_only_the_first_copy_and_labels_uncertain_words() {
         let words = "I- we can we can you know start."
             .split_whitespace()
-            .map(|s| Word {
+            .enumerate()
+            .map(|(i, s)| Word {
                 text: s.into(),
-                ..Default::default()
+                start: i as f64 * 100.,
+                end: i as f64 * 100. + 100.,
             })
             .collect::<Vec<_>>();
         assert_eq!(
