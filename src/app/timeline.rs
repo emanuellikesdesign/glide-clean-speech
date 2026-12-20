@@ -14,6 +14,7 @@ const GAP: f32 = 6.0;
 const EDGE: f32 = 7.0;
 /// Row of "data may be visible" warnings above the masks (only when any).
 const WARN_H: f32 = 20.0;
+const SPEECH_H: f32 = 24.0;
 
 /// Ranges where content under a mask moved, in playback ms (cut parts
 /// don't show).
@@ -29,7 +30,12 @@ fn warnings(ed: &Editor) -> Vec<(crate::exposure::Exposure, f64, f64)> {
 
 /// Extra height the timeline needs right now.
 pub fn extra_height(ed: &Editor) -> f32 {
-    if warnings(ed).is_empty() { 0.0 } else { WARN_H + GAP }
+    let warnings = if warnings(ed).is_empty() { 0.0 } else { WARN_H + GAP };
+    warnings + speech_height(ed)
+}
+
+fn speech_height(ed: &Editor) -> f32 {
+    if ed.project.timeline.speech.is_empty() { 0.0 } else { SPEECH_H + GAP }
 }
 
 #[derive(Clone, Copy)]
@@ -122,7 +128,8 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let tracks = if has_cam { 4 } else { 3 };
     let warns = warnings(ed);
     let extra = if warns.is_empty() { 0.0 } else { WARN_H + GAP };
-    let height = RULER_H + tracks as f32 * (TRACK_H + GAP) + 4.0 + extra;
+    let speech_h = speech_height(ed);
+    let height = RULER_H + tracks as f32 * (TRACK_H + GAP) + 4.0 + extra + speech_h;
     let dur = ed.duration().max(1.0);
     let width = (dur as f32 / 1000.0 * ed.px_per_sec).max(ui.available_width() - 4.0);
     let drag_id = ui.id().with("timeline-drag");
@@ -147,7 +154,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
 
         let track = |i: usize| {
             let below_warnings = if i >= 2 { extra } else { 0.0 };
-            Rect::from_min_size(pos2(rect.left(), rect.top() + RULER_H + 2.0 + i as f32 * (TRACK_H + GAP) + below_warnings), vec2(width, TRACK_H))
+            Rect::from_min_size(pos2(rect.left(), rect.top() + RULER_H + 2.0 + speech_h + i as f32 * (TRACK_H + GAP) + below_warnings), vec2(width, TRACK_H))
         };
         let clip_row = track(0);
         let zoom_row = track(1);
@@ -161,6 +168,40 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let mut drag: Option<Drag> = ui.data(|d| d.get_temp(drag_id));
         let mut hover_cursor = None;
+        let mut speech_action = None;
+        if speech_h > 0.0 {
+            use super::speech::Action;
+            let row = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width,SPEECH_H));
+            painter.rect_filled(row, CornerRadius::same(6), track_bg);
+            let tl = &ed.project.timeline;
+            let mut marks: Vec<_> = tl.speech.iter().enumerate().map(|(i,m)|
+                (i, m, x_of(m.playback(tl, &map)))
+            ).collect();
+            marks.sort_by(|a,b|a.2.total_cmp(&b.2));
+            for (k, &(i, mark, x)) in marks.iter().enumerate() {
+                let next = marks.get(k+1).map_or(rect.right(), |m| m.2);
+                let w = (next - x - 5.).clamp(21., 116.);
+                let left = (x-1.).clamp(rect.left(), (rect.right()-w).max(rect.left()));
+                let r = Rect::from_min_size(pos2(left,row.top()+1.),vec2(w,22.));
+                let resp = ui.interact(r,ui.id().with(("speech-cut",i)),Sense::click())
+                    .on_hover_text(format!("{} · {:.2} s\nClick to listen · Right-click to restore",mark.words,mark.saved_ms(tl)/1000.));
+                let active = ed.speech.focus == Some(i) || resp.hovered();
+                let color = theme::accent();
+                painter.line_segment([pos2(x,row.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,color));
+                painter.rect_filled(r,CornerRadius::same(5),if active {color} else {color.gamma_multiply(0.25)});
+                let ink = if active {Color32::WHITE} else {p.text};
+                painter.text(pos2(r.left()+10.,r.center().y),egui::Align2::CENTER_CENTER,format!("{}",i+1),theme::semibold(11.),ink);
+                if w >= 45. {
+                    let label = mark.words.split_whitespace().next().unwrap_or("");
+                    let suffix = if mark.words.contains(' ') { "…" } else { "" };
+                    painter.with_clip_rect(r.shrink(3.)).text(pos2(r.left()+22.,r.center().y), egui::Align2::LEFT_CENTER,
+                        format!("{label}{suffix}  −{:.1}s",mark.saved_ms(tl)/1000.),theme::semibold(11.),ink);
+                }
+                if resp.hovered() { hover_cursor = Some(egui::CursorIcon::PointingHand); }
+                if resp.clicked() { speech_action = Some(Action::Listen(i)); }
+                if resp.secondary_clicked() { speech_action = Some(Action::Restore(i)); }
+            }
+        }
 
         // Clip track: one block per kept slice.
         for l in &map.links {
@@ -527,7 +568,9 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             theme::accent(),
             Stroke::NONE,
         ));
-        if ed.is_playing() {
+        if let Some(action)=speech_action { super::speech::perform(ed,action); }
+        if ed.is_playing() || ed.speech.scroll_timeline {
+            ed.speech.scroll_timeline=false;
             ui.scroll_to_rect(Rect::from_center_size(pos2(x, rect.center().y), vec2(200.0, 10.0)), None);
         }
     });

@@ -58,7 +58,7 @@ fn inspect(
     let audio = wav(&mono);
     let dir = cache_dir()?;
     if let Some(model) = selector {
-        selection(&dir, &root, &audio, model, Some(label))?;
+        selection(&dir, &root, &audio, model, Some(label), &|| false)?;
         return Ok(());
     }
     let cache = cache_path(&dir, &root, &audio);
@@ -304,7 +304,9 @@ fn selection(
     audio: &[u8],
     model: &str,
     report: Option<&str>,
+    canceled: &dyn Fn() -> bool,
 ) -> Result<Selected> {
+    ensure!(!canceled(), "cleanup canceled");
     let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause, hesitation sound, repeated word, partial word, stutter and abandoned phrase exactly where heard. Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
     let text = chat(
         dir,
@@ -331,6 +333,7 @@ fn selection(
             continue;
         };
         let (used, answer) = with_backup(model, |name| {
+            ensure!(!canceled(), "cleanup canceled");
             body["model"] = json!(name);
             chat(dir, root, body.clone())
         })
@@ -371,6 +374,7 @@ fn selection(
 }
 
 mod alignment;
+pub(crate) use alignment::prepare_until;
 pub use alignment::{Draft, prepare};
 
 #[derive(Deserialize)]

@@ -39,5 +39,13 @@ fn dry_run_leaves_the_project_and_captions_intact_without_a_key() {
     run(&["--dry-run"], "MISTRAL_API_KEY");
     run(&["--dry-run", "--select"], "MISTRAL_API_KEY");
     run(&["--dry-run", "--align"], "MISTRAL_API_KEY");
+    let failed = Command::new(env!("CARGO_BIN_EXE_glide"))
+        .env_remove("MISTRAL_API_KEY")
+        .arg("clean")
+        .arg(&pkg.root)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("MISTRAL_API_KEY"));
     assert_eq!(before, snapshot());
 }

@@ -673,6 +673,15 @@ impl VoiceOver {
     }
 }
 
+/// One removable speech edit. Coordinates refer to the original track.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeechMark {
+    pub voice_id: Option<u64>,
+    pub start: f64,
+    pub end: f64,
+    pub words: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timeline {
@@ -681,6 +690,8 @@ pub struct Timeline {
     pub layouts: Vec<LayoutRange>,
     pub masks: Vec<Mask>,
     pub voiceovers: Vec<VoiceOver>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub speech: Vec<SpeechMark>,
     next_id: u64,
 }
 

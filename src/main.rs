@@ -186,6 +186,16 @@ enum Cmd {
         #[arg(long, default_value_t = 1500)]
         height: u32,
     },
+    /// Remove fillers and save reviewable speech edits. Sends narration to Mistral.
+    Clean {
+        project: PathBuf,
+        /// Selection model (defaults to Ministral 3B).
+        #[arg(long, conflicts_with = "restore")]
+        model: Option<String>,
+        /// Restore the remaining speech cuts locally.
+        #[arg(long)]
+        restore: bool,
+    },
     /// Upload narration to Mistral and list possible cuts without editing.
     Fillers {
         project: PathBuf,
@@ -395,6 +405,9 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Clean { project, model, restore }) => {
+            clean(&Package::new(project), model.as_deref().unwrap_or(glide::fillers::DEFAULT_SELECTOR), restore)
+        }
         Some(Cmd::Fillers { project, dry_run, select, align, model }) => {
             if !dry_run {
                 bail!("fillers requires --dry-run");
@@ -423,6 +436,44 @@ fn main() -> Result<()> {
         }
         None => glide::app::run(None),
     }
+}
+
+fn clean(pkg: &Package, model: &str, restore: bool) -> Result<()> {
+    use glide::engine::cleanup::review;
+    let base = pkg.load_project()?;
+    let mut edited = if restore {
+        let mut draft = base.clone();
+        let duration = pkg.load_recording()?.meta.duration_ms;
+        if draft.timeline.speech.is_empty() {
+            println!("No speech cuts to restore.");
+            return Ok(());
+        }
+        review::restore_all(&mut draft.timeline, duration)?;
+        draft
+    } else {
+        if !base.timeline.speech.is_empty() {
+            println!("Already cleaned: {}", review::summary(&base.timeline));
+            return Ok(());
+        }
+        let draft = glide::fillers::prepare(pkg, &base, model)?;
+        for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
+        if draft.cuts.is_empty() {
+            println!("No safe cuts found. Project unchanged.");
+            return Ok(());
+        }
+        draft.project
+    };
+    if pkg.load_project()? != base {
+        bail!("Project changed during cleanup. Close the editor and retry.");
+    }
+    edited.updated_ms = glide::recorder::now_ms();
+    pkg.save_project(&edited)?;
+    if restore {
+        println!("Restored {} speech cuts.", base.timeline.speech.len());
+    } else {
+        println!("{}", review::summary(&edited.timeline));
+    }
+    Ok(())
 }
 
 type Loaded = (glide::project::model::Project, glide::project::recording::Recording, Option<PathBuf>);

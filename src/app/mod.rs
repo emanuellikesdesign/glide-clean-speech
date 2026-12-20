@@ -13,6 +13,7 @@ pub mod menubar;
 pub mod player;
 pub mod preview;
 pub mod snapshot;
+pub mod speech;
 pub mod theme;
 pub mod timeline;
 pub mod updater;

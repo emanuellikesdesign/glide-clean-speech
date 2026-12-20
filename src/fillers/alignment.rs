@@ -2,7 +2,11 @@
 use super::{Selected, cache_dir, read_track, selection};
 use crate::engine::cleanup::cuts::{self, Cut};
 use crate::engine::timemap::TimeMap;
-use crate::project::{Package, model::Project, recording::Word};
+use crate::project::{
+    Package,
+    model::{Project, SpeechMark},
+    recording::Word,
+};
 use crate::transcribe::{downsample, wav};
 use anyhow::{Context, Result, ensure};
 use std::path::PathBuf;
@@ -56,7 +60,20 @@ fn align(audio: &[u8], selected: &Selected) -> Result<Vec<(f64, f64, bool)>> {
 }
 
 pub fn prepare(pkg: &Package, base: &Project, model: &str) -> Result<Draft> {
+    prepare_until(pkg, base, model, &|| false)
+}
+
+pub(crate) fn prepare_until(
+    pkg: &Package,
+    base: &Project,
+    model: &str,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Draft> {
     ensure!(!model.trim().is_empty(), "missing selection model name");
+    ensure!(
+        base.timeline.speech.is_empty(),
+        "speech cleanup is already applied"
+    );
     let root = pkg.root.canonicalize()?;
     let dir = cache_dir()?;
     let rec = pkg.load_recording()?;
@@ -85,7 +102,8 @@ pub fn prepare(pkg: &Package, base: &Project, model: &str) -> Result<Draft> {
     for (voice, file, track) in tracks {
         let stereo = read_track(pkg, file, track)?;
         let audio = wav(&downsample(&stereo));
-        let selected = selection(&dir, &root, &audio, model, None)?;
+        let selected = selection(&dir, &root, &audio, model, None, canceled)?;
+        ensure!(!canceled(), "cleanup canceled");
         if !selected.removed.contains(&true) {
             continue;
         }
@@ -151,6 +169,12 @@ pub fn prepare(pkg: &Package, base: &Project, model: &str) -> Result<Draft> {
                     .then(|| (None, before - TimeMap::new(&tl.slices, duration).duration()))
             };
             if let Some((id, saved)) = applied {
+                tl.speech.push(SpeechMark {
+                    voice_id: id,
+                    start: cut.start,
+                    end: cut.end,
+                    words: cut.words.clone(),
+                });
                 draft.cuts.push((id, cut));
                 draft.saved_ms += saved;
             } else {

@@ -71,6 +71,7 @@ impl Drop for Editor {
 pub enum Deferred {
     StartVoice,
     StopVoice,
+    Speech(super::speech::Action),
 }
 
 pub struct ExportRun {
@@ -131,6 +132,7 @@ pub struct Editor {
     pub close_requested: bool,
     /// Background transcription (word count or error).
     pub transcribing: Option<std::thread::JoinHandle<Result<usize, String>>>,
+    pub speech: super::speech::State,
     /// Engine for "Transcribe microphone" and its download/progress state.
     pub caption_engine: crate::transcribe::Engine,
     pub transcribe_progress: std::sync::Arc<crate::whisper::Progress>,
@@ -168,6 +170,12 @@ impl Editor {
         }
         let preview = Preview::new(gpu, path.to_path_buf(), &project, &rec);
         let mask_watch = super::maskwatch::MaskWatch::new(package.rec(&rec.meta.screen.file));
+        let tab = if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Audio };
+        let px_per_sec = if tab == Tab::Audio {
+            (960_000.0 / preview.scene.duration().max(1.0) as f32).clamp(20.0, 80.0)
+        } else {
+            80.0
+        };
         let mut audio = AudioPreview::new();
         audio.rebuild_now(&project, &rec, path);
         let peaks = Arc::new(Mutex::new(None));
@@ -187,17 +195,18 @@ impl Editor {
             playhead: 0.0,
             playing: None,
             selection: Selection::None,
-            tab: Tab::Background,
+            tab,
             undo: vec![],
             redo: vec![],
             last_commit: None,
             dirty_at: None,
             export: ExportState::default(),
-            px_per_sec: 80.0,
+            px_per_sec,
             status: None,
             thumbs: None,
             close_requested: false,
             transcribing: None,
+            speech: Default::default(),
             caption_engine: crate::transcribe::Engine::Whisper(crate::whisper::best_downloaded().unwrap_or(crate::whisper::Model::Base)),
             transcribe_progress: Default::default(),
             preset_name: String::new(),
@@ -226,12 +235,14 @@ impl Editor {
     }
 
     /// Apply an edit made on a draft copy of the project.
-    pub fn commit(&mut self, draft: Project) {
+    pub fn commit(&mut self, mut draft: Project) {
         if draft == self.project {
             return;
         }
+        crate::engine::cleanup::review::reconcile(&mut draft.timeline, self.rec.meta.duration_ms);
+        let speech_edit = self.project.timeline.speech != draft.timeline.speech;
         // Coalesce rapid edits (slider drags) into one undo step.
-        let coalesce = self.last_commit.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+        let coalesce = !speech_edit && self.last_commit.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
         if !coalesce {
             self.undo.push(self.project.clone());
             if self.undo.len() > 200 {
@@ -239,17 +250,26 @@ impl Editor {
             }
         }
         self.redo.clear();
-        self.last_commit = Some(Instant::now());
+        self.last_commit = (!speech_edit).then(Instant::now);
         self.apply(draft);
     }
 
     fn apply(&mut self, mut p: Project) {
+        let speech_edit = p.timeline.speech != self.project.timeline.speech;
+        let source = self.source_at_playhead();
+        if speech_edit {
+            if self.is_playing() && self.voice.is_none() { self.pause(); }
+            self.speech.reset_review();
+        }
         let audio_changed = p.timeline.slices != self.project.timeline.slices
             || p.timeline.voiceovers != self.project.timeline.voiceovers
             || p.style.audio != self.project.style.audio;
         p.updated_ms = crate::recorder::now_ms();
         self.project = p;
         self.preview.set_project(&self.project, &self.rec);
+        if speech_edit {
+            self.playhead = self.preview.scene.map.to_playback_nearest(source);
+        }
         if audio_changed {
             self.audio.rebuild(&self.project, &self.rec, &self.package.root);
         }
@@ -300,6 +320,7 @@ impl Editor {
     }
 
     pub fn toggle_play(&mut self) {
+        self.speech.stop_at = None;
         // Pausing while narrating ends the voice-over instead of letting the
         // narration drift from the picture.
         if self.voice.is_some() {
@@ -319,6 +340,7 @@ impl Editor {
     }
 
     pub fn seek(&mut self, ms: f64) {
+        self.speech.stop_at = None;
         if self.voice.is_some() {
             self.stop_voiceover();
         }
@@ -565,6 +587,10 @@ impl Editor {
     /// Per-frame housekeeping. Returns true while something animates.
     pub fn tick(&mut self) -> bool {
         let busy_before = self.background_busy();
+        super::speech::poll(self);
+        if self.speech.stop_at.is_some_and(|end| self.playhead_now() >= end) {
+            self.pause();
+        }
         if let Some((t0, from)) = self.playing {
             self.playhead = from + t0.elapsed().as_secs_f64() * 1000.0;
             if self.playhead >= self.duration() && self.voice.is_some() {
@@ -643,7 +669,7 @@ impl Editor {
 
     /// Whether an export or transcription is running (progress to show).
     pub fn background_busy(&self) -> bool {
-        self.export.running.is_some() || self.transcribing.is_some()
+        self.export.running.is_some() || self.transcribing.is_some() || self.speech.busy()
     }
 
     /// Stop playback, ending a voice-over (no-op when paused).
@@ -948,6 +974,14 @@ impl Editor {
             if ui.add_enabled(self.selection != Selection::None, egui::Button::new("Delete")).clicked() {
                 self.delete_selection();
             }
+            if ui.available_width() > 250.0 && (self.rec.meta.mic.is_some() || !self.project.timeline.voiceovers.is_empty()) {
+                let label = if self.speech.busy() { "Analyzing…" } else { "Speech" };
+                if ui.selectable_label(self.tab == Tab::Audio && self.selection == Selection::None, label)
+                    .on_hover_text("Open Audio to remove fillers and review cuts").clicked() {
+                    self.tab = Tab::Audio;
+                    self.selection = Selection::None;
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(egui::Slider::new(&mut self.px_per_sec, 20.0..=400.0).logarithmic(true).show_value(false));
                 widgets::caption(ui, "Zoom");
@@ -1022,6 +1056,10 @@ impl Editor {
                     let secs = self.duration() / 1000.0;
                     let mb = s.estimate_mb(w, h, secs);
                     widgets::caption(ui, &format!("{w}×{h} • {:.1} s • about {:.0} MB", secs, mb.max(0.1)));
+                    if !self.project.timeline.speech.is_empty() {
+                        let count = self.project.timeline.speech.len();
+                        widgets::caption(ui, &format!("Includes {count} speech {} from the timeline.", if count == 1 { "cut" } else { "cuts" }));
+                    }
                     if s.format == ExportFormat::Mp4 && s.codec_for(rw, rh) != s.codec {
                         widgets::caption(ui, "HEVC at this size (H.264 stops at 4096×2304)");
                     }
@@ -1035,7 +1073,9 @@ impl Editor {
                     self.commit(d);
                 }
                 ui.add_space(8.0);
-                if let Some(run) = &self.export.running {
+                if self.speech.busy() {
+                    widgets::caption(ui, "Analyzing speech… Export will be available when cleanup finishes.");
+                } else if let Some(run) = &self.export.running {
                     let f = run.progress();
                     ui.add(egui::ProgressBar::new(f as f32).show_percentage());
                     let el = run.started.elapsed().as_secs_f64();

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::project::recording::Word;
 
 pub mod cuts;
+pub mod review;
 
 #[derive(Debug, PartialEq)]
 pub struct Token {

@@ -48,6 +48,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         match ed.deferred.take() {
             Some(Deferred::StartVoice) => ed.start_voiceover(),
             Some(Deferred::StopVoice) => ed.stop_voiceover(),
+            Some(Deferred::Speech(action)) => super::speech::perform(ed, action),
             None => {}
         }
     });
@@ -469,6 +470,7 @@ fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
+    super::speech::panel(ui, ed);
     let a = &mut d.style.audio;
     section(ui, "Audio", |ui| {
         slider(ui, "Volume", &mut a.volume, 0.0..=2.0, "");

@@ -154,6 +154,30 @@ Live narration cuts shorten the screen and microphone together. A voice-over
 cut shortens only that narration file's playback, leaving the video length
 and other tracks in place. The mixer crossfades each speech join over 20 ms.
 
+### Apply and review speech edits
+
+Launch `dist/glide gui Project.glide` from the shell with `MISTRAL_API_KEY`
+set. Open **Audio → Remove fillers**. Analysis runs in the background and
+sends the full narration (including trims) to Mistral on a cache miss.
+Cancel discards the result; a request already in flight may finish.
+
+Click a numbered timeline mark to play across the cut. Right-click it or
+choose **Restore** in the inspector to put the phrase back. Switch cleanup
+off to restore all remaining marks. Moving a cut boundary manually turns it
+into a regular trim. Undo and redo treat each cleanup as a single edit.
+
+With the editor closed, the CLI can save or restore the same edits:
+
+```sh
+dist/glide clean Project.glide   # optional: --model ministral-8b-latest
+dist/glide export Project.glide -o cleaned.mp4
+dist/glide clean Project.glide --restore
+```
+
+Glide stores the removed words and cut times in `project.json`. The original
+media is unchanged. Preview, export and restore work offline. Opening a
+cleaned project in older builds can discard the review data on save.
+
 ## Layout
 
 - `src/engine` — pure, tested model of every frame: springs, deterministic
