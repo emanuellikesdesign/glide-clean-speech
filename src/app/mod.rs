@@ -1244,7 +1244,7 @@ impl App {
             }
         };
         let available = self.recording.is_none() && !matches!(&self.view, View::Editor(ed) if ed.voice.is_some());
-        if key_settings::show(ui.ctx(), &mut self.key_settings, available)
+        if key_settings::show(ui, &mut self.key_settings, available)
             && let View::Editor(ed) = &mut self.view {
             ed.speech.key_changed();
         }

@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 const ACCOUNT: &str = "Mistral API key";
 const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
 pub const STORE: Store<'static> = Store("design.emanuellikes.glide.cleanspeech.mistral");
-pub struct Store<'a>(&'a str);
+#[derive(Clone, Copy)]
+pub struct Store<'a>(pub(crate) &'a str);
 
 fn validate(value: &[u8]) -> Result<()> {
     ensure!(

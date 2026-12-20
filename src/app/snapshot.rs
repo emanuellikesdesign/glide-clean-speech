@@ -18,6 +18,8 @@ pub struct Shot<'a> {
     /// Select the first "zoom", "mask" or "slice".
     pub select: Option<String>,
     pub export_sheet: bool,
+    /// Preview a credential-free Mistral key dialog state.
+    pub key_settings: Option<String>,
     /// Show the just-recorded banner.
     pub fresh: bool,
     pub dark: bool,
@@ -135,6 +137,11 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         covered: None,
     };
 
+    let mut key_dialog = shot
+        .key_settings
+        .as_deref()
+        .map(super::key_settings::Dialog::preview)
+        .transpose()?;
     let mut last = None;
     for i in 0..8 {
         let mut input = egui::RawInput {
@@ -181,6 +188,9 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                         home::recents(ui, &projects, &mut thumbs, current.as_deref(), &settings.dir());
                     });
                 });
+            }
+            if key_dialog.is_some() {
+                super::key_settings::show(ui, &mut key_dialog, true);
             }
         });
 

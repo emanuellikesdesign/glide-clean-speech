@@ -145,6 +145,9 @@ enum Cmd {
         select: Option<String>,
         #[arg(long)]
         export_sheet: bool,
+        /// Preview a credential-free Mistral key dialog state.
+        #[arg(long, value_parser = ["empty", "saved", "success", "override", "remove", "error"])]
+        key_settings: Option<String>,
         /// Show the just-recorded banner.
         #[arg(long)]
         fresh: bool,
@@ -315,7 +318,7 @@ fn main() -> Result<()> {
             println!("{}", output.display());
             Ok(())
         }
-        Some(Cmd::Snapshot { project, tab, select, export_sheet, fresh, light, at, window, recents, live, output }) => {
+        Some(Cmd::Snapshot { project, tab, select, export_sheet, key_settings, fresh, light, at, window, recents, live, output }) => {
             use glide::app::editor::Tab;
             let tab = tab.map(|t| {
                 Tab::ALL.iter().find(|(_, n)| n.eq_ignore_ascii_case(&t)).map(|(t, _)| *t).expect("unknown tab")
@@ -325,6 +328,7 @@ fn main() -> Result<()> {
                 tab,
                 select,
                 export_sheet,
+                key_settings,
                 fresh,
                 dark: !light,
                 playhead_ms: at * 1000.0,
