@@ -682,6 +682,21 @@ pub struct SpeechMark {
     pub words: String,
 }
 
+/// The phrase stays in the transcript when its timeline cut is restored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Phrase {
+    pub range: std::ops::Range<usize>,
+    pub mark: SpeechMark,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeechTrack {
+    pub voice_id: Option<u64>,
+    pub file: String,
+    pub words: Vec<super::recording::Word>,
+    pub phrases: Vec<Phrase>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timeline {
@@ -692,6 +707,8 @@ pub struct Timeline {
     pub voiceovers: Vec<VoiceOver>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub speech: Vec<SpeechMark>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub speech_tracks: Vec<std::sync::Arc<SpeechTrack>>,
     next_id: u64,
 }
 

@@ -4,7 +4,7 @@ use crate::engine::cleanup::cuts::{self, Cut};
 use crate::engine::timemap::TimeMap;
 use crate::project::{
     Package,
-    model::{Project, SpeechMark},
+    model::{Phrase, Project, SpeechMark, SpeechTrack},
     recording::Word,
 };
 use crate::transcribe::{downsample, wav};
@@ -74,6 +74,25 @@ pub(crate) fn prepare_until(
         base.timeline.speech.is_empty(),
         "speech cleanup is already applied"
     );
+    analyze(pkg, base, Some(model), canceled)
+}
+
+/// Upgrade a project with saved cuts without selecting or editing anything.
+pub fn load_transcript(
+    pkg: &Package,
+    base: &Project,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Draft> {
+    ensure!(!base.timeline.speech.is_empty(), "No saved speech edits");
+    analyze(pkg, base, None, canceled)
+}
+
+fn analyze(
+    pkg: &Package,
+    base: &Project,
+    model: Option<&str>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Draft> {
     let root = pkg.root.canonicalize()?;
     let dir = cache_dir()?;
     let rec = pkg.load_recording()?;
@@ -84,6 +103,7 @@ pub(crate) fn prepare_until(
         skipped: vec![],
         saved_ms: 0.,
     };
+    draft.project.timeline.speech_tracks.clear();
     let mut tracks: Vec<_> = base
         .timeline
         .voiceovers
@@ -91,6 +111,9 @@ pub(crate) fn prepare_until(
         .enumerate()
         .map(|(i, vo)| (Some(i), &vo.file, 0))
         .collect();
+    if model.is_none() && base.timeline.speech.iter().any(|m| m.voice_id.is_none()) {
+        tracks.clear();
+    }
     if tracks.is_empty() {
         let mic = rec
             .meta
@@ -100,13 +123,19 @@ pub(crate) fn prepare_until(
         tracks.push((None, &mic.file, mic.track));
     }
     for (voice, file, track) in tracks {
+        ensure!(!canceled(), "cleanup canceled");
         let stereo = read_track(pkg, file, track)?;
         let audio = wav(&downsample(&stereo));
-        let selected = selection(&dir, &root, &audio, model, None, canceled)?;
+        let selected = if let Some(model) = model {
+            selection(&dir, &root, &audio, model, None, canceled)?
+        } else {
+            let words = super::verbatim_words(&dir, &root, &audio, true)?;
+            Selected {
+                removed: vec![false; words.len()],
+                words,
+            }
+        };
         ensure!(!canceled(), "cleanup canceled");
-        if !selected.removed.contains(&true) {
-            continue;
-        }
         let anchors = align(&audio, &selected)?;
         let words: Vec<_> = selected
             .words
@@ -119,6 +148,32 @@ pub(crate) fn prepare_until(
             })
             .collect();
         let tl = &mut draft.project.timeline;
+        let voice_id = voice.map(|i| tl.voiceovers[i].id);
+        let mut phrases = vec![];
+        if model.is_none() {
+            for mark in tl.speech.iter().filter(|m| m.voice_id == voice_id) {
+                let tokens: Vec<_> = mark.words.split_whitespace().collect();
+                ensure!(!tokens.is_empty(), "Missing phrase text");
+                let (first, _) = words
+                    .windows(tokens.len())
+                    .enumerate()
+                    .filter(|(_, w)| {
+                        w[0].start < mark.end
+                            && w.last().unwrap().end > mark.start
+                            && w.iter().map(|v| v.text.as_str()).eq(tokens.iter().copied())
+                    })
+                    .min_by(|(_, a), (_, b)| {
+                        (a[0].start - mark.start)
+                            .abs()
+                            .total_cmp(&(b[0].start - mark.start).abs())
+                    })
+                    .context("Couldn't match an existing cut to the cached transcript")?;
+                phrases.push(Phrase {
+                    range: first..first + tokens.len(),
+                    mark: mark.clone(),
+                });
+            }
+        }
         let mut i = 0;
         while i < words.len() {
             if !selected.removed[i] {
@@ -169,12 +224,17 @@ pub(crate) fn prepare_until(
                     .then(|| (None, before - TimeMap::new(&tl.slices, duration).duration()))
             };
             if let Some((id, saved)) = applied {
-                tl.speech.push(SpeechMark {
+                let mark = SpeechMark {
                     voice_id: id,
                     start: cut.start,
                     end: cut.end,
                     words: cut.words.clone(),
+                };
+                phrases.push(Phrase {
+                    range: first..i,
+                    mark: mark.clone(),
                 });
+                tl.speech.push(mark);
                 draft.cuts.push((id, cut));
                 draft.saved_ms += saved;
             } else {
@@ -183,6 +243,15 @@ pub(crate) fn prepare_until(
                 ));
             }
         }
+        tl.speech_tracks.push(
+            SpeechTrack {
+                voice_id,
+                file: file.clone(),
+                words,
+                phrases,
+            }
+            .into(),
+        );
     }
     Ok(draft)
 }

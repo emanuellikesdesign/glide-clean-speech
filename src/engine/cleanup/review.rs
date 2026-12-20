@@ -72,6 +72,13 @@ pub fn summary(tl: &Timeline) -> String {
 /// A manual edit to a join takes ownership of that edge. Don't reconstruct
 /// a gap the user has since moved, or resurrect a deleted voice-over.
 pub fn reconcile(tl: &mut Timeline, duration: f64) {
+    tl.speech_tracks.retain(|t| {
+        t.voice_id.is_none_or(|id| {
+            tl.voiceovers
+                .iter()
+                .any(|vo| vo.id == id && vo.file == t.file)
+        })
+    });
     let mut marks = std::mem::take(&mut tl.speech);
     marks.retain(|m| m.valid(tl, duration));
     tl.speech = marks;

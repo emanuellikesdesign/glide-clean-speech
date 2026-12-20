@@ -27,7 +27,9 @@ pub struct State {
     pub stop_at: Option<f64>,
     pub scroll_timeline: bool,
     scroll_list: bool,
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
+    pub(super) clean: bool,
+    pub(super) copied_until: f64,
 }
 
 impl State {
@@ -55,6 +57,8 @@ impl Drop for State {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Start,
+    LoadTranscript,
+    Remove(usize, usize),
     Cancel,
     Restore(usize),
     RestoreAll,
@@ -75,8 +79,34 @@ pub fn perform(ed: &mut Editor, action: Action) {
     }
     let duration = ed.rec.meta.duration_ms;
     match action {
-        Action::Start => {
-            if !ed.project.timeline.speech.is_empty() {
+        Action::Remove(track, phrase) => {
+            let mut draft = ed.project.clone();
+            if crate::engine::cleanup::transcript::remove(
+                &mut draft.timeline,
+                duration,
+                track,
+                phrase,
+            ) {
+                ed.commit(draft);
+            } else {
+                ed.speech.notice =
+                    Some("This phrase overlaps another edit. Undo that edit first.".into());
+            }
+        }
+        Action::Start | Action::LoadTranscript => {
+            let load = action == Action::LoadTranscript;
+            if !load && !ed.project.timeline.speech.is_empty() {
+                return;
+            }
+            if !load && crate::engine::cleanup::transcript::covers_narration(&ed.project.timeline) {
+                let mut draft = ed.project.clone();
+                let count =
+                    crate::engine::cleanup::transcript::reapply(&mut draft.timeline, duration);
+                if count > 0 {
+                    ed.commit(draft);
+                } else {
+                    ed.speech.notice = Some("No saved cuts available.".into());
+                }
                 return;
             }
             ed.pause();
@@ -90,6 +120,11 @@ pub fn perform(ed: &mut Editor, action: Action) {
                 base: snapshot.timeline.clone(),
                 handle: std::thread::spawn(move || {
                     objc2::rc::autoreleasepool(|_| {
+                        if load {
+                            return fillers::load_transcript(&pkg, &snapshot, &|| {
+                                cancel.load(Ordering::Relaxed)
+                            });
+                        }
                         fillers::prepare_until(&pkg, &snapshot, fillers::DEFAULT_SELECTOR, &|| {
                             cancel.load(Ordering::Relaxed)
                         })
@@ -120,7 +155,9 @@ pub fn perform(ed: &mut Editor, action: Action) {
             let stop = ed.speech.focus == Some(i) && ed.speech.stop_at.is_some();
             ed.pause();
             ed.selection = Selection::None;
-            ed.tab = Tab::Audio;
+            if ed.tab != Tab::Transcript {
+                ed.tab = Tab::Audio;
+            }
             ed.speech.focus = Some(i);
             ed.speech.scroll_list = true;
             ed.speech.scroll_timeline = true;
@@ -161,16 +198,17 @@ pub fn poll(ed: &mut Editor) {
         Ok(draft) => {
             let skipped = draft.skipped.len();
             let n = draft.cuts.len();
-            if n > 0 {
+            if !draft.project.timeline.speech_tracks.is_empty() {
                 // Keep unrelated changes (e.g. background) made during analysis.
                 ed.edit(|p| p.timeline = draft.project.timeline);
                 ed.selection = Selection::None;
-                ed.tab = Tab::Audio;
+                ed.tab = Tab::Transcript;
+                ed.speech.notice = None;
             }
             if skipped > 0 {
                 ed.speech.notice = Some(format!("{skipped} skipped. {}", draft.skipped[0]));
-            } else if n == 0 {
-                ed.speech.notice = Some("No fillers found. No changes made.".into());
+            } else if n == 0 && ed.project.timeline.speech.is_empty() {
+                ed.speech.notice = Some("No fillers found. Transcript saved.".into());
             }
         }
     }
@@ -258,6 +296,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                     }
                 }
             });
+        }else if crate::engine::cleanup::transcript::covers_narration(tl){
+            caption(ui,"Turn on to reapply saved cuts offline.");
         }else if !available{
             caption(ui,"Record a voice-over or use a recording with microphone audio.");
         }else{

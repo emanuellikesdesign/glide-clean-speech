@@ -36,17 +36,19 @@ pub enum Tab {
     Camera,
     Captions,
     Audio,
+    Transcript,
     Shortcuts,
     Animation,
 }
 
 impl Tab {
-    pub const ALL: [(Tab, &'static str); 7] = [
+    pub const ALL: [(Tab, &'static str); 8] = [
         (Tab::Background, "Background"),
         (Tab::Cursor, "Cursor"),
         (Tab::Camera, "Camera"),
         (Tab::Captions, "Captions"),
         (Tab::Audio, "Audio"),
+        (Tab::Transcript, "Transcript"),
         (Tab::Shortcuts, "Keys"),
         (Tab::Animation, "Motion"),
     ];
@@ -170,8 +172,9 @@ impl Editor {
         }
         let preview = Preview::new(gpu, path.to_path_buf(), &project, &rec);
         let mask_watch = super::maskwatch::MaskWatch::new(package.rec(&rec.meta.screen.file));
-        let tab = if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Audio };
-        let px_per_sec = if tab == Tab::Audio {
+        let tab = if !project.timeline.speech_tracks.is_empty() { Tab::Transcript }
+            else if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Audio };
+        let px_per_sec = if matches!(tab,Tab::Audio | Tab::Transcript) {
             (960_000.0 / preview.scene.duration().max(1.0) as f32).clamp(20.0, 80.0)
         } else {
             80.0
@@ -240,7 +243,8 @@ impl Editor {
             return;
         }
         crate::engine::cleanup::review::reconcile(&mut draft.timeline, self.rec.meta.duration_ms);
-        let speech_edit = self.project.timeline.speech != draft.timeline.speech;
+        let speech_edit = self.project.timeline.speech != draft.timeline.speech
+            || self.project.timeline.speech_tracks != draft.timeline.speech_tracks;
         // Coalesce rapid edits (slider drags) into one undo step.
         let coalesce = !speech_edit && self.last_commit.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
         if !coalesce {
@@ -976,9 +980,9 @@ impl Editor {
             }
             if ui.available_width() > 250.0 && (self.rec.meta.mic.is_some() || !self.project.timeline.voiceovers.is_empty()) {
                 let label = if self.speech.busy() { "Analyzing…" } else { "Speech" };
-                if ui.selectable_label(self.tab == Tab::Audio && self.selection == Selection::None, label)
-                    .on_hover_text("Open Audio to remove fillers and review cuts").clicked() {
-                    self.tab = Tab::Audio;
+                if ui.selectable_label(matches!(self.tab,Tab::Audio | Tab::Transcript) && self.selection == Selection::None, label)
+                    .on_hover_text("Open speech cleanup and transcript").clicked() {
+                    self.tab = Tab::Transcript;
                     self.selection = Selection::None;
                 }
             }

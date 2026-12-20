@@ -174,9 +174,28 @@ dist/glide export Project.glide -o cleaned.mp4
 dist/glide clean Project.glide --restore
 ```
 
-Glide stores the removed words and cut times in `project.json`. The original
+Glide stores the full transcript, word timings and cut decisions in
+`project.json`, including speech you removed. Keep that in mind when
+sharing the editable project. The original
 media is unchanged. Preview, export and restore work offline. Opening a
 cleaned project in older builds can discard the review data on save.
+
+### Edit from the transcript
+
+Open **Transcript** after cleanup. In **Review**, click crossed-out text to
+restore a phrase. Click underlined text to cut it again. Each edit supports
+undo and redo, and these choices remain available after reopening the project.
+Click an ordinary word or timestamp to seek. Right-click a phrase to seek
+without changing it.
+
+**Clean** shows the narration that remains. **Copy clean text** works in
+either view. The transcript follows playback and is separate from Captions.
+Word timings are approximate. Voice-overs appear in separate sections.
+
+For a project with older speech cuts, choose **Load saved transcript** or run
+`dist/glide clean Project.glide --transcript` with the editor closed. This
+uses the local aligner and requires the original project's cached transcript.
+It keeps existing edits and only marks cuts still saved in that project.
 
 ## Layout
 

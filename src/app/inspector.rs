@@ -20,6 +20,13 @@ const GRADIENTS: [(&str, [u8; 3], [u8; 3], f64); 6] = [
 ];
 
 pub fn ui(ui: &mut Ui, ed: &mut Editor) {
+    if ed.selection == Selection::None && ed.tab == Tab::Transcript {
+        tabs(ui, &mut ed.tab);
+        if ed.tab == Tab::Transcript {
+            super::transcript::panel(ui,ed);
+        }
+        return;
+    }
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let mut draft = ed.project.clone();
         match ed.selection {
@@ -35,6 +42,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                     Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
                     Tab::Captions => captions(ui, ed, &mut draft),
                     Tab::Audio => audio(ui, ed, &mut draft),
+                    Tab::Transcript => (),
                     Tab::Shortcuts => shortcuts(ui, &mut draft, ed.rec.keys.len()),
                     Tab::Animation => animation(ui, ed, &mut draft),
                 }

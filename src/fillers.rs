@@ -248,7 +248,7 @@ fn completion(data: &[u8]) -> Result<String> {
     Ok(text.to_owned())
 }
 
-fn chat(dir: &Path, project: &Path, body: Value) -> Result<String> {
+fn chat(dir: &Path, project: &Path, body: Value, offline: bool) -> Result<String> {
     let data = serde_json::to_vec(&body)?;
     let mut hash = Sha256::new();
     hash.update(project.as_os_str().as_encoded_bytes());
@@ -258,6 +258,10 @@ fn chat(dir: &Path, project: &Path, body: Value) -> Result<String> {
     cached(
         &path,
         || {
+            ensure!(
+                !offline,
+                "No cached transcript for this recording. No audio was uploaded."
+            );
             let temp = tempfile::tempdir()?;
             fs::write(temp.path().join("request.json"), data)?;
             let mut cmd = curl(temp.path());
@@ -307,6 +311,16 @@ fn selection(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Selected> {
     ensure!(!canceled(), "cleanup canceled");
+    let words = verbatim_words(dir, root, audio, false)?;
+    select_words(dir, root, words, model, report, canceled)
+}
+
+fn verbatim_words(
+    dir: &Path,
+    root: &Path,
+    audio: &[u8],
+    offline: bool,
+) -> Result<Vec<cleanup::Token>> {
     let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause, hesitation sound, repeated word, partial word, stutter and abandoned phrase exactly where heard. Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
     let text = chat(
         dir,
@@ -316,10 +330,22 @@ fn selection(
             "messages":[{"role":"user","content":[{"type":"text","text":prompt},
                 {"type":"input_audio","input_audio":STANDARD.encode(audio)}]}]
         }),
+        offline,
     )
     .context("Voxtral Small transcription failed")?;
     let words = cleanup::verbatim(&text);
     ensure!(!words.is_empty(), "no speech in Voxtral Small transcript");
+    Ok(words)
+}
+
+fn select_words(
+    dir: &Path,
+    root: &Path,
+    words: Vec<cleanup::Token>,
+    model: &str,
+    report: Option<&str>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Selected> {
     let flags = cleanup::flags(&words);
     if let Some(label) = report {
         println!(
@@ -335,7 +361,7 @@ fn selection(
         let (used, answer) = with_backup(model, |name| {
             ensure!(!canceled(), "cleanup canceled");
             body["model"] = json!(name);
-            chat(dir, root, body.clone())
+            chat(dir, root, body.clone(), false)
         })
         .with_context(|| format!("selection failed for words {chunk:?}"))?;
         let selection = cleanup::select(&answer, chunk.clone(), &flags);
@@ -374,6 +400,7 @@ fn selection(
 }
 
 mod alignment;
+pub use alignment::load_transcript;
 pub(crate) use alignment::prepare_until;
 pub use alignment::{Draft, prepare};
 

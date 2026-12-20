@@ -8,6 +8,7 @@ use crate::project::recording::Word;
 
 pub mod cuts;
 pub mod review;
+pub mod transcript;
 
 #[derive(Debug, PartialEq)]
 pub struct Token {

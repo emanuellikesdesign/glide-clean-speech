@@ -16,6 +16,7 @@ pub mod snapshot;
 pub mod speech;
 pub mod theme;
 pub mod timeline;
+mod transcript;
 pub mod updater;
 pub mod voiceover;
 pub mod recbar;

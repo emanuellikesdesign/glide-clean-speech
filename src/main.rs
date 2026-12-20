@@ -190,8 +190,11 @@ enum Cmd {
     Clean {
         project: PathBuf,
         /// Selection model (defaults to Ministral 3B).
-        #[arg(long, conflicts_with = "restore")]
+        #[arg(long, conflicts_with_all = ["restore","transcript"])]
         model: Option<String>,
+        /// Add word timings to existing speech cuts from the local cache only.
+        #[arg(long, conflicts_with = "restore")]
+        transcript: bool,
         /// Restore the remaining speech cuts locally.
         #[arg(long)]
         restore: bool,
@@ -405,8 +408,8 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Clean { project, model, restore }) => {
-            clean(&Package::new(project), model.as_deref().unwrap_or(glide::fillers::DEFAULT_SELECTOR), restore)
+        Some(Cmd::Clean { project, model, restore, transcript }) => {
+            clean(&Package::new(project), model.as_deref(), restore, transcript)
         }
         Some(Cmd::Fillers { project, dry_run, select, align, model }) => {
             if !dry_run {
@@ -438,10 +441,16 @@ fn main() -> Result<()> {
     }
 }
 
-fn clean(pkg: &Package, model: &str, restore: bool) -> Result<()> {
+fn clean(pkg: &Package, model: Option<&str>, restore: bool, transcript: bool) -> Result<()> {
     use glide::engine::cleanup::review;
     let base = pkg.load_project()?;
-    let mut edited = if restore {
+    let mut edited = if transcript {
+        if !base.timeline.speech_tracks.is_empty() {
+            println!("Transcript already saved.");
+            return Ok(());
+        }
+        glide::fillers::load_transcript(pkg, &base, &|| false)?.project
+    } else if restore {
         let mut draft = base.clone();
         let duration = pkg.load_recording()?.meta.duration_ms;
         if draft.timeline.speech.is_empty() {
@@ -455,13 +464,19 @@ fn clean(pkg: &Package, model: &str, restore: bool) -> Result<()> {
             println!("Already cleaned: {}", review::summary(&base.timeline));
             return Ok(());
         }
-        let draft = glide::fillers::prepare(pkg, &base, model)?;
-        for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
-        if draft.cuts.is_empty() {
-            println!("No safe cuts found. Project unchanged.");
-            return Ok(());
+        if model.is_none() && glide::engine::cleanup::transcript::covers_narration(&base.timeline) {
+            let mut draft = base.clone();
+            let duration = pkg.load_recording()?.meta.duration_ms;
+            if glide::engine::cleanup::transcript::reapply(&mut draft.timeline, duration) == 0 {
+                println!("No saved cuts available.");
+                return Ok(());
+            }
+            draft
+        } else {
+            let draft = glide::fillers::prepare(pkg, &base, model.unwrap_or(glide::fillers::DEFAULT_SELECTOR))?;
+            for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
+            draft.project
         }
-        draft.project
     };
     if pkg.load_project()? != base {
         bail!("Project changed during cleanup. Close the editor and retry.");
