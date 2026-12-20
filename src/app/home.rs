@@ -1020,6 +1020,9 @@ pub fn start_view(
                 if live.screen.is_some() {
                     pill(ui, "PREVIEW", p.control, p.secondary);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    super::key_settings::button(ui);
+                });
             });
             let rect = ui.max_rect();
             ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.separator));

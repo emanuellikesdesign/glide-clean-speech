@@ -13,6 +13,7 @@ pub mod menubar;
 pub mod player;
 pub mod preview;
 pub mod snapshot;
+mod key_settings;
 pub mod speech;
 pub mod theme;
 pub mod timeline;
@@ -307,6 +308,7 @@ struct App {
     area: AreaPick,
     view: View,
     settings: Settings,
+    key_settings: Option<key_settings::Dialog>,
     devices: Devices,
     projects: Vec<home::ProjectEntry>,
     thumbs: Thumbs,
@@ -372,6 +374,7 @@ impl App {
             view: View::Start,
             devices: Devices::load(),
             settings,
+            key_settings: None,
             projects,
             thumbs: Thumbs::default(),
             recording: None,
@@ -1240,6 +1243,11 @@ impl App {
                 chrome.action
             }
         };
+        let available = self.recording.is_none() && !matches!(&self.view, View::Editor(ed) if ed.voice.is_some());
+        if key_settings::show(ui.ctx(), &mut self.key_settings, available)
+            && let View::Editor(ed) = &mut self.view {
+            ed.speech.key_changed();
+        }
         self.handle_action(action);
         let now = home::CAPTURING_SHORTCUT.load(Ordering::Relaxed);
         if now && !was {

@@ -105,7 +105,16 @@ scripts/bench.sh                    # performance measurements
 
 ### Inspect possible speech cuts (experimental)
 
-Set `MISTRAL_API_KEY` in the shell environment, then run:
+Open **Settings** in the toolbar (⌘,) and paste your own Mistral API key.
+Choose **Save key** to store it in macOS Keychain. You can replace or
+remove it there. Saving makes no network request. Glide checks the key
+when it next needs to contact Mistral.
+
+The app and CLI use the same Keychain entry. If `MISTRAL_API_KEY` is set,
+it takes precedence, even if empty. Glide never writes the key to a project
+or `settings.json`. Removing it leaves saved edits and cached results intact.
+
+To inspect a recording without editing it, run:
 
 ```sh
 dist/glide fillers Project.glide --dry-run --select
@@ -156,8 +165,7 @@ and other tracks in place. The mixer crossfades each speech join over 20 ms.
 
 ### Apply and review speech edits
 
-Launch `dist/glide gui Project.glide` from the shell with `MISTRAL_API_KEY`
-set. Open **Audio → Remove fillers**. Analysis runs in the background and
+Open a project and choose **Audio → Remove fillers**. Analysis runs in the background and
 sends the full narration (including trims) to Mistral on a cache miss.
 Cancel discards the result; a request already in flight may finish.
 

@@ -9,7 +9,8 @@ fn dry_run_leaves_the_project_and_captions_intact_without_a_key() {
     glide::synth::add_tone(&pkg.root, 880.).unwrap();
     let run = |args: &[&str], expected: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_glide"))
-            .env_remove("MISTRAL_API_KEY")
+            // Block fallback to the developer's real Keychain item.
+            .env("MISTRAL_API_KEY", "")
             .arg("fillers")
             .arg(&pkg.root)
             .args(args)
@@ -40,7 +41,7 @@ fn dry_run_leaves_the_project_and_captions_intact_without_a_key() {
     run(&["--dry-run", "--select"], "MISTRAL_API_KEY");
     run(&["--dry-run", "--align"], "MISTRAL_API_KEY");
     let failed = Command::new(env!("CARGO_BIN_EXE_glide"))
-        .env_remove("MISTRAL_API_KEY")
+        .env("MISTRAL_API_KEY", "")
         .arg("clean")
         .arg(&pkg.root)
         .output()

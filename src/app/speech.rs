@@ -33,6 +33,15 @@ pub struct State {
 }
 
 impl State {
+    pub(super) fn key_changed(&mut self) {
+        if self
+            .notice
+            .as_deref()
+            .is_some_and(|s| s.contains("Mistral") || s.contains("MISTRAL_API_KEY"))
+        {
+            self.notice = None;
+        }
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -307,8 +316,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         if let Some(note)=&ed.speech.notice{
             ui.add_space(4.);
             ui.label(RichText::new(note).size(11.5).color(palette.text));
-            if note.contains("MISTRAL_API_KEY"){
-                caption(ui,"Launch Glide from a terminal with MISTRAL_API_KEY set. Existing edits still work offline.");
+            if note.contains("MISTRAL_API_KEY") || note.contains("HTTP 401") || note.contains("Keychain"){
+                super::key_settings::button(ui);
             }
         }
     });

@@ -16,6 +16,7 @@ pub mod export;
 pub mod recorder;
 pub mod transcribe;
 pub mod fillers;
+mod mistral_key;
 pub mod exposure;
 pub mod audiocheck;
 pub mod whisper;

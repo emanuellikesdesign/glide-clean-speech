@@ -203,20 +203,19 @@ impl std::fmt::Display for HttpError {
 impl std::error::Error for HttpError {}
 
 fn send(mut cmd: Command, endpoint: &str) -> Result<Vec<u8>> {
-    let key = env::var("MISTRAL_API_KEY")
-        .ok()
-        .context("set MISTRAL_API_KEY for speech analysis")?;
-    ensure!(
-        !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
-        "invalid MISTRAL_API_KEY"
-    );
+    let key = crate::mistral_key::key()?;
     // Pass the authorization header through a pipe, never argv or curl diagnostics.
     let mut child = cmd
         .arg(format!("https://api.mistral.ai/v1/{endpoint}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let header = writeln!(child.stdin.take().unwrap(), "Authorization: Bearer {key}");
+    let header = writeln!(
+        child.stdin.take().unwrap(),
+        "Authorization: Bearer {}",
+        std::str::from_utf8(&key)?
+    );
+    drop(key);
     let output = child.wait_with_output()?;
     header.context("could not send Mistral authorization")?;
     ensure!(

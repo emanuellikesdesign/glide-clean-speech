@@ -687,7 +687,7 @@ impl Editor {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
         }
         let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -819,6 +819,7 @@ impl Editor {
                         if widgets::primary(ui, "Export").clicked() {
                             self.export.open = true;
                         }
+                        ui.add_enabled_ui(self.voice.is_none(), super::key_settings::button);
                         ui.add_space(6.0);
                         self.presets_menu(ui);
                         ui.add_space(4.0);
