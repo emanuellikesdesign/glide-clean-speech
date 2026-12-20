@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::hotkey::Combo;
 use super::theme::{self, pal};
-use super::widgets::{self, caption, row, segmented};
+use super::widgets::{self, caption, choice, heading, row, segmented};
 use crate::project::{self, Package};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,17 +514,11 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
     picked
 }
 
-/// A sidebar section heading (small caps, as in Rec).
-fn heading(ui: &mut Ui, title: &str) {
-    ui.add_space(12.0);
-    ui.label(RichText::new(title).font(theme::semibold(theme::SECONDARY)).color(pal(ui).secondary));
-    ui.add_space(4.0);
-}
-
 /// Combo box filling the sidebar's width.
 fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, String)], enabled: bool) {
     let current = options.iter().find(|(v, _)| v == value).map(|(_, l)| l.clone()).unwrap_or_default();
     ui.add_enabled_ui(enabled, |ui| {
+        ui.spacing_mut().interact_size.y = theme::CONTROL_H;
         // Long names (window titles) end in "…" rather than widen the
         // sidebar past the window, which pushed the controls out of view.
         let width = ui.available_width();
@@ -537,20 +531,6 @@ fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[
             }
         });
         r.response.on_hover_text(current);
-    });
-}
-
-/// Equal-width selectable buttons across the sidebar.
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let w = (ui.available_width() - 4.0 * (options.len() - 1) as f32) / options.len() as f32;
-        for (v, label) in options {
-            let b = egui::Button::selectable(*value == *v, RichText::new(*label).size(theme::SECONDARY + 1.0)).min_size(vec2(w, 26.0));
-            if ui.add(b).clicked() {
-                *value = *v;
-            }
-        }
     });
 }
 
@@ -572,10 +552,10 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             });
     }
 
-    heading(ui, "SCENE");
+    heading(ui, "Scene");
     choice(ui, &mut s.camera, &[(false, "Screen"), (true, "Screen + Cam")]);
 
-    heading(ui, "SCREEN");
+    heading(ui, "Screen");
     choice(ui, &mut s.source, &[(SourceKind::Display, "Display"), (SourceKind::Window, "Window"), (SourceKind::Area, "Area"), (SourceKind::Device, "iPhone")]);
     ui.add_space(6.0);
     match s.source {
@@ -644,7 +624,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         }
     }
 
-    heading(ui, "CAMERA");
+    heading(ui, "Camera");
     let mut cams = vec![(None, "Default camera".to_string())];
     cams.extend(dev.cameras.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
     combo(ui, "cam", &mut s.camera_id, &cams, s.camera);
@@ -658,7 +638,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         caption(ui, "Drag the camera in the preview to move it; it snaps to corners.");
     }
 
-    heading(ui, "AUDIO");
+    heading(ui, "Audio");
     ui.checkbox(&mut s.system_audio, "System audio");
     ui.checkbox(&mut s.mic, "Microphone");
     let mut mics = vec![(None, "Default microphone".to_string())];
@@ -668,7 +648,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         caption(ui, "The lid is closed, so the built-in microphone only records silence. Choose another microphone.");
     }
 
-    heading(ui, "OPTIONS");
+    heading(ui, "Options");
     ui.checkbox(&mut s.keys, "Record key presses");
     ui.checkbox(&mut s.countdown, "3 s countdown");
     if matches!(s.source, SourceKind::Display | SourceKind::Area) {
@@ -1072,16 +1052,16 @@ pub fn start_view(
     egui::Panel::right("start-sidebar")
         .exact_size(SIDEBAR_W)
         .resizable(false)
-        .frame(egui::Frame::new().fill(p.sidebar).inner_margin(egui::Margin { left: 14, right: 4, top: 4, bottom: 6 }))
+        .frame(egui::Frame::new().fill(p.sidebar).inner_margin(egui::Margin { left: theme::PANEL_INSET, right: 4, top: 0, bottom: 6 }))
         .show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                let width = SIDEBAR_W - 32.0;
+                let width = SIDEBAR_W - 2.0 * f32::from(theme::PANEL_INSET);
                 ui.set_max_width(width);
                 let a = record_settings(ui, chrome.settings, chrome.devices, permission_note);
                 chrome.set(a);
-                heading(ui, "RECENT RECORDINGS");
+                heading(ui, "Recent recordings");
                 let dir = chrome.settings.dir();
-                if ui.add(egui::Button::new("Open a recording…").min_size(vec2(width, 26.0))).clicked()
+                if ui.add(egui::Button::new("Open a recording…").min_size(vec2(width, theme::CONTROL_H))).clicked()
                     && let Some(f) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
                 {
                     chrome.set(Action::Open(f));

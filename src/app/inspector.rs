@@ -145,9 +145,10 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    let width = ((ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0).floor();
                     for (i, w) in WALLPAPERS.iter().enumerate() {
                         let tex = thumbs[i].id();
-                        let clicked = swatch(ui, vec2(52.0, 34.0), *id == w.0, |p, r| {
+                        let clicked = swatch(ui, vec2(width, width * 0.625), *id == w.0, |p, r| {
                             p.image(tex, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                         });
                         if clicked {

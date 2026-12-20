@@ -4,14 +4,17 @@ use egui::{Color32, CornerRadius, Response, RichText, Sense, Stroke, Ui, vec2};
 
 use super::theme::{self, pal};
 
+pub fn heading(ui: &mut Ui, title: &str) {
+    let gap = ui.spacing().item_spacing.y;
+    ui.add_space((theme::SECTION_GAP - gap).max(0.0));
+    ui.heading(RichText::new(title).font(theme::semibold(theme::BODY)).color(pal(ui).text));
+    ui.add_space((theme::HEADING_GAP - gap).max(0.0));
+}
+
 /// A titled inspector section.
 pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(title).font(theme::semibold(theme::SECONDARY + 1.0)).color(pal(ui).secondary));
-    ui.add_space(4.0);
+    heading(ui, title);
     add(ui);
-    ui.add_space(8.0);
-    ui.separator();
 }
 
 /// Label on the left, control on the right.
@@ -41,28 +44,33 @@ pub fn slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclu
     changed
 }
 
-/// macOS-style switch; returns true when toggled.
-pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
-    let size = vec2(30.0, 18.0);
-    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+/// Keep the track compact while giving the switch a full-height target.
+pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
+    let (target, mut resp) = ui.allocate_exact_size(vec2(36.0, theme::CONTROL_H), Sense::click());
+    let rect = egui::Rect::from_center_size(target.center(), vec2(34.0, 20.0));
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label));
     let t = ui.ctx().animate_bool(resp.id, *on);
     let p = pal(ui);
     let off = if ui.visuals().dark_mode { Color32::from_rgb(0x4a, 0x4a, 0x4d) } else { Color32::from_rgb(0xd9, 0xd9, 0xdc) };
     let bg = lerp_color(off, theme::accent(), t);
-    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
-    let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, t);
-    ui.painter().circle(egui::pos2(x, rect.center().y), 7.0, Color32::WHITE, Stroke::new(0.5, p.control_border));
+    ui.painter().rect_filled(rect, 10, bg);
+    ui.painter().rect_stroke(rect, 10, Stroke::new(1.0, p.control_border), egui::StrokeKind::Inside);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), 12, Stroke::new(1.5, p.text), egui::StrokeKind::Outside);
+    }
+    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+    ui.painter().circle(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE, Stroke::new(0.5, p.control_border));
     resp
 }
 
 /// Label + switch on one row.
 pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     let mut changed = false;
-    row(ui, label, |ui| changed = switch(ui, on).changed());
+    row(ui, label, |ui| changed = switch(ui, label, on).changed());
     changed
 }
 
@@ -71,8 +79,63 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_text_contrast() {
+        fn luminance(c: Color32) -> f32 {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        for dark in [false, true] {
+            let p = theme::palette(dark);
+            for background in [p.sidebar, p.inspector, p.popover] {
+                for text in [p.text, p.secondary] {
+                    let a = luminance(text);
+                    let b = luminance(background);
+                    assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn focused_switch_responds_to_space() {
+        let ctx = egui::Context::default();
+        let mut on = false;
+        for pressed in [false, true] {
+            let mut input = egui::RawInput::default();
+            if pressed {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run_ui(input, |ui| {
+                let response = switch(ui, "Camera", &mut on);
+                assert!(response.rect.height() >= theme::CONTROL_H);
+                response.request_focus();
+            });
+            assert_eq!(on, pressed);
+        }
+    }
+}
+
 /// Segmented control. Returns true when the selection changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    segments(ui, value, options, false)
+}
+
+pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
+    segments(ui, value, options, true);
+}
+
+fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], fill: bool) -> bool {
     let mut changed = false;
     let p = pal(ui);
     egui::Frame::new()
@@ -85,16 +148,25 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             // reverse so they still read left to right.
             let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
             ui.horizontal(|ui| {
+                let count = options.len().max(1) as f32;
+                let width = if fill { (ui.available_width() - 2.0 * (count - 1.0)) / count } else { 0.0 };
+                ui.spacing_mut().button_padding.x = 6.0;
                 let order: Vec<&(T, &str)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
                 for (v, label) in order {
                     let sel = *value == *v;
-                    let text = RichText::new(*label).size(theme::SECONDARY + 1.0);
-                    let b = egui::Button::new(text)
+                    let text = RichText::new(*label).size(if fill { theme::BODY } else { theme::CAPTION }).color(p.text);
+                    let b = egui::Button::selectable(sel, text)
                         .fill(if sel { if ui.visuals().dark_mode { Color32::from_rgb(0x5c, 0x5c, 0x60) } else { Color32::WHITE } } else { Color32::TRANSPARENT })
                         .stroke(if sel { Stroke::new(0.5, p.control_border) } else { Stroke::NONE })
                         .corner_radius(CornerRadius::same(5))
-                        .min_size(vec2(0.0, 20.0));
-                    if ui.add(b).clicked() && !sel {
+                        .min_size(vec2(width, theme::CONTROL_H - 4.0));
+                    let response = ui.add(b);
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(response.rect, 5, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+                    } else if response.hovered() && !sel {
+                        ui.painter().rect_filled(response.rect, 5, p.hover);
+                    }
+                    if response.clicked() && !sel {
                         *value = *v;
                         changed = true;
                     }
@@ -143,7 +215,7 @@ pub fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color) -> bool {
 
 /// Small secondary caption text.
 pub fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(theme::SECONDARY).color(pal(ui).secondary));
+    ui.label(RichText::new(text).size(theme::CAPTION).color(pal(ui).secondary));
 }
 
 /// Format milliseconds as m:ss.t

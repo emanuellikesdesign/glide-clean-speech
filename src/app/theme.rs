@@ -18,6 +18,11 @@ pub const MAC_BLUE: Color32 = Color32::from_rgb(0x00, 0x7a, 0xff);
 /// Body text (13pt) and secondary text (11pt), as in AppKit.
 pub const BODY: f32 = 13.0;
 pub const SECONDARY: f32 = 11.0;
+pub const CAPTION: f32 = 12.0;
+pub const PANEL_INSET: i8 = 20;
+pub const CONTROL_H: f32 = 30.0;
+pub const SECTION_GAP: f32 = 24.0;
+pub const HEADING_GAP: f32 = 10.0;
 /// Height of the unified toolbar.
 pub const TOOLBAR_H: f32 = 40.0;
 /// Traffic lights: left inset and the height of the bar they are centred in (points).
@@ -105,7 +110,7 @@ pub fn palette(dark: bool) -> Palette {
             control_border: Color32::from_white_alpha(22),
             field: Color32::from_rgb(0x1f, 0x1f, 0x21),
             text: Color32::from_rgb(0xec, 0xec, 0xee),
-            secondary: Color32::from_rgb(0x98, 0x98, 0x9d),
+            secondary: Color32::from_rgb(0xae, 0xae, 0xb4),
             tertiary: Color32::from_rgb(0x63, 0x63, 0x66),
             separator: Color32::from_rgb(0x3a, 0x3a, 0x3c),
             hover: Color32::from_white_alpha(16),
@@ -121,7 +126,7 @@ pub fn palette(dark: bool) -> Palette {
             control_border: Color32::from_black_alpha(30),
             field: Color32::WHITE,
             text: Color32::from_rgb(0x1d, 0x1d, 0x1f),
-            secondary: Color32::from_rgb(0x86, 0x86, 0x8b),
+            secondary: Color32::from_rgb(0x60, 0x60, 0x67),
             tertiary: Color32::from_rgb(0xb8, 0xb8, 0xbc),
             separator: Color32::from_rgb(0xdc, 0xdc, 0xde),
             hover: Color32::from_black_alpha(12),

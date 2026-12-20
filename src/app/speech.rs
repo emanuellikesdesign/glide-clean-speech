@@ -253,7 +253,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
                 let mut on=active||busy;
                 ui.add_enabled_ui(enabled && (available||active),|ui|{
-                    if switch(ui,&mut on).changed(){
+                    if switch(ui,if busy{"Cancel cleanup"}else{"Remove fillers"},&mut on).changed(){
                         action=Some(if busy{Action::Cancel}else if active{Action::RestoreAll}else{Action::Start});
                     }
                 });
