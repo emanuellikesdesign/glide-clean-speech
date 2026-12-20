@@ -6,10 +6,13 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+use crate::engine::cleanup::{self, Kind};
 use crate::project::{Package, recording::Word};
 use crate::transcribe::{downsample, wav};
 
@@ -18,7 +21,13 @@ const MODEL: &str = "voxtral-mini-latest";
 // Voxtral 2 rejects whitespace inside a multipart context_bias entry.
 const BIAS: [&str; 6] = ["uhmm", "uh", "um", "uhh", "like", "you_know"];
 
-pub fn report(pkg: &Package) -> Result<()> {
+pub const DEFAULT_SELECTOR: &str = "ministral-3b-latest";
+const BACKUP_SELECTOR: &str = "ministral-8b-latest";
+
+pub fn report(pkg: &Package, selector: Option<&str>) -> Result<()> {
+    if let Some(model) = selector {
+        ensure!(!model.trim().is_empty(), "missing selection model name");
+    }
     let project = pkg.load_project()?;
     let voices = &project.timeline.voiceovers;
     if voices.is_empty() {
@@ -27,16 +36,22 @@ pub fn report(pkg: &Package) -> Result<()> {
             .meta
             .mic
             .context("no voice-over or microphone track in this project")?;
-        inspect(pkg, &mic.file, mic.track, "microphone")?;
+        inspect(pkg, &mic.file, mic.track, "microphone", selector)?;
     } else {
         for vo in voices {
-            inspect(pkg, &vo.file, 0, &format!("voice-over {}", vo.id))?;
+            inspect(pkg, &vo.file, 0, &format!("voice-over {}", vo.id), selector)?;
         }
     }
     Ok(())
 }
 
-fn inspect(pkg: &Package, file: &str, track: usize, label: &str) -> Result<()> {
+fn inspect(
+    pkg: &Package,
+    file: &str,
+    track: usize,
+    label: &str,
+    selector: Option<&str>,
+) -> Result<()> {
     let root = pkg.root.canonicalize()?;
     let path = pkg
         .rec(file)
@@ -55,6 +70,9 @@ fn inspect(pkg: &Package, file: &str, track: usize, label: &str) -> Result<()> {
     let audio = wav(&mono);
     let dir = PathBuf::from(env::var_os("HOME").context("HOME is unset")?)
         .join("Library/Caches/Glide/fillers");
+    if let Some(model) = selector {
+        return select_track(&dir, &root, &audio, label, model);
+    }
     let cache = cache_path(&dir, &root, &audio);
     let words = cached_words(&cache, mono.len() as f64 / 16.0, || request(&audio))?;
     println!("{label}: {} words (seconds from track start)", words.len());
@@ -102,56 +120,82 @@ fn cached_words(
     duration_ms: f64,
     fetch: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<Word>> {
+    cached(path, fetch, |data| parse(data, duration_ms))
+}
+
+fn cached<T>(
+    path: &Path,
+    fetch: impl FnOnce() -> Result<Vec<u8>>,
+    decode: impl Fn(&[u8]) -> Result<T>,
+) -> Result<T> {
     if path.try_exists()? {
-        return parse(&fs::read(path)?, duration_ms).context("invalid cached Voxtral transcript");
+        return decode(&fs::read(path)?).context("invalid cached Mistral response");
     }
     let data = fetch()?;
-    let words = parse(&data, duration_ms)?;
+    let value = decode(&data)?;
     let dir = path.parent().context("missing cache directory")?;
     fs::create_dir_all(dir)?;
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(&data)?;
     temp.persist(path)?;
-    Ok(words)
+    Ok(value)
 }
 
 fn request(audio: &[u8]) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("voice.wav"), audio)?;
+    let mut cmd = curl(dir.path());
+    cmd.args([
+        "-F",
+        "file=@voice.wav;type=audio/wav",
+        "-F",
+        "timestamp_granularities=word",
+        "-F",
+        &format!("model={MODEL}"),
+    ]);
+    for hint in BIAS {
+        cmd.args(["-F", &format!("context_bias={hint}")]);
+    }
+    send(cmd, "audio/transcriptions")
+}
+
+fn curl(dir: &Path) -> Command {
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.current_dir(dir).env_remove("MISTRAL_API_KEY").args([
+        "-q",
+        "--silent",
+        "--max-time",
+        "120",
+        "--connect-timeout",
+        "10",
+        "--header",
+        "@-",
+        "--write-out",
+        "%{http_code}",
+    ]);
+    cmd
+}
+
+#[derive(Debug)]
+struct HttpError(u16);
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Mistral request failed (HTTP {})", self.0)
+    }
+}
+impl std::error::Error for HttpError {}
+
+fn send(mut cmd: Command, endpoint: &str) -> Result<Vec<u8>> {
     let key = env::var("MISTRAL_API_KEY")
         .ok()
-        .context("set MISTRAL_API_KEY to transcribe narration")?;
+        .context("set MISTRAL_API_KEY for speech analysis")?;
     ensure!(
         !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
         "invalid MISTRAL_API_KEY"
     );
-    let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("voice.wav"), audio)?;
     // Pass the authorization header through a pipe, never argv or curl diagnostics.
-    let mut cmd = Command::new("/usr/bin/curl");
-    cmd.current_dir(dir.path())
-        .env_remove("MISTRAL_API_KEY")
-        .args([
-            "-q",
-            "--silent",
-            "--max-time",
-            "120",
-            "--connect-timeout",
-            "10",
-            "--header",
-            "@-",
-            "--write-out",
-            "%{http_code}",
-            "-F",
-            "file=@voice.wav;type=audio/wav",
-            "-F",
-            "timestamp_granularities=word",
-            "-F",
-            &format!("model={MODEL}"),
-        ]);
-    for hint in BIAS {
-        cmd.args(["-F", &format!("context_bias={hint}")]);
-    }
     let mut child = cmd
-        .arg("https://api.mistral.ai/v1/audio/transcriptions")
+        .arg(format!("https://api.mistral.ai/v1/{endpoint}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -166,12 +210,128 @@ fn request(audio: &[u8]) -> Result<Vec<u8>> {
     let mut body = output.stdout;
     ensure!(body.len() >= 3, "missing Mistral HTTP status");
     let status = body.split_off(body.len() - 3);
-    ensure!(
-        status == b"200",
-        "Mistral transcription failed (HTTP {})",
-        String::from_utf8_lossy(&status)
-    );
+    let code = std::str::from_utf8(&status)?.parse::<u16>()?;
+    if code != 200 {
+        return Err(HttpError(code).into());
+    }
     Ok(body)
+}
+
+fn completion(data: &[u8]) -> Result<String> {
+    let response: Value = serde_json::from_slice(data).context("invalid Mistral chat response")?;
+    let choice = &response["choices"][0];
+    ensure!(
+        choice["finish_reason"] == "stop",
+        "Mistral returned an incomplete completion"
+    );
+    let text = choice["message"]["content"]
+        .as_str()
+        .context("Mistral returned no text")?;
+    ensure!(!text.trim().is_empty(), "Mistral returned empty content");
+    Ok(text.to_owned())
+}
+
+fn chat(dir: &Path, project: &Path, body: Value) -> Result<String> {
+    let data = serde_json::to_vec(&body)?;
+    let mut hash = Sha256::new();
+    hash.update(project.as_os_str().as_encoded_bytes());
+    hash.update(b"\0chat\0");
+    hash.update(&data);
+    let path = dir.join(format!("{:x}.json", hash.finalize()));
+    cached(
+        &path,
+        || {
+            let temp = tempfile::tempdir()?;
+            fs::write(temp.path().join("request.json"), data)?;
+            let mut cmd = curl(temp.path());
+            cmd.args([
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                "@request.json",
+            ]);
+            send(cmd, "chat/completions")
+        },
+        completion,
+    )
+}
+
+fn with_backup<'a>(
+    model: &'a str,
+    mut call: impl FnMut(&str) -> Result<String>,
+) -> Result<(&'a str, String)> {
+    match call(model) {
+        Ok(text) => Ok((model, text)),
+        Err(e)
+            if model == DEFAULT_SELECTOR
+                && matches!(
+                    e.downcast_ref::<HttpError>(),
+                    Some(HttpError(404 | 429 | 500..=599))
+                ) =>
+        {
+            eprintln!("{model}: {e}; trying {BACKUP_SELECTOR}");
+            Ok((BACKUP_SELECTOR, call(BACKUP_SELECTOR)?))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn select_track(dir: &Path, root: &Path, audio: &[u8], label: &str, model: &str) -> Result<()> {
+    let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause, hesitation sound, repeated word, partial word, stutter and abandoned phrase exactly where heard. Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
+    let text = chat(
+        dir,
+        root,
+        json!({
+            "model":"voxtral-small-latest","temperature":0,
+            "messages":[{"role":"user","content":[{"type":"text","text":prompt},
+                {"type":"input_audio","input_audio":STANDARD.encode(audio)}]}]
+        }),
+    )
+    .context("Voxtral Small transcription failed")?;
+    let words = cleanup::verbatim(&text);
+    ensure!(!words.is_empty(), "no speech in Voxtral Small transcript");
+    let flags = cleanup::flags(&words);
+    println!(
+        "{label}: {} words (zero-based, inclusive indices; dry run)",
+        words.len()
+    );
+    let mut removed = vec![false; words.len()];
+    for chunk in cleanup::chunks(&words) {
+        let Some(mut body) = cleanup::request(model, &words, chunk.clone(), &flags) else {
+            continue;
+        };
+        let (used, answer) = with_backup(model, |name| {
+            body["model"] = json!(name);
+            chat(dir, root, body.clone())
+        })
+        .with_context(|| format!("selection failed for words {chunk:?}"))?;
+        let selection = cleanup::select(&answer, chunk.clone(), &flags);
+        println!("{used}: words {}..={}", chunk.start, chunk.end - 1);
+        if let Some(reason) = selection.rejected {
+            println!("Rejected model response ({reason}); using code flags only");
+        }
+        for span in selection.spans {
+            let phrase = words[span.clone()]
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!("{}..={}  {phrase:?}", span.start, span.end - 1);
+            removed[span].fill(true);
+        }
+    }
+    let kept = words
+        .iter()
+        .zip(&removed)
+        .filter(|(_, drop)| !**drop)
+        .map(|(w, _)| w.text.as_str())
+        .collect::<Vec<_>>();
+    println!(
+        "{} words selected. Preview: {}",
+        words.len() - kept.len(),
+        kept.join(" ")
+    );
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -218,42 +378,22 @@ fn parse(data: &[u8], duration_ms: f64) -> Result<Vec<Word>> {
 
 // Half-open word ranges. Ambiguous phrases are for manual inspection only.
 fn candidates(words: &[Word]) -> Vec<(usize, usize, &'static str)> {
-    let tokens: Vec<_> = words
-        .iter()
-        .map(|w| {
-            w.text
-                .trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
+    cleanup::flags(&cleanup::timed(words))
+        .into_iter()
+        .filter_map(|f| {
+            let reason = match f.kind {
+                Kind::Pause => return None,
+                Kind::Filler => "filler",
+                Kind::Repeat => "repeat",
+                Kind::PossibleFiller => "possible filler",
+                Kind::PossibleRestart => "possible restart",
+            };
+            words[f.span.clone()]
+                .iter()
+                .all(|w| w.end > w.start)
+                .then_some((f.span.start, f.span.end, reason))
         })
-        .collect();
-    let mut cuts = vec![];
-    let mut i = 0;
-    while i < tokens.len() {
-        let rest = &tokens[i..];
-        let repeat = (1..=4.min(rest.len() / 2))
-            .rev()
-            .find(|&n| rest[..n] == rest[n..2 * n]);
-        let (n, reason) = match (rest[0].as_str(), repeat) {
-            ("", _) => {
-                i += 1;
-                continue;
-            }
-            (_, Some(n)) => (n, "repeat"),
-            ("uhmm" | "uh" | "um" | "umm" | "uhh", _) => (1, "filler"),
-            ("like" | "you_know", _) => (1, "possible filler"),
-            ("you", _) if rest.get(1).is_some_and(|s| s == "know") => (2, "possible filler"),
-            _ if words[i].text.ends_with(['-', '—']) => (1, "possible restart"),
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        if words[i..i + n].iter().all(|w| w.end > w.start) {
-            cuts.push((i, i + n, reason));
-        }
-        i += n;
-    }
-    cuts
+        .collect()
 }
 
 #[cfg(test)]
@@ -264,6 +404,43 @@ mod tests {
         {"start":0.1,"end":0.3,"text":" Um,"},
         {"start":0.4,"end":0.6,"text":"go"}
     ]}"#;
+
+    #[test]
+    fn retry_only_unavailable_default_model() {
+        let mut attempts = vec![];
+        let (used, _) = with_backup(DEFAULT_SELECTOR, |model| {
+            attempts.push(model.to_owned());
+            if model == DEFAULT_SELECTOR {
+                return Err(HttpError(503).into());
+            }
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert_eq!(used, BACKUP_SELECTOR);
+        assert_eq!(attempts, [DEFAULT_SELECTOR, BACKUP_SELECTOR]);
+        for (model, code) in [(DEFAULT_SELECTOR, 401), (BACKUP_SELECTOR, 503)] {
+            let mut count = 0;
+            assert!(
+                with_backup(model, |_| {
+                    count += 1;
+                    Err(HttpError(code).into())
+                })
+                .is_err()
+            );
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn incomplete_chat_response_is_an_error() {
+        assert!(
+            completion(
+                br#"{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}"#
+            )
+            .is_err()
+        );
+        assert!(completion(br#"{"choices":[]}"#).is_err());
+    }
 
     #[test]
     fn converts_seconds_and_rejects_unusable_times() {

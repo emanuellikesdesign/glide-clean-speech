@@ -108,20 +108,32 @@ scripts/bench.sh                    # performance measurements
 Set `MISTRAL_API_KEY` in the shell environment, then run:
 
 ```sh
-dist/glide fillers Project.glide --dry-run
+dist/glide fillers Project.glide --dry-run --select
+dist/glide fillers Project.glide --dry-run --model ministral-8b-latest
+dist/glide fillers Project.glide --dry-run   # timed detection only
 ```
 
 This sends each full voice-over, or the full microphone track if there are
 no voice-overs, to Mistral for transcription. It includes trimmed audio.
-It prints word times and tentative cuts in seconds from each track's start.
-Review ambiguous phrases such as “like” and “you know” in context.
-The project and captions stay unchanged. Successful responses are cached
-per project and audio content in `~/Library/Caches/Glide/fillers/`.
-Delete that folder to clear the transcripts.
+The project and captions stay unchanged. Glide caches transcripts and model
+responses per project and request in `~/Library/Caches/Glide/fillers/`.
+Delete that folder to clear them.
 
-The experiment uses `voxtral-mini-latest` for word timestamps. Mistral
-lists this model for retirement on April 30, 2027. Voxtral Transcribe 3
-currently provides only segment timestamps.
+`--select` asks Voxtral Small for verbatim English speech. Ministral 3B
+selects phrases to remove from the indexed transcript. The preview shows
+the remaining words. Both ends of each range are included, starting at
+index 0. Check the text against the recording before relying on it.
+Word selection has no audio timings yet.
+
+`--model` implies `--select` and lets you compare models on the same cached
+transcript. The default `ministral-3b-latest` retries with `ministral-8b-latest`
+on HTTP 404, 429 or server errors. If a response picks invalid or overlapping
+ranges or deletes over 25% of a chunk, Glide falls back to locally flagged
+fillers and repeats within the same limit.
+
+With neither option, Glide prints tentative cuts in seconds from each
+track's start. This uses `voxtral-mini-latest`, which can omit hesitations
+and repeats. Mistral lists it for retirement on April 30, 2027.
 
 ## Layout
 

@@ -4,6 +4,7 @@
 pub mod animator;
 pub mod camera;
 pub mod captions;
+pub mod cleanup;
 pub mod cursor;
 pub mod device;
 pub mod events;

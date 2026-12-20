@@ -37,5 +37,6 @@ fn dry_run_leaves_the_project_and_captions_intact_without_a_key() {
     };
     let before = snapshot();
     run(&["--dry-run"], "MISTRAL_API_KEY");
+    run(&["--dry-run", "--select"], "MISTRAL_API_KEY");
     assert_eq!(before, snapshot());
 }

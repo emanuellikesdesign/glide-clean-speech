@@ -191,6 +191,12 @@ enum Cmd {
         project: PathBuf,
         #[arg(long, required = true)]
         dry_run: bool,
+        /// Select word deletions from a verbatim Voxtral Small transcript.
+        #[arg(long)]
+        select: bool,
+        /// Override the selection model (implies --select).
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Transcribe a project's microphone track into captions.
     Transcribe {
@@ -386,11 +392,12 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Fillers { project, dry_run }) => {
+        Some(Cmd::Fillers { project, dry_run, select, model }) => {
             if !dry_run {
                 bail!("fillers requires --dry-run");
             }
-            glide::fillers::report(&Package::new(project))
+            let selector = model.as_deref().or(select.then_some(glide::fillers::DEFAULT_SELECTOR));
+            glide::fillers::report(&Package::new(project), selector)
         }
         Some(Cmd::Transcribe { project, engine }) => {
             let engine = glide::transcribe::Engine::parse(&engine).ok_or_else(|| anyhow::anyhow!("unknown engine {engine:?}"))?;
