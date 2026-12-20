@@ -477,6 +477,10 @@ pub struct Slice {
     pub hide_cursor: bool,
     /// Follow the raw mouse in this slice.
     pub no_smoothing: bool,
+    /// Source endpoints of a speech cut immediately before this slice.
+    /// Only blend if both edges still match after manual trimming.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_join: Option<[f64; 2]>,
 }
 
 impl Default for Slice {
@@ -490,6 +494,7 @@ impl Default for Slice {
             system_volume: 1.0,
             hide_cursor: false,
             no_smoothing: false,
+            speech_join: None,
         }
     }
 }
@@ -651,11 +656,20 @@ pub struct VoiceOver {
     pub start: f64,
     pub duration: f64,
     pub volume: f64,
+    /// Kept ranges in the narration file's own clock, independent of video.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slices: Vec<Slice>,
 }
 
 impl Default for VoiceOver {
     fn default() -> Self {
-        VoiceOver { id: 0, file: String::new(), start: 0.0, duration: 0.0, volume: 1.0 }
+        VoiceOver { id: 0, file: String::new(), start: 0.0, duration: 0.0, volume: 1.0, slices: vec![] }
+    }
+}
+
+impl VoiceOver {
+    pub fn playback_ms(&self) -> f64 {
+        if self.slices.is_empty() { self.duration } else { self.slices.iter().map(Slice::playback_len).sum() }
     }
 }
 

@@ -541,7 +541,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             let mut remove = None;
             for vo in &mut d.timeline.voiceovers {
                 ui.horizontal(|ui| {
-                    caption(ui, &format!("{} · {:.1} s", widgets::fmt_time(vo.start), vo.duration / 1000.0));
+                    caption(ui, &format!("{} · {:.1} s", widgets::fmt_time(vo.start), vo.playback_ms() / 1000.0));
                     ui.add(egui::Slider::new(&mut vo.volume, 0.0..=2.0).show_value(false));
                     if ui.small_button("Delete").clicked() {
                         remove = Some(vo.id);

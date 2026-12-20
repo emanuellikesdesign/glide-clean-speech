@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::capture::mixer::RATE;
 use crate::engine::events::Events;
 use crate::engine::timemap::TimeMap;
-use crate::project::model::Project;
+use crate::project::model::{Project, Slice};
 use crate::project::recording::Recording;
 
 pub type Stereo = [f32; 2];
@@ -43,20 +43,45 @@ pub fn sample(src: &[Stereo], x: f64) -> Stereo {
 }
 
 /// Place a source track on the playback timeline following the slices.
-fn retime(src: &[Stereo], map: &TimeMap, gain: impl Fn(usize) -> f32, out: &mut [Stereo]) {
-    for l in &map.links {
+fn retime(src: &[Stereo], map: &TimeMap, slices: &[Slice], gain: impl Fn(usize) -> f32, out: &mut [Stereo]) {
+    // A 20 ms raised-cosine overlap centered on the playback join. Reflect
+    // the quiet handles so no deleted speech is mixed back into the track.
+    let mut fade_in = 0;
+    for (index, l) in map.links.iter().enumerate() {
+        let before = fade_in;
+        let after = map.links.get(index + 1).and_then(|next| {
+            let [start, end] = slices.get(next.slice)?.speech_join?;
+            if (l.src_end - start).abs() > 0.001 || (next.src_start - end).abs() > 0.001 {
+                return None;
+            }
+            let ms = 10.0_f64.min((l.pb_end-l.pb_start)/2.0).min((next.pb_end-next.pb_start)/2.0);
+            Some((ms * RATE / 1000.) as usize)
+        }).unwrap_or(0);
+        fade_in = after;
         let g = if l.slice == usize::MAX { 1.0 } else { gain(l.slice) };
         if g <= 0.0 {
             continue;
         }
         let a = (l.pb_start / 1000.0 * RATE) as usize;
-        let b = ((l.pb_end / 1000.0 * RATE) as usize).min(out.len());
-        for (j, o) in out.iter_mut().enumerate().take(b).skip(a) {
-            let pb_ms = j as f64 / RATE * 1000.0;
+        let b = (l.pb_end / 1000.0 * RATE) as usize;
+        for (j, o) in out.iter_mut().enumerate().take(b + after).skip(a.saturating_sub(before)) {
+            let (k, weight) = if before > 0 && j < a + before {
+                let t = (j + before - a) as f32 / (2 * before) as f32;
+                (if j < a { a + (a - j - 1) } else { j }, 0.5 - 0.5 * (std::f32::consts::PI*t).cos())
+            } else if after > 0 && j + after >= b {
+                let t = (j + after - b) as f32 / (2 * after) as f32;
+                (if j >= b { b - 1 - (j - b) } else { j }, 0.5 + 0.5 * (std::f32::consts::PI*t).cos())
+            } else {
+                (j, 1.0)
+            };
+            let pb_ms = k as f64 / RATE * 1000.0;
             let src_ms = l.src_start + (pb_ms - l.pb_start) * l.speed;
-            let s = sample(src, src_ms / 1000.0 * RATE);
-            o[0] += s[0] * g;
-            o[1] += s[1] * g;
+            let mut pos = src_ms / 1000.0 * RATE;
+            if before > 0 { pos = pos.max((l.src_start * RATE / 1000.).ceil()); }
+            if after > 0 { pos = pos.min((l.src_end * RATE / 1000.).ceil() - 1.); }
+            let s = sample(src, pos);
+            o[0] += s[0] * g * weight;
+            o[1] += s[1] * g * weight;
         }
     }
 }
@@ -270,7 +295,7 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
         if !style.mute_system
             && let Some(sys) = load(&rd, &rec.meta.system_audio)
         {
-            retime(&sys, map, |i| slices.get(i).map_or(1.0, |s| s.system_volume as f32), &mut out);
+            retime(&sys, map, slices, |i| slices.get(i).map_or(1.0, |s| s.system_volume as f32), &mut out);
             any = true;
         }
         if !style.mute_mic
@@ -281,7 +306,7 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
             {
                 mic = cleaned(dir, &t.file, t.track, mic);
             }
-            retime(&mic, map, |i| slices.get(i).map_or(1.0, |s| s.mic_volume as f32), &mut out);
+            retime(&mic, map, slices, |i| slices.get(i).map_or(1.0, |s| s.mic_volume as f32), &mut out);
             any = true;
         }
         for vo in &project.timeline.voiceovers {
@@ -291,6 +316,16 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
             }
             let at = (map.to_playback_nearest(vo.start) / 1000.0 * RATE) as usize;
             let g = vo.volume as f32;
+            if !vo.slices.is_empty() {
+                let local = TimeMap::new(&vo.slices, buf.len() as f64 * 1000. / RATE);
+                let end = (at + (local.duration() * RATE / 1000.).ceil() as usize).min(len);
+                if at < end {
+                    retime(&buf, &local, &vo.slices, |_| g, &mut voice[at..end]);
+                    spans.push((at, end));
+                    any = true;
+                }
+                continue;
+            }
             for (k, s) in buf.iter().enumerate() {
                 if let Some(o) = voice.get_mut(at + k) {
                     o[0] += s[0] * g;
@@ -359,7 +394,7 @@ mod tests {
         ];
         let map = TimeMap::new(&slices, 2000.0);
         let mut out = vec![[0.0; 2]; (map.duration() / 1000.0 * RATE) as usize];
-        retime(&src, &map, |_| 1.0, &mut out);
+        retime(&src, &map, &slices, |_| 1.0, &mut out);
         assert_eq!(out.len(), 48_000);
         assert!((out[100][0] - 100.0).abs() < 1.0);
         // First sample of the second slice is source 1.0 s.

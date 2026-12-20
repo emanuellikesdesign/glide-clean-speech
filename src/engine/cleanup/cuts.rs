@@ -1,0 +1,205 @@
+//! Convert aligned word anchors to source-time edits. The audio is decoded
+//! 48 kHz stereo; voice-over coordinates are relative to the narration file.
+use std::ops::Range;
+
+use crate::engine::typing;
+use crate::project::model::{Timeline, VoiceOver};
+use crate::project::recording::Word;
+
+const SAMPLES_PER_MS: usize = 48;
+const SEARCH: usize = 30 * SAMPLES_PER_MS;
+const PAD: usize = 30 * SAMPLES_PER_MS;
+
+#[derive(Clone, Debug)]
+pub struct Cut {
+    pub start: f64,
+    pub end: f64,
+    pub words: String,
+}
+
+fn index(ms: f64) -> usize {
+    (ms * SAMPLES_PER_MS as f64).round() as usize
+}
+
+fn energy(s: &[f32; 2]) -> f64 {
+    (s[0] as f64).powi(2) + (s[1] as f64).powi(2)
+}
+
+/// Find a continuous pause between acoustic anchors. Ignore isolated zero
+/// crossings and brief stops inside a consonant.
+fn pause(audio: &[[f32; 2]], gap: Range<usize>) -> Range<usize> {
+    let mut longest = gap.start..gap.start;
+    let mut start = gap.start;
+    const BLOCK: usize = 5 * SAMPLES_PER_MS;
+    for (i, block) in audio[gap.clone()].chunks_exact(BLOCK).enumerate() {
+        let end = gap.start + (i + 1) * BLOCK;
+        if block.iter().map(energy).sum::<f64>() > 2. * BLOCK as f64 * 0.015_f64.powi(2) {
+            start = end;
+        } else if end - start > longest.len() {
+            longest = start..end;
+        }
+    }
+    if longest.len() >= 15 * SAMPLES_PER_MS {
+        longest
+    } else {
+        let mid = gap.start + gap.len() / 2;
+        mid..mid
+    }
+}
+
+/// Minimise 4 ms sliding energy, then the boundary sample itself. Prefer
+/// the nominal point when a silent region has many identical minima.
+fn snap(audio: &[[f32; 2]], target: usize, lo: usize, hi: usize) -> usize {
+    let radius = 2 * SAMPLES_PER_MS;
+    let a = target.saturating_sub(SEARCH).max(lo);
+    let b = (target + SEARCH).min(hi);
+    let mut sum = audio[a.saturating_sub(radius)..(a + radius).min(audio.len())]
+        .iter()
+        .map(energy)
+        .sum::<f64>();
+    let mut best = (f64::INFINITY, usize::MAX, target);
+    for i in a..=b {
+        let sample = audio.get(i).map_or(0., energy);
+        let score = (sum.max(0.) + sample, i.abs_diff(target), i);
+        if score < best {
+            best = score;
+        }
+        if i >= radius {
+            sum -= energy(&audio[i - radius]);
+        }
+        if let Some(s) = audio.get(i + radius) {
+            sum += energy(s);
+        }
+    }
+    best.2
+}
+
+pub fn plan(audio: &[[f32; 2]], words: &[Word], range: Range<usize>) -> Option<Cut> {
+    let selected = words.get(range.clone())?;
+    let first = selected.first()?;
+    let last = selected.last()?;
+    let prev = range.start.checked_sub(1).map(|i| &words[i]);
+    let next = words.get(range.end);
+    let left = prev.map_or(0, |w| index(w.end))..index(first.start);
+    let right = index(last.end)..next.map_or(audio.len(), |w| index(w.start));
+    if left.start > left.end
+        || left.end >= right.start
+        || right.start > right.end
+        || right.end > audio.len()
+    {
+        return None;
+    }
+    let l = pause(audio, left.clone());
+    let r = pause(audio, right.clone());
+    let sentence = prev.is_some_and(|w| w.text.ends_with(['.', '!', '?']))
+        || last.text.ends_with(['.', '!', '?']);
+    let target_gap = if sentence { 125 } else { 60 } * SAMPLES_PER_MS;
+    let keep_left = (target_gap / 2)
+        .max(target_gap.saturating_sub(r.len()))
+        .min(l.len());
+    let keep_right = (target_gap - keep_left).min(r.len());
+    let tolerance = if sentence {
+        12 * SAMPLES_PER_MS
+    } else {
+        SEARCH
+    };
+    let a = if prev.is_none() {
+        0
+    } else if l.is_empty() {
+        snap(audio, (l.start + PAD).min(left.end), left.start, left.end)
+    } else {
+        let nominal = l.start + keep_left;
+        snap(
+            audio,
+            nominal,
+            l.start.max(nominal.saturating_sub(tolerance)),
+            l.end.min(nominal + tolerance),
+        )
+    };
+    let b = if next.is_none() {
+        audio.len()
+    } else if r.is_empty() {
+        snap(
+            audio,
+            r.end.saturating_sub(PAD).max(right.start),
+            right.start,
+            right.end,
+        )
+    } else {
+        let nominal = r.end - keep_right;
+        snap(
+            audio,
+            nominal,
+            r.start.max(nominal.saturating_sub(tolerance)),
+            r.end.min(nominal + tolerance),
+        )
+    };
+    if b <= a + 20 * SAMPLES_PER_MS || (a == 0 && b == audio.len()) {
+        return None;
+    }
+    Some(Cut {
+        start: a as f64 / SAMPLES_PER_MS as f64,
+        end: b as f64 / SAMPLES_PER_MS as f64,
+        words: selected
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+    })
+}
+
+/// Keep the existing edit intact if `typing::cut` would discard a short
+/// neighbouring piece or bridge a previous trim. Never cut the whole track.
+pub fn apply(tl: &mut Timeline, duration: f64, cut: &Cut) -> bool {
+    let (a, b) = (cut.start, cut.end);
+    if !(0. <= a && a < b && b <= duration) {
+        return false;
+    }
+    let (lo, hi) = if tl.slices.is_empty() {
+        (0., duration)
+    } else {
+        let Some(sl) = tl.slices.iter().find(|s| s.start <= a && b <= s.end) else {
+            return false;
+        };
+        (sl.start, sl.end)
+    };
+    if (a > 0. && a - lo < 100.) || (b < duration && hi - b < 100.) || (a == lo && b == hi) {
+        return false;
+    }
+    if !typing::cut(tl, duration, a, b) {
+        return false;
+    }
+    if let Some(right) = tl.slices.iter_mut().find(|s| s.start == b) {
+        right.speech_join = Some([a, b]);
+    }
+    true
+}
+
+pub fn apply_voice(vo: &mut VoiceOver, cut: &Cut) -> bool {
+    let mut local = Timeline::default();
+    local.slices = vo.slices.clone();
+    if !apply(&mut local, vo.duration, cut) {
+        return false;
+    }
+    // These IDs belong to this file only.
+    for (i, s) in local.slices.iter_mut().enumerate() {
+        s.id = i as u64 + 1;
+    }
+    vo.slices = local.slices;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snap_ignores_distant_silence_and_isolated_zero_crossings() {
+        let mut samples = vec![[0.4; 2]; index(200.)];
+        samples[index(100.)] = [0.; 2];
+        samples[index(120.)..index(126.)].fill([0.01; 2]);
+        samples[index(139.)..].fill([0.; 2]);
+        let point = snap(&samples, index(100.), 0, samples.len());
+        assert!((index(122.)..=index(124.)).contains(&point));
+    }
+}

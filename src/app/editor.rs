@@ -444,7 +444,7 @@ impl Editor {
         }
         self.edit(|p| {
             let id = p.timeline.new_id();
-            p.timeline.voiceovers.push(crate::project::model::VoiceOver { id, file, start, duration: ms, volume: 1.0 });
+            p.timeline.voiceovers.push(crate::project::model::VoiceOver { id, file, start, duration: ms, ..Default::default() });
         });
         self.status = Some(format!("Added a {:.1} s voice-over", ms / 1000.0));
     }

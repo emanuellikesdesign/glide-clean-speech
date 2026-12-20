@@ -194,6 +194,9 @@ enum Cmd {
         /// Select word deletions from a verbatim Voxtral Small transcript.
         #[arg(long)]
         select: bool,
+        /// Align selected words locally and simulate the timeline edits.
+        #[arg(long)]
+        align: bool,
         /// Override the selection model (implies --select).
         #[arg(long)]
         model: Option<String>,
@@ -392,11 +395,22 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Fillers { project, dry_run, select, model }) => {
+        Some(Cmd::Fillers { project, dry_run, select, align, model }) => {
             if !dry_run {
                 bail!("fillers requires --dry-run");
             }
             let selector = model.as_deref().or(select.then_some(glide::fillers::DEFAULT_SELECTOR));
+            if align {
+                let pkg = Package::new(project);
+                let draft = glide::fillers::prepare(&pkg, &pkg.load_project()?, selector.unwrap_or(glide::fillers::DEFAULT_SELECTOR))?;
+                for (voice, cut) in &draft.cuts {
+                    let label = voice.map_or_else(|| "microphone".to_string(), |id| format!("voice-over {id}"));
+                    println!("{label} {:.3}..{:.3}  {:?}", cut.start/1000., cut.end/1000., cut.words);
+                }
+                for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
+                println!("{} cuts, saves {:.3} s of narration (dry run)", draft.cuts.len(), draft.saved_ms / 1000.);
+                return Ok(());
+            }
             glide::fillers::report(&Package::new(project), selector)
         }
         Some(Cmd::Transcribe { project, engine }) => {

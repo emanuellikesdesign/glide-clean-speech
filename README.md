@@ -131,9 +131,28 @@ on HTTP 404, 429 or server errors. If a response picks invalid or overlapping
 ranges or deletes over 25% of a chunk, Glide falls back to locally flagged
 fillers and repeats within the same limit.
 
-With neither option, Glide prints tentative cuts in seconds from each
+With no selection or alignment option, Glide prints tentative cuts in seconds from each
 track's start. This uses `voxtral-mini-latest`, which can omit hesitations
 and repeats. Mistral lists it for retirement on April 30, 2027.
+
+To preview the timed edits for English narration, install the local aligner
+once (tested with Python 3.13), then add `--align`:
+
+```sh
+sh scripts/setup-alignment.sh
+dist/glide fillers Project.glide --dry-run --align --model ministral-8b-latest
+```
+
+The script installs NumPy, ONNX Runtime and the quantized
+[Wav2Vec2 Base 960h](https://huggingface.co/Xenova/wav2vec2-base-960h)
+model in `~/Library/Application Support/Glide/alignment-v1/`.
+Alignment runs locally after transcription and selection. Two passes check
+the word boundaries. Glide skips uncertain joins and ranges that conflict
+with existing trims, then reports the proposed cuts without saving.
+
+Live narration cuts shorten the screen and microphone together. A voice-over
+cut shortens only that narration file's playback, leaving the video length
+and other tracks in place. The mixer crossfades each speech join over 20 ms.
 
 ## Layout
 

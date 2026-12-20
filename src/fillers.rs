@@ -53,6 +53,27 @@ fn inspect(
     selector: Option<&str>,
 ) -> Result<()> {
     let root = pkg.root.canonicalize()?;
+    let stereo = read_track(pkg, file, track)?;
+    let mono = downsample(&stereo);
+    let audio = wav(&mono);
+    let dir = cache_dir()?;
+    if let Some(model) = selector {
+        selection(&dir, &root, &audio, model, Some(label))?;
+        return Ok(());
+    }
+    let cache = cache_path(&dir, &root, &audio);
+    let words = cached_words(&cache, mono.len() as f64 / 16.0, || request(&audio))?;
+    print_timed(&words, label);
+    Ok(())
+}
+
+fn cache_dir() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").context("HOME is unset")?)
+        .join("Library/Caches/Glide/fillers"))
+}
+
+fn read_track(pkg: &Package, file: &str, track: usize) -> Result<Vec<[f32; 2]>> {
+    let root = pkg.root.canonicalize()?;
     let path = pkg
         .rec(file)
         .canonicalize()
@@ -61,20 +82,17 @@ fn inspect(
         path.starts_with(root.join("recording")),
         "voice file outside recording directory"
     );
-    let mono = downsample(&crate::media::read_audio(&path, track)?);
+    let samples = crate::media::read_audio(&path, track)?;
     ensure!(
-        mono.iter()
-            .any(|v| v.abs() > crate::export::audio::SILENT_PEAK),
-        "{label} is silent"
+        samples
+            .iter()
+            .any(|s| ((s[0] + s[1]) * 0.5).abs() > crate::export::audio::SILENT_PEAK),
+        "narration is silent"
     );
-    let audio = wav(&mono);
-    let dir = PathBuf::from(env::var_os("HOME").context("HOME is unset")?)
-        .join("Library/Caches/Glide/fillers");
-    if let Some(model) = selector {
-        return select_track(&dir, &root, &audio, label, model);
-    }
-    let cache = cache_path(&dir, &root, &audio);
-    let words = cached_words(&cache, mono.len() as f64 / 16.0, || request(&audio))?;
+    Ok(samples)
+}
+
+fn print_timed(words: &[Word], label: &str) {
     println!("{label}: {} words (seconds from track start)", words.len());
     let points = words.iter().filter(|w| w.start == w.end).count();
     if points > 0 {
@@ -88,7 +106,7 @@ fn inspect(
             w.text
         );
     }
-    let cuts = candidates(&words);
+    let cuts = candidates(words);
     println!("{} candidate cuts (dry run)", cuts.len());
     for (i, end, reason) in cuts {
         let text = words[i..end]
@@ -102,7 +120,6 @@ fn inspect(
             words[end - 1].end / 1000.
         );
     }
-    Ok(())
 }
 
 fn cache_path(dir: &Path, project: &Path, audio: &[u8]) -> PathBuf {
@@ -276,7 +293,18 @@ fn with_backup<'a>(
     }
 }
 
-fn select_track(dir: &Path, root: &Path, audio: &[u8], label: &str, model: &str) -> Result<()> {
+struct Selected {
+    words: Vec<cleanup::Token>,
+    removed: Vec<bool>,
+}
+
+fn selection(
+    dir: &Path,
+    root: &Path,
+    audio: &[u8],
+    model: &str,
+    report: Option<&str>,
+) -> Result<Selected> {
     let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause, hesitation sound, repeated word, partial word, stutter and abandoned phrase exactly where heard. Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
     let text = chat(
         dir,
@@ -291,10 +319,12 @@ fn select_track(dir: &Path, root: &Path, audio: &[u8], label: &str, model: &str)
     let words = cleanup::verbatim(&text);
     ensure!(!words.is_empty(), "no speech in Voxtral Small transcript");
     let flags = cleanup::flags(&words);
-    println!(
-        "{label}: {} words (zero-based, inclusive indices; dry run)",
-        words.len()
-    );
+    if let Some(label) = report {
+        println!(
+            "{label}: {} words (zero-based, inclusive indices; dry run)",
+            words.len()
+        );
+    }
     let mut removed = vec![false; words.len()];
     for chunk in cleanup::chunks(&words) {
         let Some(mut body) = cleanup::request(model, &words, chunk.clone(), &flags) else {
@@ -306,33 +336,42 @@ fn select_track(dir: &Path, root: &Path, audio: &[u8], label: &str, model: &str)
         })
         .with_context(|| format!("selection failed for words {chunk:?}"))?;
         let selection = cleanup::select(&answer, chunk.clone(), &flags);
-        println!("{used}: words {}..={}", chunk.start, chunk.end - 1);
+        if report.is_some() {
+            println!("{used}: words {}..={}", chunk.start, chunk.end - 1);
+        }
         if let Some(reason) = selection.rejected {
-            println!("Rejected model response ({reason}); using code flags only");
+            eprintln!("Rejected model response ({reason}); using code flags only");
         }
         for span in selection.spans {
-            let phrase = words[span.clone()]
-                .iter()
-                .map(|w| w.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            println!("{}..={}  {phrase:?}", span.start, span.end - 1);
+            if report.is_some() {
+                let phrase = words[span.clone()]
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!("{}..={}  {phrase:?}", span.start, span.end - 1);
+            }
             removed[span].fill(true);
         }
     }
-    let kept = words
-        .iter()
-        .zip(&removed)
-        .filter(|(_, drop)| !**drop)
-        .map(|(w, _)| w.text.as_str())
-        .collect::<Vec<_>>();
-    println!(
-        "{} words selected. Preview: {}",
-        words.len() - kept.len(),
-        kept.join(" ")
-    );
-    Ok(())
+    if report.is_some() {
+        let kept = words
+            .iter()
+            .zip(&removed)
+            .filter(|(_, drop)| !**drop)
+            .map(|(w, _)| w.text.as_str())
+            .collect::<Vec<_>>();
+        println!(
+            "{} words selected. Preview: {}",
+            words.len() - kept.len(),
+            kept.join(" ")
+        );
+    }
+    Ok(Selected { words, removed })
 }
+
+mod alignment;
+pub use alignment::{Draft, prepare};
 
 #[derive(Deserialize)]
 struct Response {
