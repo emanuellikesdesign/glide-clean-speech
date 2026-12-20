@@ -243,7 +243,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     let enabled = ed.voice.is_none() && ed.export.running.is_none();
     let palette = pal(ui);
     let mut action = None;
-    ui.add_space(6.);
+    if ui.min_rect().height() > 0.0 {
+        ui.add_space(6.);
+    }
     egui::Frame::new().fill(palette.control).corner_radius(CornerRadius::same(10))
         .stroke(Stroke::new(0.5,palette.control_border)).inner_margin(11.).show(ui,|ui|{
         ui.set_width(ui.available_width());

@@ -11,7 +11,7 @@
 
 <div class={['segmented', { accent, stretch }]}>
 	{#each items as item, i (item)}
-		<span class={{ on: i === selected, pressed: i === pressed }}>{item}</span>
+		<span class={{ on: i === selected, pressed: i === pressed }} data-target={item.toLowerCase()}>{item}</span>
 	{/each}
 </div>
 

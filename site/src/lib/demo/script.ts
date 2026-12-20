@@ -31,20 +31,20 @@ export const TARGETS = {
 	window: { x: 1121.5, y: 99 },
 	record: { x: 38, y: 758.5 },
 	play: { x: 28, y: 577 },
-	cursor: { x: 1129.4, y: 60 },
-	background: { x: 1056.1, y: 60 },
-	smooth: { x: 1043.8, y: 280 },
-	off: { x: 1212.1, y: 280 },
-	swatches: { x: 1040, y: 180, step: 58 },
-	padding: { x: 1210, y: 319 },
-	roundness: { x: 1210, y: 372 },
+	cursor: { x: 1124.5, y: 69 },
+	background: { x: 1053.5, y: 69 },
+	smooth: { x: 1060.2, y: 356 },
+	off: { x: 1272.8, y: 356 },
+	swatches: { x: 1045.5, y: 229, step: 57 },
+	padding: { x: 1204, y: 378 },
+	roundness: { x: 1204, y: 442 },
 	export: { x: 1278.4, y: 19.5 },
 	go: { x: 803.7, y: 392 }
 };
 
 const swatch = (id: WallpaperId): Point => {
 	const i = WALLPAPER_IDS.indexOf(id);
-	return { x: TARGETS.swatches.x + (i % 5) * TARGETS.swatches.step, y: TARGETS.swatches.y + Math.floor(i / 5) * 40 };
+	return { x: TARGETS.swatches.x + (i % 5) * TARGETS.swatches.step, y: TARGETS.swatches.y + Math.floor(i / 5) * 38 };
 };
 /** A slider knob's centre for `value` out of `max`: the track is 96 points with a 15-point knob. */
 const knob = (at: Point, value: number, max: number): Point => ({ x: at.x + 7.5 + (value / max) * 81, y: at.y });

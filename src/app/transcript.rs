@@ -12,7 +12,6 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     let tl = &ed.project.timeline;
     let colors = pal(ui);
     let enabled = ed.voice.is_none() && ed.export.running.is_none();
-    ui.add_space(10.);
     if tl.speech_tracks.is_empty() {
         if !tl.speech.is_empty() && !ed.speech.busy() {
             ui.label(RichText::new("Review in context").font(theme::semibold(15.)));

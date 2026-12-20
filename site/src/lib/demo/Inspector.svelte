@@ -4,7 +4,6 @@
 </script>
 
 <script lang="ts">
-	import Chips from '#lib/ui/Chips.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
 	import Swatches from '#lib/ui/Swatches.svelte';
@@ -20,10 +19,10 @@
 		pressed?: string | null;
 	};
 
-	/** The editor's inspector (`inspector.rs`) with the Background and Cursor tabs. */
+	/** The editor's inspector (`inspector.rs`) with the Canvas and Cursor tabs. */
 	let { tab, smoothing, wallpaper, padding, roundness, pressed = null }: Props = $props();
 
-	const TABS = ['Background', 'Cursor', 'Camera', 'Captions', 'Audio', 'Keys', 'Motion'];
+	const TABS = ['Canvas', 'Cursor', 'Camera', 'Motion', 'Audio', 'Captions', 'Transcript', 'Keystrokes'];
 	const SMOOTHING = ['Smooth', 'Medium', 'Rapid', 'Off'];
 </script>
 
@@ -36,24 +35,27 @@
 
 <div class="inspector">
 	<div class="tabs">
-		<Chips items={TABS} selected={tab === 'cursor' ? 'Cursor' : 'Background'} pressed={TABS.find((l) => l.toLowerCase() === pressed)} />
+		{#each TABS as label (label)}
+			{@const key = label === 'Canvas' ? 'background' : label.toLowerCase()}
+			<span class={{ selected: key === tab, pressed: key === pressed }} data-target={key}>{label}</span>
+		{/each}
 	</div>
 
 	{#if tab === 'background'}
 		<section>
 			<h5>Background</h5>
-			<Segmented items={['Wallpaper', 'Gradient', 'Color', 'Image']} selected={0} />
+			<Segmented items={['Wallpaper', 'Gradient', 'Color', 'Image']} selected={0} stretch />
 			<div class="swatches">
-				<Swatches selected={wallpaper} pressed={pressed?.startsWith('wp:') ? (pressed.slice(3) as WallpaperId) : null} />
+				<Swatches width={51} height={32} selected={wallpaper} pressed={pressed?.startsWith('wp:') ? (pressed.slice(3) as WallpaperId) : null} />
 			</div>
-			<Slider label="Blur" value={0} text="0.0 px" />
+			<Slider label="Blur" value={0} text="0 px" />
 		</section>
 		<section>
 			<h5>Frame</h5>
 			<div data-target="padding">
-				<Slider label="Padding" value={padding / 40} text="{padding.toFixed(1)}%" active={pressed === 'padding'} />
+				<Slider label="Padding" value={padding / 40} text="{Number(padding.toFixed(1))}%" active={pressed === 'padding'} />
 			</div>
-			<div class="row">
+			<div class="row device">
 				<span>Device</span>
 				<Segmented items={['None', 'Laptop', 'Phone', 'Tablet']} selected={0} />
 			</div>
@@ -65,7 +67,7 @@
 					active={pressed === 'roundness'}
 				/>
 			</div>
-			<Slider label="Inset" value={0} text="0.0 px" />
+			<Slider label="Inset" value={0} text="0 px" />
 			<div class="row">
 				<span>Aspect ratio</span>
 				<span class="combo">Auto <svg viewBox="0 0 8 5"><path d="M0 0h8L4 5z" /></svg></span>
@@ -91,9 +93,8 @@
 		<section>
 			<h5>Movement</h5>
 			<span class="label">Smoothing</span>
-			<div class="chips">
-				<Chips items={SMOOTHING} selected={smoothing} pressed={SMOOTHING.find((l) => l.toLowerCase() === pressed)} />
-			</div>
+			<Segmented items={SMOOTHING} stretch selected={SMOOTHING.indexOf(smoothing)} pressed={SMOOTHING.findIndex((l) => l.toLowerCase() === pressed)} />
+			{#if smoothing !== 'Off'}<span class="label">▸ Customize</span>{/if}
 			<Slider label="Tilt" value={0.5} text="0.5" />
 			{@render toggle('Hide when idle', false)}
 			{@render toggle('Loop position at end', false)}
@@ -101,7 +102,7 @@
 		</section>
 		<section>
 			<h5>Clicks</h5>
-			<Segmented items={['None', 'Circle', 'Ripple']} selected={1} />
+			<Segmented items={['None', 'Circle', 'Ripple']} selected={1} stretch />
 			{@render toggle('Click sounds', false)}
 		</section>
 	{/if}
@@ -115,62 +116,85 @@
 		bottom: 0;
 		width: 320px;
 		overflow: hidden;
-		padding: 10px 14px;
+		padding: 14px 20px;
 		background: var(--inspector);
 		color: var(--text);
 		font-size: 13px;
 	}
 
 	.tabs {
-		padding-bottom: 8px;
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 4px;
+		padding-bottom: 16px;
 		border-bottom: 1px solid var(--separator);
 	}
+
+	.tabs span {
+		display: grid;
+		place-items: center;
+		height: 30px;
+		font-size: 11.5px;
+		border-radius: 6px;
+		background: var(--control);
+		box-shadow: inset 0 0 0 0.5px var(--control-edge);
+	}
+
+	.tabs .selected {
+		background: #006ee7;
+		color: #fff;
+	}
+
+	.tabs .pressed { filter: brightness(0.82); }
 
 	section {
 		display: flex;
 		flex-direction: column;
 		align-items: stretch;
 		gap: 4px;
-		padding: 6px 0 9px;
-		border-bottom: 1px solid var(--separator);
+		padding-top: 24px;
 	}
 
-	section > :global(.segmented) {
-		align-self: flex-start;
+	section :global(.segmented span) {
+		line-height: 22px;
+		padding-inline: 5px;
 	}
+
+	section > :global(.segmented span) { flex-basis: auto; }
+	.tabs + section { padding-top: 16px; }
+	.row :global(.segmented) { width: 172px; }
+	.row :global(.segmented span) { flex: 1 0 auto; padding-inline: 3px; text-align: center; }
+	.device :global(.segmented) { width: 230px; }
+	section :global(.field) { width: 68px; line-height: 22px; }
+	section :global(.row:has(.slider)) { height: 26px; }
 
 	h5 {
-		margin: 0 0 1px;
-		color: var(--secondary);
-		font-size: 12px;
+		margin: 0 0 4px;
+		font-size: 13px;
 		font-weight: 600;
-		line-height: 18px;
+		line-height: 16px;
 	}
 
 	.swatches {
-		margin: 4px 0 6px;
+		margin: 4px 0;
 	}
 
 	.row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		min-height: 22px;
+		min-height: 30px;
 	}
 
 	.label {
 		line-height: 20px;
 	}
 
-	.chips {
-		margin-bottom: 2px;
-	}
-
 	.switch {
 		position: relative;
-		width: 30px;
-		height: 18px;
-		border-radius: 9px;
+		width: 34px;
+		height: 20px;
+		border-radius: 10px;
 		background: var(--separator);
 	}
 
@@ -178,8 +202,8 @@
 		position: absolute;
 		top: 2px;
 		left: 2px;
-		width: 14px;
-		height: 14px;
+		width: 16px;
+		height: 16px;
 		border-radius: 50%;
 		background: #fff;
 		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
@@ -190,14 +214,14 @@
 	}
 
 	.switch.on span {
-		left: 14px;
+		left: 16px;
 	}
 
 	.combo {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		width: 76px;
+		width: 172px;
 		height: 22px;
 		padding: 0 8px;
 		border-radius: 6px;

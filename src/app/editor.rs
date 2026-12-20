@@ -29,7 +29,7 @@ pub enum Selection {
     Mask(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Background,
     Cursor,
@@ -43,14 +43,14 @@ pub enum Tab {
 
 impl Tab {
     pub const ALL: [(Tab, &'static str); 8] = [
-        (Tab::Background, "Background"),
+        (Tab::Background, "Canvas"),
         (Tab::Cursor, "Cursor"),
         (Tab::Camera, "Camera"),
-        (Tab::Captions, "Captions"),
-        (Tab::Audio, "Audio"),
-        (Tab::Transcript, "Transcript"),
-        (Tab::Shortcuts, "Keys"),
         (Tab::Animation, "Motion"),
+        (Tab::Audio, "Audio"),
+        (Tab::Captions, "Captions"),
+        (Tab::Transcript, "Transcript"),
+        (Tab::Shortcuts, "Keystrokes"),
     ];
 }
 

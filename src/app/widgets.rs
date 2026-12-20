@@ -21,7 +21,10 @@ pub fn heading_text(ui: &mut Ui, title: &str) {
 
 /// A titled inspector section.
 pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    heading(ui, title);
+    if ui.min_rect().height() > 0.0 {
+        gap(ui, theme::SECTION_GAP);
+    }
+    heading_text(ui, title);
     add(ui);
 }
 
@@ -40,18 +43,23 @@ pub fn control_row(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut 
 /// A labelled slider; returns true when changed.
 pub fn slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = ui.add(
-                egui::Slider::new(v, range)
-                    .show_value(true)
-                    .suffix(suffix)
-                    .max_decimals(2)
-                    .trailing_fill(true),
-            );
-            changed = r.changed();
-        });
+    let label_width = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(theme::BODY), pal(ui).text).size().x;
+    let available = ui.available_width() - label_width - theme::ROW_GAP;
+    let width = available.clamp(126.0, theme::PROPERTY_W);
+    control_row(ui, label, theme::PROPERTY_H, |ui| {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size = vec2(theme::VALUE_W, theme::PROPERTY_H);
+        spacing.item_spacing.x = theme::ROW_GAP;
+        spacing.slider_width = width - theme::VALUE_W - theme::ROW_GAP;
+        spacing.button_padding.x = theme::DETAIL_GAP;
+        let r = ui.add(
+            egui::Slider::new(v, range)
+                .suffix(suffix)
+                .max_decimals(2)
+                .custom_formatter(|n, _| format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_owned())
+                .trailing_fill(true),
+        );
+        changed = r.changed();
     });
     changed
 }
@@ -143,8 +151,8 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     segments(ui, value, options, false)
 }
 
-pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
-    segments(ui, value, options, true);
+pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    segments(ui, value, options, true)
 }
 
 fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], fill: bool) -> bool {
@@ -163,7 +171,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
             ui.horizontal(|ui| {
                 let count = options.len().max(1) as f32;
                 let width = if fill { (ui.available_width() - 2.0 * (count - 1.0)) / count } else { 0.0 };
-                let compact = fill && count >= 4.0;
+                let compact = fill && (count >= 4.0 || width < 60.0);
                 // Share the spare room evenly around labels of different lengths.
                 let mut widths = vec![width; options.len()];
                 if compact {

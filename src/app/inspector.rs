@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
 
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::theme::{self, pal};
-use super::widgets::{self, caption, row, section, segmented, slider, toggle_row};
+use super::widgets::{self, caption, row, section, slider, toggle_row};
 use crate::engine::geom::v2;
 use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
@@ -20,14 +20,16 @@ const GRADIENTS: [(&str, [u8; 3], [u8; 3], f64); 6] = [
 ];
 
 pub fn ui(ui: &mut Ui, ed: &mut Editor) {
-    if ed.selection == Selection::None && ed.tab == Tab::Transcript {
+    if ed.selection == Selection::None {
         tabs(ui, &mut ed.tab);
+        ui.add_space(theme::GROUP_GAP);
         if ed.tab == Tab::Transcript {
             super::transcript::panel(ui,ed);
+            return;
         }
-        return;
     }
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+    let panel = (ed.selection == Selection::None).then_some(ed.tab);
+    egui::ScrollArea::vertical().id_salt(("inspector", panel)).auto_shrink(false).show(ui, |ui| {
         let mut draft = ed.project.clone();
         match ed.selection {
             Selection::Zoom(id) => zoom_panel(ui, ed, &mut draft, id),
@@ -35,7 +37,6 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             Selection::Layout(id) => layout_panel(ui, &mut draft, id),
             Selection::Mask(id) => mask_panel(ui, ed, &mut draft, id),
             Selection::None => {
-                tabs(ui, &mut ed.tab);
                 match ed.tab {
                     Tab::Background => background(ui, ed, &mut draft),
                     Tab::Cursor => cursor(ui, &mut draft, ed.rec.mouse.is_empty()),
@@ -64,21 +65,83 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
 
 fn tabs(ui: &mut Ui, tab: &mut Tab) {
     let p = pal(ui);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        for (t, label) in Tab::ALL {
-            let sel = *tab == t;
-            let b = egui::Button::new(RichText::new(label).size(12.0).color(if sel { Color32::WHITE } else { p.text }))
-                .fill(if sel { theme::accent() } else { p.control })
-                .stroke(if sel { Stroke::NONE } else { Stroke::new(0.5, p.control_border) })
-                .corner_radius(CornerRadius::same(12));
-            if ui.add(b).clicked() {
-                *tab = t;
+    // Keep white tab labels legible even with a light system accent.
+    let [r, g, b, _] = egui::Rgba::from(theme::accent()).to_array();
+    let scale = (0.18 / (0.2126 * r + 0.7152 * g + 0.0722 * b)).min(1.0);
+    let fill = Color32::from(egui::Rgba::from_rgb(r * scale, g * scale, b * scale));
+    let mut next = *tab;
+    for group in Tab::ALL.chunks_exact(4) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+            ui.spacing_mut().button_padding.x = 1.0;
+            let size = vec2((ui.available_width() - 3.0 * theme::DETAIL_GAP) / 4.0, theme::CONTROL_H);
+            for &(t, label) in group {
+                let selected = *tab == t;
+                let text = RichText::new(label).size(11.5).color(if selected { Color32::WHITE } else { p.text });
+                let button = egui::Button::new(text).selected(selected)
+                    .fill(if selected { fill } else { p.control })
+                    .stroke(if selected { Stroke::NONE } else { Stroke::new(0.5, p.control_border) })
+                    .corner_radius(6);
+                let resp = ui.add_sized(size, button);
+                if resp.has_focus() {
+                    ui.painter().rect_stroke(resp.rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+                } else if resp.hovered() && !selected {
+                    ui.painter().rect_filled(resp.rect, 6, p.hover);
+                }
+                if resp.clicked() {
+                    next = t;
+                }
             }
+        });
+    }
+    *tab = next;
+    widgets::gap(ui, theme::GROUP_GAP);
+    let y = ui.cursor().top();
+    ui.painter().hline(ui.available_rect_before_wrap().x_range(), y, Stroke::new(1.0, p.separator));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, Shape};
+
+    #[test]
+    fn tab_grid_fits_and_selects_every_panel() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let width = theme::PANEL_W - 2.0 * f32::from(theme::PANEL_INSET);
+        let render = |tab: &mut Tab, events| {
+            ctx.run_ui(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 200.0))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                tabs(ui, tab);
+                assert!(ui.min_rect().width() <= width + 0.5);
+            })
+        };
+        let mut tab = Tab::Animation;
+        for (i, (expected, label)) in Tab::ALL.iter().enumerate() {
+            let output = render(&mut tab, vec![]);
+            let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == *label => {
+                    assert_eq!(t.galley.rows.len(), 1);
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing tab: {label}"));
+            let step = (width + theme::DETAIL_GAP) / 4.0;
+            let x = step * (i % 4) as f32 + (step - theme::DETAIL_GAP) / 2.0;
+            let y = (theme::CONTROL_H + theme::DETAIL_GAP) * (i / 4) as f32 + theme::CONTROL_H / 2.0;
+            assert!((pos.x - x).abs() <= 1.0 && (pos.y - y).abs() <= 1.0, "{label}: {pos:?}");
+            let click = |pressed| Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            render(&mut tab, vec![Event::PointerMoved(pos), click(true)]);
+            render(&mut tab, vec![click(false)]);
+            assert_eq!(tab, *expected);
         }
-    });
-    ui.add_space(4.0);
-    ui.separator();
+    }
 }
 
 /// Ask for a PNG or JPEG, check it decodes, and copy it into the package.
@@ -121,7 +184,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             Background::Color { .. } => K::Col,
             Background::Image { .. } => K::Img,
         };
-        if segmented(ui, &mut k, &[(K::Wall, "Wallpaper"), (K::Grad, "Gradient"), (K::Col, "Color"), (K::Img, "Image")]) {
+        if widgets::choice(ui, &mut k, &[(K::Wall, "Wallpaper"), (K::Grad, "Gradient"), (K::Col, "Color"), (K::Img, "Image")]) {
             s.background = match k {
                 K::Wall => Background::Wallpaper { id: "aurora".into() },
                 K::Grad => Background::Gradient { angle: 135.0, stops: vec![(Color::rgb(255, 120, 80), 0.0), (Color::rgb(130, 70, 220), 1.0)] },
@@ -130,7 +193,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
                 K::Img => choose_image(ed).map_or_else(|| s.background.clone(), |path| Background::Image { path }),
             };
         }
-        ui.add_space(6.0);
+        widgets::gap(ui, theme::ROW_GAP);
         match &mut s.background {
             Background::Wallpaper { id } => {
                 let thumbs = ed.thumbs.get_or_insert_with(|| {
@@ -216,7 +279,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     });
     section(ui, "Frame", |ui| {
         slider(ui, "Padding", &mut s.padding, 0.0..=40.0, "%");
-        row(ui, "Device", |ui| {
+        widgets::control_row(ui, "Device", theme::CONTROL_H, |ui| {
             use crate::project::model::DeviceFrame as D;
             segmented(ui, &mut s.device, &[(D::None, "None"), (D::Laptop, "Laptop"), (D::Phone, "Phone"), (D::Tablet, "Tablet")]);
         });
@@ -232,7 +295,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         row(ui, "Aspect ratio", |ui| {
             let label = Aspect::PRESETS.iter().find(|(_, a)| *a == s.aspect).map_or("Custom", |(n, _)| n);
-            egui::ComboBox::from_id_salt("aspect").selected_text(label).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("aspect").width(theme::PROPERTY_W).selected_text(label).show_ui(ui, |ui| {
                 for (n, a) in Aspect::PRESETS {
                     ui.selectable_value(&mut s.aspect, a, n);
                 }
@@ -265,16 +328,15 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     });
 }
 
+fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
+    let width = if options.len() > 3 { ui.available_width() } else { theme::PROPERTY_W.min(ui.available_width()) };
+    ui.allocate_ui(vec2(width, theme::CONTROL_H), |ui| widgets::choice(ui, value, options));
+}
+
 fn spring_picker(ui: &mut Ui, label: &str, cfg: &mut Option<SpringConfig>, presets: &[(&str, Option<SpringConfig>)]) {
     ui.label(label);
-    ui.horizontal_wrapped(|ui| {
-        for (name, p) in presets {
-            let sel = cfg == p;
-            if ui.selectable_label(sel, *name).clicked() {
-                *cfg = *p;
-            }
-        }
-    });
+    let options: Vec<_> = presets.iter().map(|(name, preset)| (*preset, *name)).collect();
+    widgets::choice(ui, cfg, &options);
     if let Some(c) = cfg {
         egui::CollapsingHeader::new("Customize").id_salt(label).show(ui, |ui| {
             caption(ui, "Motion follows Newtonian physics: a mass on a spring.");
@@ -293,7 +355,7 @@ fn cursor(ui: &mut Ui, d: &mut Project, no_data: bool) {
     section(ui, "Cursor", |ui| {
         toggle_row(ui, "Hide cursor", &mut c.hide);
         slider(ui, "Size", &mut c.size, 0.5..=4.0, "×");
-        row(ui, "Style", |ui| {
+        widgets::control_row(ui, "Style", theme::CONTROL_H, |ui| {
             segmented(ui, &mut c.skin, &[(CursorSkin::Touch, "Touch"), (CursorSkin::Vector, "Vector"), (CursorSkin::System, "System")]);
         });
     });
@@ -338,7 +400,7 @@ fn cursor(ui: &mut Ui, d: &mut Project, no_data: bool) {
             ClickEffect::Circle => 1,
             ClickEffect::Ripple { .. } => 2,
         };
-        if segmented(ui, &mut kind, &[(0, "None"), (1, "Circle"), (2, "Ripple")]) {
+        if widgets::choice(ui, &mut kind, &[(0, "None"), (1, "Circle"), (2, "Ripple")]) {
             c.click_effect = match kind {
                 1 => ClickEffect::Circle,
                 2 => ClickEffect::Ripple { strength: 2.0 },
@@ -365,7 +427,7 @@ fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
         toggle_row(ui, "Hide camera", &mut c.hide);
         widgets::camera_look(ui, c);
         if !c.shape.is_square() {
-            row(ui, "Aspect", |ui| {
+            widgets::control_row(ui, "Aspect", theme::CONTROL_H, |ui| {
                 segmented(ui, &mut c.aspect, &[(CameraAspect::Horizontal, "16:9"), (CameraAspect::Vertical, "9:16"), (CameraAspect::Square, "1:1"), (CameraAspect::Original, "Auto")]);
             });
         }
@@ -449,7 +511,7 @@ fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
         return;
     }
     let mut whisper = matches!(ed.caption_engine, Engine::Whisper(_));
-    row(ui, "Engine", |ui| {
+    widgets::control_row(ui, "Engine", theme::CONTROL_H, |ui| {
         segmented(ui, &mut whisper, &[(true, "Whisper"), (false, "Apple")]);
     });
     match (whisper, ed.caption_engine) {
@@ -568,7 +630,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
 
 fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {
     let s = &mut d.style.shortcuts;
-    section(ui, "Keyboard shortcuts", |ui| {
+    section(ui, "Keystrokes", |ui| {
         toggle_row(ui, "Show shortcuts", &mut s.show);
         toggle_row(ui, "Include single keys", &mut s.single_keys);
         slider(ui, "Size", &mut s.size, 0.5..=2.0, "×");
@@ -636,7 +698,7 @@ fn zoom_panel(ui: &mut Ui, ed: &mut Editor, d: &mut Project, id: u64) {
             ZoomMode::Manual { .. } => 1,
             ZoomMode::FollowMouse => 2,
         };
-        if segmented(ui, &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Follow mouse")]) {
+        if widgets::choice(ui, &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Follow mouse")]) {
             z.mode = match mode {
                 1 => ZoomMode::Manual { target: v2(0.5, 0.5) },
                 2 => ZoomMode::FollowMouse,
@@ -686,7 +748,7 @@ fn slice_panel(ui: &mut Ui, d: &mut Project, id: u64) {
 fn layout_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     let Some(l) = d.timeline.layouts.iter_mut().find(|l| l.id == id) else { return };
     section(ui, "Camera layout", |ui| {
-        segmented(ui, &mut l.kind, &[(LayoutKind::Both, "Both"), (LayoutKind::ScreenOnly, "Screen"), (LayoutKind::CameraOnly, "Camera")]);
+        widgets::choice(ui, &mut l.kind, &[(LayoutKind::Both, "Both"), (LayoutKind::ScreenOnly, "Screen"), (LayoutKind::CameraOnly, "Camera")]);
         if l.kind == LayoutKind::Both {
             let mut size = l.camera_size.unwrap_or(0.35);
             if slider(ui, "Camera size", &mut size, 0.1..=0.8, "") {
@@ -702,7 +764,7 @@ fn mask_panel(ui: &mut Ui, ed: &mut Editor, d: &mut Project, id: u64) {
     let mut delete = false;
     section(ui, "Mask", |ui| {
         let before = m.kind;
-        segmented(ui, &mut m.kind, &[(MaskKind::Blur, "Blur"), (MaskKind::Pixelate, "Pixelate"), (MaskKind::Highlight, "Highlight")]);
+        widgets::choice(ui, &mut m.kind, &[(MaskKind::Blur, "Blur"), (MaskKind::Pixelate, "Pixelate"), (MaskKind::Highlight, "Highlight")]);
         if m.kind != before {
             m.amount = Mask::default_amount(m.kind);
         }

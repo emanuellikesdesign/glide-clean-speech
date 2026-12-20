@@ -321,7 +321,11 @@ fn main() -> Result<()> {
         Some(Cmd::Snapshot { project, tab, select, export_sheet, key_settings, fresh, light, at, window, recents, live, output }) => {
             use glide::app::editor::Tab;
             let tab = tab.map(|t| {
-                Tab::ALL.iter().find(|(_, n)| n.eq_ignore_ascii_case(&t)).map(|(t, _)| *t).expect("unknown tab")
+                match t.to_ascii_lowercase().as_str() {
+                    "background" => Tab::Background,
+                    "keys" => Tab::Shortcuts,
+                    name => Tab::ALL.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(t, _)| *t).expect("unknown tab"),
+                }
             });
             let shot = glide::app::snapshot::Shot {
                 project: project.as_deref(),
