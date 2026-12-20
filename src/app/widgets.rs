@@ -4,11 +4,19 @@ use egui::{Color32, CornerRadius, Response, RichText, Sense, Stroke, Ui, vec2};
 
 use super::theme::{self, pal};
 
+/// egui already advances by item_spacing after each widget.
+pub fn gap(ui: &mut Ui, points: f32) {
+    ui.add_space((points - ui.spacing().item_spacing.y).max(0.0));
+}
+
 pub fn heading(ui: &mut Ui, title: &str) {
-    let gap = ui.spacing().item_spacing.y;
-    ui.add_space((theme::SECTION_GAP - gap).max(0.0));
+    gap(ui, theme::SECTION_GAP);
+    heading_text(ui, title);
+}
+
+pub fn heading_text(ui: &mut Ui, title: &str) {
     ui.heading(RichText::new(title).font(theme::semibold(theme::BODY)).color(pal(ui).text));
-    ui.add_space((theme::HEADING_GAP - gap).max(0.0));
+    gap(ui, theme::HEADING_GAP);
 }
 
 /// A titled inspector section.
@@ -19,7 +27,11 @@ pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 
 /// Label on the left, control on the right.
 pub fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
+    control_row(ui, label, ui.spacing().interact_size.y, add);
+}
+
+pub fn control_row(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
     });
@@ -70,7 +82,7 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
 /// Label + switch on one row.
 pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     let mut changed = false;
-    row(ui, label, |ui| changed = switch(ui, label, on).changed());
+    control_row(ui, label, theme::CONTROL_H, |ui| changed = switch(ui, label, on).changed());
     changed
 }
 
@@ -144,17 +156,32 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().interact_size.y = theme::CONTROL_H - 4.0;
             // Inside right-aligned rows items flow right to left; add them in
             // reverse so they still read left to right.
             let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
             ui.horizontal(|ui| {
                 let count = options.len().max(1) as f32;
                 let width = if fill { (ui.available_width() - 2.0 * (count - 1.0)) / count } else { 0.0 };
-                ui.spacing_mut().button_padding.x = 6.0;
-                let order: Vec<&(T, &str)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
-                for (v, label) in order {
+                let compact = fill && count >= 4.0;
+                // Share the spare room evenly around labels of different lengths.
+                let mut widths = vec![width; options.len()];
+                if compact {
+                    for (w, (_, label)) in widths.iter_mut().zip(options) {
+                        *w = ui.painter().layout_no_wrap((*label).to_owned(), egui::FontId::proportional(theme::CAPTION), p.text).size().x;
+                    }
+                    let padding = width - widths.iter().sum::<f32>() / count;
+                    for w in &mut widths {
+                        *w += padding;
+                    }
+                }
+                ui.spacing_mut().button_padding.x = if compact { 4.0 } else { 6.0 };
+                for i in 0..options.len() {
+                    let index = if rtl { options.len() - 1 - i } else { i };
+                    let (v, label) = &options[index];
+                    let width = widths[index];
                     let sel = *value == *v;
-                    let text = RichText::new(*label).size(if fill { theme::BODY } else { theme::CAPTION }).color(p.text);
+                    let text = RichText::new(*label).size(if fill && !compact { theme::BODY } else { theme::CAPTION }).color(p.text);
                     let b = egui::Button::selectable(sel, text)
                         .fill(if sel { if ui.visuals().dark_mode { Color32::from_rgb(0x5c, 0x5c, 0x60) } else { Color32::WHITE } } else { Color32::TRANSPARENT })
                         .stroke(if sel { Stroke::new(0.5, p.control_border) } else { Stroke::NONE })

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import Dashboard from '#lib/ui/Dashboard.svelte';
-	import Segmented from '#lib/ui/Segmented.svelte';
 	import TrafficLights from '#lib/ui/TrafficLights.svelte';
 	import { DESK, STAGE } from './script.js';
 
@@ -15,9 +14,9 @@
 	const meter = (seed: number) => 0.52 + 0.1 * Math.sin(t / 130 + seed) + 0.06 * Math.sin(t / 47 + seed * 3);
 </script>
 
-{#snippet check(label: string, on: boolean)}
+{#snippet toggle(label: string, on: boolean)}
 	<div class="check">
-		<span class={['box', { on }]}>{#if on}✓{/if}</span>{label}
+		{label}<span class={['box', { on }]}></span>
 	</div>
 {/snippet}
 
@@ -33,11 +32,12 @@
 		<TrafficLights />
 		<span class="title">New recording <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
 		<span class="pill">PREVIEW</span>
+		<span class="spacer"></span><span class="button">Settings</span>
 	</div>
 
 	<div class="preview">
 		<div class="screen" style:opacity={1 - window}>
-			<div class="desktop" style:transform="scale({988 / STAGE.w})">
+			<div class="desktop" style:transform="scale({968 / STAGE.w})">
 				<div class="desk" style:left="{DESK.x}px" style:top="{DESK.y}px" style:transform="scale({DESK.scale})">
 					<Dashboard />
 				</div>
@@ -49,39 +49,47 @@
 	</div>
 
 	<aside class="sidebar">
-		<h4>SCENE</h4>
-		<div class="choice">
-			<span class="on">Screen</span><span>Screen + Cam</span>
-		</div>
-		<h4>SCREEN</h4>
+		<h4>Capture</h4>
 		<div class="choice">
 			<span class={{ on: !chosen }}>Display</span>
 			<span class={{ on: chosen, pressed: pressed === 'window' }} data-target="window">Window</span>
 			<span>Area</span>
-			<span>iPhone</span>
+			<span>iPhone/iPad</span>
 		</div>
 		<div class="row">
 			{#if chosen}
 				{@render combo('Dashboard')}
-				<span class="button square">↻</span>
 			{:else}
 				{@render combo('Main display')}
 			{/if}
 		</div>
-		{#if chosen}<span class="small">Pick on screen…</span>{/if}
-		<h4>AUDIO</h4>
-		{@render check('System audio', true)}
-		{@render check('Microphone', true)}
-		<div class="row">{@render combo('Default microphone')}</div>
-		<h4>OPTIONS</h4>
-		{@render check('Record key presses', true)}
-		{@render check('3 s countdown', true)}
-		{@render check('Hide desktop icons', false)}
-		{@render check('Hide Dock', false)}
+		{#if chosen}
+			<div class="row"><span class="button">Select window…</span><span class="button">Refresh list</span></div>
+			<div class="size">960 × 600 pt <span class="button">Resize</span></div>
+		{/if}
+		<h4>Camera &amp; audio</h4>
+		{@render toggle('Camera', false)}
+		{@render toggle('Microphone', true)}
+		<div class="device">{@render combo('System default')}</div>
+		{@render toggle('System audio', true)}
+		<h4>Recording</h4>
+		{@render toggle('Record keystrokes', true)}
 		<div class="rate">
-			<span>Frame rate</span>
-			<Segmented items={['60', '30']} selected={0} />
+			Countdown
+			<div class="choice"><span>Off</span><span class="on">3 sec</span></div>
 		</div>
+		<div class="rate">
+			Frame rate
+			<div class="choice"><span>30 fps</span><span class="on">60 fps</span></div>
+		</div>
+		<div class="shortcuts">▸ Keyboard shortcuts</div>
+		{#if !chosen}
+			<h4>Desktop</h4>
+			{@render toggle('Hide desktop icons', false)}
+			{@render toggle('Hide Dock', false)}
+		{/if}
+		<h4 class="recent">Recent recordings</h4>
+		<div class="row"><span class="button">Open recording…</span><span class="button">Show in Finder</span></div>
 	</aside>
 
 	<div class="controls">
@@ -97,7 +105,6 @@
 		</div>
 		<span class="spacer"></span>
 		<span class="summary">Record {chosen ? 'window' : 'display'} · 3 s countdown · ⌥⇧⌘R</span>
-		<span class="button">Open Folder</span>
 	</div>
 </div>
 
@@ -118,6 +125,7 @@
 		gap: 8px;
 		height: 40px;
 		padding-left: 88px;
+		padding-right: 12px;
 		border-bottom: 1px solid var(--separator);
 	}
 
@@ -152,7 +160,7 @@
 		position: absolute;
 		top: 40px;
 		left: 0;
-		width: 1020px;
+		width: 1000px;
 		height: 684px;
 		background: var(--window);
 	}
@@ -167,7 +175,7 @@
 
 	.desktop {
 		position: absolute;
-		top: calc((652px - 988px * 0.6) / 2);
+		top: calc((652px - 968px * 0.6) / 2);
 		left: 0;
 		width: 1200px;
 		height: 720px;
@@ -192,7 +200,7 @@
 	.only {
 		position: absolute;
 		top: 40px;
-		left: 40px;
+		left: 30px;
 		width: 960px;
 		height: 600px;
 		overflow: hidden;
@@ -208,26 +216,36 @@
 		bottom: 68px;
 		display: flex;
 		flex-direction: column;
-		width: 300px;
-		padding: 4px 18px 6px 14px;
+		width: 320px;
+		padding: 20px;
+		overflow: hidden;
 		background: var(--sidebar);
 	}
 
+	.sidebar > * { flex-shrink: 0; }
+
 	h4 {
-		margin: 12px 0 4px;
-		color: var(--secondary);
-		font-size: 11px;
+		margin: 24px 0 8px;
+		font-size: 13px;
 		font-weight: 600;
-		line-height: 14px;
+		line-height: 16px;
 	}
+
+	h4:first-child { margin-top: 0; }
+	.recent { margin-top: 16px; border-top: 1px solid var(--separator); padding-top: 16px; }
+	.shortcuts { margin-top: 8px; line-height: 22px; }
+	.rate .choice { width: 128px; }
 
 	.choice {
 		display: flex;
-		gap: 4px;
+		gap: 2px;
+		padding: 2px;
+		background: var(--field);
+		border-radius: 7px;
 	}
 
 	.choice span {
-		flex: 1;
+		flex: 1 0 auto;
 		height: 26px;
 		border-radius: 6px;
 		font-size: 12px;
@@ -239,9 +257,11 @@
 			filter 0.1s;
 	}
 
+	.rate .choice span { flex-basis: 0; }
+
 	.choice .on {
-		background: var(--accent);
-		color: #fff;
+		background: var(--segment);
+		box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
 	}
 
 	.choice .pressed {
@@ -250,16 +270,21 @@
 
 	.row {
 		display: flex;
-		gap: 6px;
-		margin-top: 6px;
+		gap: 8px;
 	}
+
+	.choice + .row, .row + .row { margin-top: 8px; }
+	.check + .check { margin-top: 4px; }
+	.row .button { flex: 1; height: 30px; }
+	.device { margin: 4px 0 16px; }
+	.size { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; }
 
 	.combo {
 		display: flex;
 		flex: 1;
 		align-items: center;
 		justify-content: space-between;
-		height: 24px;
+		height: 30px;
 		padding: 0 8px;
 		border-radius: 6px;
 		background: var(--control);
@@ -283,43 +308,38 @@
 		white-space: nowrap;
 	}
 
-	.square {
-		width: 24px;
-		padding: 0;
-	}
-
-	.small {
-		align-self: flex-start;
-		margin-top: 6px;
-		padding: 1px 6px;
-		border-radius: 5px;
-		background: var(--control);
-		font-size: 12px;
-	}
-
 	.check {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		height: 22px;
+		justify-content: space-between;
+		height: 30px;
 	}
 
 	.box {
-		display: grid;
-		place-items: center;
-		width: 14px;
-		height: 14px;
-		border-radius: 4px;
-		background: var(--field);
-		box-shadow: inset 0 0 0 0.5px var(--control-edge);
-		font-size: 10px;
+		width: 34px;
+		height: 20px;
+		padding: 2px;
+		border-radius: 10px;
+		background: var(--separator);
 	}
+
+	.box::after {
+		content: '';
+		display: block;
+		width: 16px;
+		height: 16px;
+		border-radius: 50%;
+		background: white;
+	}
+
+	.box.on { background: var(--accent); }
+	.box.on::after { transform: translateX(14px); }
 
 	.rate {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		margin-top: 4px;
+		margin-top: 8px;
 	}
 
 	.controls {

@@ -20,9 +20,14 @@ pub const BODY: f32 = 13.0;
 pub const SECONDARY: f32 = 11.0;
 pub const CAPTION: f32 = 12.0;
 pub const PANEL_INSET: i8 = 20;
+pub const PANEL_W: f32 = 320.0;
 pub const CONTROL_H: f32 = 30.0;
+pub const DETAIL_GAP: f32 = 4.0;
+pub const ROW_GAP: f32 = 8.0;
+pub const GROUP_GAP: f32 = 16.0;
 pub const SECTION_GAP: f32 = 24.0;
-pub const HEADING_GAP: f32 = 10.0;
+pub const HEADING_GAP: f32 = 8.0;
+pub const TASK_GAP: f32 = 32.0;
 /// Height of the unified toolbar.
 pub const TOOLBAR_H: f32 = 40.0;
 /// Traffic lights: left inset and the height of the bar they are centred in (points).

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::hotkey::Combo;
 use super::theme::{self, pal};
-use super::widgets::{self, caption, choice, heading, row, segmented};
+use super::widgets::{self, caption, choice, gap, heading, heading_text, toggle_row};
 use crate::project::{self, Package};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,9 +357,9 @@ fn shortcut_row(ui: &mut Ui, label: &str, combo: &mut Option<Combo>) -> bool {
         CAPTURING_SHORTCUT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut changed = false;
-    row(ui, label, |ui| {
+    widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
         let text = if capturing { "Press keys…".to_string() } else { combo.map_or("None".into(), |c| c.label()) };
-        let b = ui.add(egui::Button::new(text).selected(capturing).min_size(vec2(110.0, 0.0)));
+        let b = ui.add(egui::Button::new(text).selected(capturing).min_size(vec2(OPTION_W, theme::CONTROL_H)));
         if b.clicked() {
             ui.data_mut(|d| {
                 d.insert_temp(id, !capturing);
@@ -515,14 +515,14 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
 }
 
 /// Combo box filling the sidebar's width.
-fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, String)], enabled: bool) {
-    let current = options.iter().find(|(v, _)| v == value).map(|(_, l)| l.clone()).unwrap_or_default();
-    ui.add_enabled_ui(enabled, |ui| {
+fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, String)]) {
+    let current = options.iter().find(|(v, _)| v == value).map(|(_, l)| l.as_str()).unwrap_or("Unavailable");
+    ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::CONTROL_H;
         // Long names (window titles) end in "…" rather than widen the
         // sidebar past the window, which pushed the controls out of view.
         let width = ui.available_width();
-        let r = egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(current.clone()).show_ui(ui, |ui| {
+        let r = egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(current).show_ui(ui, |ui| {
             ui.set_max_width(width.max(360.0));
             for (v, label) in options {
                 if ui.add(egui::Button::selectable(v == value, label.as_str()).truncate()).on_hover_text(label).clicked() {
@@ -534,54 +534,65 @@ fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[
     });
 }
 
-/// Recording setup for the sidebar: scene, screen source, camera, audio and
-/// options.
+const OPTION_W: f32 = 128.0;
+
+fn option_row<T: PartialEq + Copy>(ui: &mut Ui, label: &str, value: &mut T, options: &[(T, &str)]) {
+    widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
+        ui.allocate_ui(vec2(OPTION_W, theme::CONTROL_H), |ui| choice(ui, value, options));
+    });
+}
+
+fn panel_button(ui: &mut Ui, label: &str) -> egui::Response {
+    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label))
+}
+
+/// Recording setup for the sidebar.
 pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permission_note: Option<&str>) -> Action {
     let mut action = Action::None;
+    ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
+    ui.add_space(f32::from(theme::PANEL_INSET));
     if let Some(note) = permission_note {
-        ui.add_space(8.0);
         egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(255, 159, 10, 30))
             .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(10))
+            .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.label(RichText::new(note).size(12.0));
-                if ui.button("Request access").clicked() {
+                if panel_button(ui, "Request access").clicked() {
                     action = Action::RequestPermissions;
                 }
             });
+        gap(ui, theme::SECTION_GAP);
     }
 
-    heading(ui, "Scene");
-    choice(ui, &mut s.camera, &[(false, "Screen"), (true, "Screen + Cam")]);
-
-    heading(ui, "Screen");
-    choice(ui, &mut s.source, &[(SourceKind::Display, "Display"), (SourceKind::Window, "Window"), (SourceKind::Area, "Area"), (SourceKind::Device, "iPhone")]);
-    ui.add_space(6.0);
+    heading_text(ui, "Capture");
+    choice(ui, &mut s.source, &[SourceKind::Display, SourceKind::Window, SourceKind::Area, SourceKind::Device].map(|kind| (kind, source_name(kind))));
+    gap(ui, theme::ROW_GAP);
     match s.source {
         SourceKind::Display => {
             let mut displays = vec![(0, "Main display".to_string())];
             displays.extend(dev.displays.iter().cloned());
-            combo(ui, "display", &mut s.display, &displays, true);
+            combo(ui, "display", &mut s.display, &displays);
         }
         SourceKind::Window => {
-            let chosen = s.window.and_then(|w| dev.windows.iter().find(|d| d.id == w)).cloned();
             let mut windows = vec![(None, "Choose a window".to_string())];
             windows.extend(dev.windows.iter().map(|d| (Some(d.id), d.label.clone())));
+            combo(ui, "window", &mut s.window, &windows);
+            gap(ui, theme::ROW_GAP);
             ui.horizontal(|ui| {
-                let w = ui.available_width() - 30.0;
-                ui.allocate_ui(vec2(w, 24.0), |ui| combo(ui, "window", &mut s.window, &windows, true));
-                if ui.button("↻").on_hover_text("Refresh windows").clicked() {
+                ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+                let size = vec2((ui.available_width() - theme::ROW_GAP) / 2.0, theme::CONTROL_H);
+                if ui.add_sized(size, egui::Button::new("Select window…")).on_hover_text("Click a window on screen").clicked() {
+                    action = Action::SelectWindow;
+                }
+                if ui.add_sized(size, egui::Button::new("Refresh list")).clicked() {
                     *dev = Devices::load();
                 }
             });
-            if let Some(w) = &chosen
+            if let Some(w) = dev.windows.iter().find(|w| Some(w.id) == s.window)
                 && let Some((width, height)) = window_size_row(ui, s, w)
             {
                 action = Action::ResizeWindow { id: w.id, width, height };
-            }
-            if ui.small_button("Pick on screen…").on_hover_text("Highlight windows on the display and click one").clicked() {
-                action = Action::SelectWindow;
             }
         }
         SourceKind::Device => {
@@ -592,29 +603,32 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
                     s.ios_device = dev.ios.first().map(|d| d.id.clone());
                 }
                 let devices: Vec<_> = dev.ios.iter().map(|d| (Some(d.id.clone()), d.name.clone())).collect();
-                combo(ui, "ios", &mut s.ios_device, &devices, true);
+                combo(ui, "ios", &mut s.ios_device, &devices);
             }
-            if ui.small_button("Refresh").clicked() {
+            gap(ui, theme::ROW_GAP);
+            if panel_button(ui, "Refresh devices").clicked() {
                 *dev = Devices::load();
             }
         }
         SourceKind::Area => {
-            ui.horizontal(|ui| {
-                if ui.button("Select area…").on_hover_text("Drag a region on the screen").clicked() {
-                    action = Action::SelectArea;
+            if panel_button(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
+                action = Action::SelectArea;
+            }
+            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", s.area[2], s.area[3], s.area[0], s.area[1]);
+            egui::CollapsingHeader::new(summary).id_salt("area-dimensions").show(ui, |ui| {
+                for (i, label) in ["Left", "Top", "Width", "Height"].iter().enumerate() {
+                    widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
+                        ui.add_sized([OPTION_W, theme::CONTROL_H], egui::DragValue::new(&mut s.area[i]).speed(1.0).suffix(" pt").range(0.0..=8000.0))
+                            .on_hover_text("Drag to adjust or click to type. Hold Shift while dragging for finer control.");
+                    });
                 }
-                caption(ui, &format!("{:.0} × {:.0} at {:.0}, {:.0}", s.area[2], s.area[3], s.area[0], s.area[1]));
-            });
-            egui::CollapsingHeader::new("Exact size").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (i, l) in ["x", "y", "w", "h"].iter().enumerate() {
-                        ui.label(*l);
-                        ui.add(egui::DragValue::new(&mut s.area[i]).speed(4.0).range(0.0..=8000.0));
-                    }
-                });
+                gap(ui, theme::ROW_GAP);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+                    ui.spacing_mut().button_padding.x = 2.0;
+                    let width = (ui.available_width() - 2.0 * theme::DETAIL_GAP) / 3.0;
                     for (name, w, h) in [("1280×720", 1280.0, 720.0), ("1920×1080", 1920.0, 1080.0), ("1080×1080", 1080.0, 1080.0)] {
-                        if ui.small_button(name).clicked() {
+                        if ui.add_sized([width, theme::CONTROL_H], egui::Button::new(RichText::new(name).size(theme::CAPTION))).clicked() {
                             s.area[2] = w;
                             s.area[3] = h;
                         }
@@ -624,41 +638,45 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         }
     }
 
-    heading(ui, "Camera");
-    let mut cams = vec![(None, "Default camera".to_string())];
-    cams.extend(dev.cameras.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
-    combo(ui, "cam", &mut s.camera_id, &cams, s.camera);
-    if !s.camera {
-        caption(ui, "Pick Screen + Cam to record the camera too.");
-    } else {
-        ui.add_space(6.0);
-        if widgets::camera_look(ui, &mut s.camera_style) && !ui.ctx().input(|i| i.pointer.any_down()) {
-            action = Action::SaveSettings;
+    heading(ui, "Camera & audio");
+    toggle_row(ui, "Camera", &mut s.camera);
+    if s.camera {
+        let mut cams = vec![(None, "System default".to_string())];
+        cams.extend(dev.cameras.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
+        combo(ui, "cam", &mut s.camera_id, &cams);
+        egui::CollapsingHeader::new("Camera appearance").show(ui, |ui| {
+            if widgets::camera_look(ui, &mut s.camera_style) && !ui.ctx().input(|i| i.pointer.any_down()) {
+                action = Action::SaveSettings;
+            }
+            caption(ui, "Drag the camera in the preview to move it. It snaps to corners.");
+        });
+    }
+    // The 20 pt switch already has 5 pt of whitespace on each side vertically.
+    if s.camera {
+        gap(ui, theme::GROUP_GAP);
+    }
+    toggle_row(ui, "Microphone", &mut s.mic);
+    if s.mic {
+        let mut mics = vec![(None, "System default".to_string())];
+        mics.extend(dev.mics.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
+        combo(ui, "mic", &mut s.mic_id, &mics);
+        if crate::capture::camera::builtin_mic_off(s.mic_id.as_deref()) {
+            caption(ui, "The lid is closed, so the built-in microphone only records silence. Choose another microphone.");
         }
-        caption(ui, "Drag the camera in the preview to move it; it snaps to corners.");
     }
+    if s.mic {
+        gap(ui, theme::GROUP_GAP);
+    }
+    toggle_row(ui, "System audio", &mut s.system_audio);
 
-    heading(ui, "Audio");
-    ui.checkbox(&mut s.system_audio, "System audio");
-    ui.checkbox(&mut s.mic, "Microphone");
-    let mut mics = vec![(None, "Default microphone".to_string())];
-    mics.extend(dev.mics.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
-    combo(ui, "mic", &mut s.mic_id, &mics, s.mic);
-    if s.mic && crate::capture::camera::builtin_mic_off(s.mic_id.as_deref()) {
-        caption(ui, "The lid is closed, so the built-in microphone only records silence. Choose another microphone.");
-    }
-
-    heading(ui, "Options");
-    ui.checkbox(&mut s.keys, "Record key presses");
-    ui.checkbox(&mut s.countdown, "3 s countdown");
-    if matches!(s.source, SourceKind::Display | SourceKind::Area) {
-        ui.checkbox(&mut s.hide_desktop_icons, "Hide desktop icons");
-        ui.checkbox(&mut s.hide_dock, "Hide Dock");
-    }
-    row(ui, "Frame rate", |ui| {
-        segmented(ui, &mut s.fps, &[(60, "60"), (30, "30")]);
-    });
-    egui::CollapsingHeader::new("Global shortcuts").show(ui, |ui| {
+    heading(ui, "Recording");
+    toggle_row(ui, "Record keystrokes", &mut s.keys);
+    gap(ui, theme::ROW_GAP);
+    option_row(ui, "Countdown", &mut s.countdown, &[(false, "Off"), (true, "3 sec")]);
+    gap(ui, theme::ROW_GAP);
+    option_row(ui, "Frame rate", &mut s.fps, &[(30, "30 fps"), (60, "60 fps")]);
+    gap(ui, theme::ROW_GAP);
+    egui::CollapsingHeader::new("Keyboard shortcuts").show(ui, |ui| {
         let mut changed = false;
         changed |= shortcut_row(ui, "Start / stop", &mut s.hotkeys.record);
         changed |= shortcut_row(ui, "Pause / resume", &mut s.hotkeys.pause);
@@ -668,6 +686,11 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             action = Action::HotkeysChanged;
         }
     });
+    if matches!(s.source, SourceKind::Display | SourceKind::Area) {
+        heading(ui, "Desktop");
+        toggle_row(ui, "Hide desktop icons", &mut s.hide_desktop_icons);
+        toggle_row(ui, "Hide Dock", &mut s.hide_dock);
+    }
     action
 }
 
@@ -688,7 +711,7 @@ fn source_name(k: SourceKind) -> &'static str {
         SourceKind::Display => "Display",
         SourceKind::Window => "Window",
         SourceKind::Area => "Area",
-        SourceKind::Device => "iPhone",
+        SourceKind::Device => "iPhone/iPad",
     }
 }
 
@@ -838,7 +861,7 @@ pub struct LiveView {
 }
 
 const RED: Color32 = Color32::from_rgb(255, 69, 58);
-const SIDEBAR_W: f32 = 300.0;
+const SIDEBAR_W: f32 = theme::PANEL_W;
 
 /// Small rounded label (PREVIEW, …) in the toolbar.
 fn pill(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) {
@@ -1033,12 +1056,11 @@ pub fn start_view(
                     meter(ui, "Mic", live.mic_level.filter(|_| s.mic));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Open Folder").on_hover_text("Show the projects folder in Finder").clicked() {
-                        super::macos::open_folder(&s.dir());
-                    }
                     let next = match s.source {
                         SourceKind::Area => "You'll drag to select the area next".to_string(),
                         SourceKind::Window if s.window.is_none() => "You'll pick the window on screen next".to_string(),
+                        SourceKind::Device if s.countdown => "Record iPhone/iPad  ·  3 s countdown".to_string(),
+                        SourceKind::Device => "Record iPhone/iPad".to_string(),
                         _ if s.countdown => format!("Record {}  ·  3 s countdown", source_name(s.source).to_lowercase()),
                         _ => format!("Record {}", source_name(s.source).to_lowercase()),
                     };
@@ -1059,13 +1081,24 @@ pub fn start_view(
                 ui.set_max_width(width);
                 let a = record_settings(ui, chrome.settings, chrome.devices, permission_note);
                 chrome.set(a);
-                heading(ui, "Recent recordings");
+                gap(ui, theme::TASK_GAP / 2.0);
+                let y = ui.cursor().top();
+                ui.painter().hline(ui.available_rect_before_wrap().x_range(), y, Stroke::new(1.0, p.separator));
+                ui.add_space(theme::TASK_GAP / 2.0);
+                heading_text(ui, "Recent recordings");
                 let dir = chrome.settings.dir();
-                if ui.add(egui::Button::new("Open a recording…").min_size(vec2(width, theme::CONTROL_H))).clicked()
-                    && let Some(f) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
-                {
-                    chrome.set(Action::Open(f));
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+                    let size = vec2((width - theme::ROW_GAP) / 2.0, theme::CONTROL_H);
+                    if ui.add_sized(size, egui::Button::new("Open recording…")).clicked()
+                        && let Some(f) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
+                    {
+                        chrome.set(Action::Open(f));
+                    }
+                    if ui.add_sized(size, egui::Button::new("Show in Finder")).on_hover_text("Show the recordings folder").clicked() {
+                        super::macos::open_folder(&dir);
+                    }
+                });
                 ui.add_space(4.0);
                 let a = recent_list(ui, chrome.projects, chrome.thumbs, None, width, 12);
                 chrome.set(a);
@@ -1133,6 +1166,62 @@ mod tests {
 
     fn win(id: u32, label: &str) -> WindowEntry {
         WindowEntry { id, label: label.into(), size: (800.0, 600.0), display: (1440.0, 900.0) }
+    }
+
+    #[test]
+    fn setup_controls_fit_and_follow_the_capture_source() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx);
+        let width = theme::PANEL_W - 2.0 * f32::from(theme::PANEL_INSET);
+        let mut dev = Devices {
+            windows: vec![win(10, &"Long title ".repeat(30))],
+            ..Default::default()
+        };
+        let mut s = Settings { window: Some(10), ..Default::default() };
+        let render = |s: &mut Settings, dev: &mut Devices, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 1400.0))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                record_settings(ui, s, dev, None);
+                assert!(ui.min_rect().width() <= width + 1.0, "{:?}: {:?}", s.source, ui.min_rect());
+            });
+            output.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        for source in [SourceKind::Display, SourceKind::Area, SourceKind::Window, SourceKind::Device] {
+            s.source = source;
+            let labels = render(&mut s, &mut dev, vec![]);
+            let has = |name| labels.iter().any(|(label, _)| label == name);
+            assert_eq!(has("Desktop"), matches!(source, SourceKind::Display | SourceKind::Area));
+            assert_eq!(has("Select window…"), source == SourceKind::Window);
+            assert_eq!(has("Refresh devices"), source == SourceKind::Device);
+            assert_eq!(has("Select area…"), source == SourceKind::Area);
+            assert!(!has("System default"));
+        }
+        s.source = SourceKind::Display;
+        for label in ["Camera", "Microphone", "Off", "30 fps", "Camera appearance", "Camera", "Microphone"] {
+            let labels = render(&mut s, &mut dev, vec![]);
+            let mut pos = labels.iter().find(|(text, _)| text == label).unwrap().1;
+            if matches!(label, "Camera" | "Microphone") {
+                pos.x = width - 18.0;
+            }
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            render(&mut s, &mut dev, vec![egui::Event::PointerMoved(pos), button(true)]);
+            render(&mut s, &mut dev, vec![button(false)]);
+            let labels = render(&mut s, &mut dev, vec![]);
+            assert_eq!(labels.iter().filter(|(l, _)| l == "System default").count(), s.camera as usize + s.mic as usize);
+            assert_eq!(labels.iter().any(|(l, _)| l == "Camera appearance"), s.camera);
+        }
+        assert!(!s.camera && !s.mic && !s.countdown);
+        assert_eq!(s.fps, 30);
     }
 
     #[test]

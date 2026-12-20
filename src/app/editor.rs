@@ -837,7 +837,7 @@ impl Editor {
 
         // Inspector.
         egui::Panel::right("inspector")
-            .exact_size(320.0)
+            .exact_size(theme::PANEL_W)
             .resizable(false)
             .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin::symmetric(theme::PANEL_INSET, 14)))
             .show(ui, |ui| {
