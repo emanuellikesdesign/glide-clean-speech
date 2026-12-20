@@ -615,7 +615,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
                 action = Action::SelectArea;
             }
             let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", s.area[2], s.area[3], s.area[0], s.area[1]);
-            egui::CollapsingHeader::new(summary).id_salt("area-dimensions").show(ui, |ui| {
+            widgets::disclosure(summary).id_salt("area-dimensions").show(ui, |ui| {
                 for (i, label) in ["Left", "Top", "Width", "Height"].iter().enumerate() {
                     widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
                         ui.add_sized([OPTION_W, theme::CONTROL_H], egui::DragValue::new(&mut s.area[i]).speed(1.0).suffix(" pt").range(0.0..=8000.0))
@@ -644,7 +644,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         let mut cams = vec![(None, "System default".to_string())];
         cams.extend(dev.cameras.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
         combo(ui, "cam", &mut s.camera_id, &cams);
-        egui::CollapsingHeader::new("Camera appearance").show(ui, |ui| {
+        widgets::disclosure("Camera appearance").show(ui, |ui| {
             if widgets::camera_look(ui, &mut s.camera_style) && !ui.ctx().input(|i| i.pointer.any_down()) {
                 action = Action::SaveSettings;
             }
@@ -676,7 +676,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
     gap(ui, theme::ROW_GAP);
     option_row(ui, "Frame rate", &mut s.fps, &[(30, "30 fps"), (60, "60 fps")]);
     gap(ui, theme::ROW_GAP);
-    egui::CollapsingHeader::new("Keyboard shortcuts").show(ui, |ui| {
+    widgets::disclosure("Keyboard shortcuts").show(ui, |ui| {
         let mut changed = false;
         changed |= shortcut_row(ui, "Start / stop", &mut s.hotkeys.record);
         changed |= shortcut_row(ui, "Pause / resume", &mut s.hotkeys.pause);

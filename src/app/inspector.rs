@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
 
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::theme::{self, pal};
-use super::widgets::{self, caption, row, section, slider, toggle_row};
+use super::widgets::{self, caption, divided_section, row, section, slider, toggle_row};
 use crate::engine::geom::v2;
 use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
@@ -169,7 +169,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     let s = &mut d.style;
     section(ui, "Background", |ui| {
         if s.padding <= 0.0 && s.device == DeviceFrame::None {
-            caption(ui, "Hidden at 0 % padding. Pick a background (or raise Padding) to show it.");
+            caption(ui, "Choose a background or increase padding to make it visible.");
         }
         #[derive(Clone, Copy, PartialEq)]
         enum K {
@@ -277,7 +277,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             slider(ui, "Blur", &mut s.background_blur, 0.0..=60.0, " px");
         }
     });
-    section(ui, "Frame", |ui| {
+    divided_section(ui, "Frame", |ui| {
         slider(ui, "Padding", &mut s.padding, 0.0..=40.0, "%");
         widgets::control_row(ui, "Device", theme::CONTROL_H, |ui| {
             use crate::project::model::DeviceFrame as D;
@@ -302,7 +302,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             });
         });
     });
-    section(ui, "Shadow", |ui| {
+    divided_section(ui, "Shadow", |ui| {
         slider(ui, "Intensity", &mut s.shadow.intensity, 0.0..=1.0, "");
         slider(ui, "Angle", &mut s.shadow.angle, 0.0..=360.0, "°");
         slider(ui, "Distance", &mut s.shadow.distance, 0.0..=100.0, " px");
@@ -311,7 +311,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     if s.reveal_background(&before) {
         ed.status = Some(format!("Padding was 0 %, which hides the background, so it's now {} %.", Style::REVEAL_PADDING));
     }
-    section(ui, "Crop", |ui| {
+    divided_section(ui, "Crop", |ui| {
         let c = &mut s.crop;
         let (mut l, mut t, mut r, mut b) = (c.x, c.y, 1.0 - c.x - c.w, 1.0 - c.y - c.h);
         let mut ch = false;
@@ -333,13 +333,11 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &st
     ui.allocate_ui(vec2(width, theme::CONTROL_H), |ui| widgets::choice(ui, value, options));
 }
 
-fn spring_picker(ui: &mut Ui, label: &str, cfg: &mut Option<SpringConfig>, presets: &[(&str, Option<SpringConfig>)]) {
-    ui.label(label);
+fn spring_picker(ui: &mut Ui, id: &str, cfg: &mut Option<SpringConfig>, presets: &[(&str, Option<SpringConfig>)]) {
     let options: Vec<_> = presets.iter().map(|(name, preset)| (*preset, *name)).collect();
     widgets::choice(ui, cfg, &options);
     if let Some(c) = cfg {
-        egui::CollapsingHeader::new("Customize").id_salt(label).show(ui, |ui| {
-            caption(ui, "Motion follows Newtonian physics: a mass on a spring.");
+        widgets::disclosure("Customize").id_salt(id).show(ui, |ui| {
             slider(ui, "Rigidity", &mut c.stiffness, 5.0..=1500.0, "");
             slider(ui, "Smoothness", &mut c.damping, 5.0..=200.0, "");
             slider(ui, "Momentum", &mut c.mass, 0.1..=15.0, "");
@@ -352,14 +350,14 @@ fn cursor(ui: &mut Ui, d: &mut Project, no_data: bool) {
     if no_data {
         caption(ui, "This recording has no cursor data.");
     }
-    section(ui, "Cursor", |ui| {
+    section(ui, "Appearance", |ui| {
         toggle_row(ui, "Hide cursor", &mut c.hide);
         slider(ui, "Size", &mut c.size, 0.5..=4.0, "×");
         widgets::control_row(ui, "Style", theme::CONTROL_H, |ui| {
             segmented(ui, &mut c.skin, &[(CursorSkin::Touch, "Touch"), (CursorSkin::Vector, "Vector"), (CursorSkin::System, "System")]);
         });
     });
-    section(ui, "Movement", |ui| {
+    divided_section(ui, "Movement", |ui| {
         spring_picker(
             ui,
             "Smoothing",
@@ -394,7 +392,7 @@ fn cursor(ui: &mut Ui, d: &mut Project, no_data: bool) {
             slider(ui, "Freeze for", &mut c.freeze_ms, 200.0..=5000.0, " ms");
         }
     });
-    section(ui, "Clicks", |ui| {
+    divided_section(ui, "Clicks", |ui| {
         let mut kind = match c.click_effect {
             ClickEffect::None => 0,
             ClickEffect::Circle => 1,
@@ -412,7 +410,7 @@ fn cursor(ui: &mut Ui, d: &mut Project, no_data: bool) {
         }
         toggle_row(ui, "Click sounds", &mut d.style.audio.click_sounds);
         if d.style.audio.click_sounds {
-            slider(ui, "Click volume", &mut d.style.audio.click_volume, 0.0..=1.0, "");
+            slider(ui, "Volume", &mut d.style.audio.click_volume, 0.0..=1.0, "");
         }
     });
 }
@@ -423,7 +421,7 @@ fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
         return;
     }
     let c = &mut d.style.camera;
-    section(ui, "Camera", |ui| {
+    section(ui, "Appearance", |ui| {
         toggle_row(ui, "Hide camera", &mut c.hide);
         widgets::camera_look(ui, c);
         if !c.shape.is_square() {
@@ -433,26 +431,26 @@ fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
         }
         slider(ui, "Size while zoomed", &mut c.zoom_scale, 0.3..=1.0, "×");
     });
-    section(ui, "Fine position", |ui| {
+    section(ui, "Position adjustments", |ui| {
         slider(ui, "Horizontal", &mut c.position.x, 0.0..=1.0, "");
         slider(ui, "Vertical", &mut c.position.y, 0.0..=1.0, "");
     });
 }
 
 fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
-    section(ui, "Captions", |ui| {
-        toggle_row(ui, "Show captions", &mut d.style.captions.show);
-        slider(ui, "Size", &mut d.style.captions.size, 0.5..=2.0, "×");
+    toggle_row(ui, "Show captions", &mut d.style.captions.show);
+    slider(ui, "Text size", &mut d.style.captions.size, 0.5..=2.0, "×");
+    let title = if ed.rec.transcript.is_empty() { "Transcription" } else { "Edit captions" };
+    divided_section(ui, title, |ui| {
         if ed.rec.transcript.is_empty() {
-            caption(ui, "No transcript yet.");
             if ed.rec.meta.mic.is_some() {
                 transcribe_controls(ui, ed);
             } else {
                 caption(ui, "Record with the microphone to generate captions.");
             }
         } else {
-            caption(ui, &format!("{} words — click a line to fix it", ed.rec.transcript.len()));
-            ui.collapsing("Transcribe again", |ui| {
+            caption(ui, &format!("{} words · Click a line to edit", ed.rec.transcript.len()));
+            widgets::disclosure("Transcribe again").show(ui, |ui| {
                 caption(ui, "Replaces the current captions, including your edits.");
                 transcribe_controls(ui, ed);
             });
@@ -543,8 +541,8 @@ fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
 fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     super::speech::panel(ui, ed);
     let a = &mut d.style.audio;
-    section(ui, "Audio", |ui| {
-        slider(ui, "Volume", &mut a.volume, 0.0..=2.0, "");
+    section(ui, "Mix", |ui| {
+        slider(ui, "Master volume", &mut a.volume, 0.0..=2.0, "");
         let peaks = *ed.peaks.lock().unwrap_or_else(|e| e.into_inner());
         let silent = |p: Option<f32>| peaks.is_some() && super::editor::TrackPeaks::silent(p);
         if ed.rec.meta.mic.is_some() {
@@ -557,19 +555,19 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
                 caption(ui, "On-device voice isolation removes background noise.");
             }
         } else if ed.rec.meta.system_audio.is_some() {
-            caption(ui, "The microphone was off for this recording (turn it on in the Record options next time).");
+            caption(ui, "The microphone was off during recording.");
         }
         if ed.rec.meta.system_audio.is_some() {
             toggle_row(ui, "Mute system audio", &mut a.mute_system);
             if silent(peaks.and_then(|p| p.system)) {
-                caption(ui, "System audio is silent: nothing played that ScreenCaptureKit could capture (sounds from command-line tools aren't).");
+                caption(ui, "The system audio track is silent.");
             }
         }
         if ed.rec.meta.mic.is_none() && ed.rec.meta.system_audio.is_none() {
-            caption(ui, "This recording has no audio.");
+            caption(ui, "No microphone or system audio was recorded.");
         }
     });
-    section(ui, "Background music", |ui| {
+    divided_section(ui, "Background music", |ui| {
         ui.horizontal(|ui| {
             if ui.button("Choose…").clicked()
                 && let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["mp3", "m4a", "wav", "aac", "aiff"]).pick_file()
@@ -582,10 +580,10 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         });
         if let Some(m) = &a.music {
             caption(ui, &std::path::Path::new(m).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-            slider(ui, "Music volume", &mut a.music_volume, 0.0..=1.0, "");
+            slider(ui, "Volume", &mut a.music_volume, 0.0..=1.0, "");
         }
     });
-    section(ui, "Voice-over", |ui| {
+    divided_section(ui, "Voice-over", |ui| {
         match ed.voice.as_ref().map(|v| v.elapsed()) {
             Some(elapsed) => {
                 ui.horizontal(|ui| {
@@ -630,16 +628,15 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
 
 fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {
     let s = &mut d.style.shortcuts;
-    section(ui, "Keystrokes", |ui| {
-        toggle_row(ui, "Show shortcuts", &mut s.show);
-        toggle_row(ui, "Include single keys", &mut s.single_keys);
-        slider(ui, "Size", &mut s.size, 0.5..=2.0, "×");
-        if keys == 0 {
-            caption(ui, "No key presses were recorded. Grant Glide Input Monitoring in System Settings › Privacy & Security to capture them.");
-        } else {
-            caption(ui, &format!("{keys} key events recorded"));
-        }
-    });
+    toggle_row(ui, "Show shortcuts", &mut s.show);
+    toggle_row(ui, "Include single keys", &mut s.single_keys);
+    slider(ui, "Key size", &mut s.size, 0.5..=2.0, "×");
+    widgets::gap(ui, theme::GROUP_GAP);
+    if keys == 0 {
+        caption(ui, "No key presses were recorded. Grant Glide Input Monitoring in System Settings › Privacy & Security to capture them.");
+    } else {
+        caption(ui, &format!("{keys} key events recorded"));
+    }
 }
 
 fn animation(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
@@ -650,17 +647,17 @@ fn animation(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             d.style.screen_spring = c;
         }
     });
-    section(ui, "Motion blur", |ui| {
+    divided_section(ui, "Motion blur", |ui| {
         let m = &mut d.style.motion_blur;
         slider(ui, "Amount", &mut m.amount, 0.0..=1.0, "");
-        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+        widgets::disclosure("Advanced").show(ui, |ui| {
             slider(ui, "Cursor", &mut m.cursor, 0.0..=1.0, "");
             slider(ui, "Screen movement", &mut m.screen_move, 0.0..=1.0, "");
             slider(ui, "Zoom", &mut m.screen_zoom, 0.0..=1.0, "");
         });
     });
-    section(ui, "Automatic zooms", |ui| {
-        slider(ui, "Default zoom", &mut d.style.default_zoom, 1.2..=4.0, "×");
+    divided_section(ui, "Automatic zooms", |ui| {
+        slider(ui, "Default level", &mut d.style.default_zoom, 1.2..=4.0, "×");
         if ui.button("Regenerate from clicks").clicked() {
             let events = crate::engine::events::Events::new(ed.rec.mouse.clone());
             let zooms = crate::engine::zoom::auto_zooms(&events.downs, ed.rec.meta.duration_ms, d.style.default_zoom, &mut d.timeline);
@@ -669,7 +666,7 @@ fn animation(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         let n = d.timeline.zooms.len();
         caption(ui, &format!("{n} zoom{}", if n == 1 { "" } else { "s" }));
     });
-    section(ui, "Typing", |ui| {
+    divided_section(ui, "Typing", |ui| {
         let runs = crate::engine::typing::ranges(&ed.rec.keys);
         if runs.is_empty() {
             caption(ui, if ed.rec.keys.is_empty() { "No key presses were recorded." } else { "No typing sections found." });
@@ -692,7 +689,7 @@ fn zoom_panel(ui: &mut Ui, ed: &mut Editor, d: &mut Project, id: u64) {
     let Some(z) = d.timeline.zooms.iter_mut().find(|z| z.id == id) else { return };
     let mut delete = false;
     section(ui, "Zoom", |ui| {
-        slider(ui, "Zoom level", &mut z.scale, 1.0..=5.0, "×");
+        slider(ui, "Level", &mut z.scale, 1.0..=5.0, "×");
         let mut mode = match z.mode {
             ZoomMode::Auto => 0,
             ZoomMode::Manual { .. } => 1,
@@ -712,7 +709,7 @@ fn zoom_panel(ui: &mut Ui, ed: &mut Editor, d: &mut Project, id: u64) {
         } else {
             slider(ui, "Edge snapping", &mut z.snap_edges, 0.0..=0.5, "");
         }
-        toggle_row(ui, "Instant (no animation)", &mut z.instant);
+        toggle_row(ui, "Instant zoom", &mut z.instant);
         toggle_row(ui, "Disabled", &mut z.disabled);
         caption(ui, &format!("{} – {}", widgets::fmt_time(z.start), widgets::fmt_time(z.end)));
         delete = ui.button("Delete zoom").clicked();
@@ -774,8 +771,8 @@ fn mask_panel(ui: &mut Ui, ed: &mut Editor, d: &mut Project, id: u64) {
             MaskKind::Highlight => slider(ui, "Dim", &mut m.amount, 0.1..=0.95, ""),
         };
         slider(ui, "Roundness", &mut m.radius, 0.0..=60.0, " px");
-        caption(ui, "Drag on the preview to draw the region; drag inside it to move.");
-        egui::CollapsingHeader::new("Position").show(ui, |ui| {
+        caption(ui, "Drag to draw a mask. Drag inside it to move it.");
+        widgets::disclosure("Position and size").show(ui, |ui| {
             slider(ui, "Left", &mut m.rect.x, 0.0..=1.0, "");
             slider(ui, "Top", &mut m.rect.y, 0.0..=1.0, "");
             slider(ui, "Width", &mut m.rect.w, 0.01..=1.0, "");

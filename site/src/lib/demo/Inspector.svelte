@@ -82,7 +82,7 @@
 		</section>
 	{:else}
 		<section>
-			<h5>Cursor</h5>
+			<h5>Appearance</h5>
 			{@render toggle('Hide cursor', false)}
 			<Slider label="Size" value={(1.5 - 0.5) / 3.5} text="1.5×" />
 			<div class="row">
@@ -92,9 +92,8 @@
 		</section>
 		<section>
 			<h5>Movement</h5>
-			<span class="label">Smoothing</span>
 			<Segmented items={SMOOTHING} stretch selected={SMOOTHING.indexOf(smoothing)} pressed={SMOOTHING.findIndex((l) => l.toLowerCase() === pressed)} />
-			{#if smoothing !== 'Off'}<span class="label">▸ Customize</span>{/if}
+			{#if smoothing !== 'Off'}<span class="label">Customize</span>{/if}
 			<Slider label="Tilt" value={0.5} text="0.5" />
 			{@render toggle('Hide when idle', false)}
 			{@render toggle('Loop position at end', false)}
@@ -155,6 +154,12 @@
 		padding-top: 24px;
 	}
 
+	section + section {
+		margin-top: 12px;
+		border-top: 1px solid var(--separator);
+		padding-top: 11px;
+	}
+
 	section :global(.segmented span) {
 		line-height: 22px;
 		padding-inline: 5px;
@@ -188,6 +193,17 @@
 
 	.label {
 		line-height: 20px;
+	}
+
+	.label::before {
+		content: '';
+		display: inline-block;
+		width: 6px;
+		height: 6px;
+		border: solid var(--secondary);
+		border-width: 1.7px 1.7px 0 0;
+		transform: rotate(45deg);
+		margin: 0 10px 1px 5px;
 	}
 
 	.switch {

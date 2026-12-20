@@ -82,7 +82,7 @@
 			Frame rate
 			<div class="choice"><span>30 fps</span><span class="on">60 fps</span></div>
 		</div>
-		<div class="shortcuts">▸ Keyboard shortcuts</div>
+		<div class="shortcuts">Keyboard shortcuts</div>
 		{#if !chosen}
 			<h4>Desktop</h4>
 			{@render toggle('Hide desktop icons', false)}
@@ -234,6 +234,16 @@
 	h4:first-child { margin-top: 0; }
 	.recent { margin-top: 16px; border-top: 1px solid var(--separator); padding-top: 16px; }
 	.shortcuts { margin-top: 8px; line-height: 22px; }
+	.shortcuts::before {
+		content: '';
+		display: inline-block;
+		width: 6px;
+		height: 6px;
+		border: solid var(--secondary);
+		border-width: 1.7px 1.7px 0 0;
+		transform: rotate(45deg);
+		margin: 0 10px 1px 5px;
+	}
 	.rate .choice { width: 128px; }
 
 	.choice {

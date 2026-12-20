@@ -28,6 +28,26 @@ pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     add(ui);
 }
 
+/// Divide independent tasks within the existing section gap.
+pub fn divided_section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    gap(ui, theme::SECTION_GAP);
+    let y = ui.cursor().top() - theme::SECTION_GAP / 2.0;
+    ui.painter().hline(ui.available_rect_before_wrap().x_range(), y, Stroke::new(1.0, pal(ui).separator));
+    heading_text(ui, title);
+    add(ui);
+}
+
+pub fn disclosure(title: impl Into<egui::WidgetText>) -> egui::CollapsingHeader {
+    egui::CollapsingHeader::new(title).icon(|ui, openness, response| {
+        let center = response.rect.center();
+        let rotation = egui::emath::Rot2::from_angle(openness * std::f32::consts::FRAC_PI_2);
+        let points = [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)]
+            .map(|offset| center + rotation * offset);
+        let color = if response.hovered() || response.has_focus() { pal(ui).text } else { pal(ui).secondary };
+        ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.7, color)));
+    })
+}
+
 /// Label on the left, control on the right.
 pub fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     control_row(ui, label, ui.spacing().interact_size.y, add);
