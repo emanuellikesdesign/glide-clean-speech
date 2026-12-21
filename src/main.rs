@@ -146,7 +146,7 @@ enum Cmd {
         #[arg(long)]
         export_sheet: bool,
         /// Preview a credential-free Mistral key dialog state.
-        #[arg(long, value_parser = ["empty", "saved", "success", "override", "remove", "error"])]
+        #[arg(long, value_parser = ["empty", "saved", "success", "override", "replace", "remove", "error"])]
         key_settings: Option<String>,
         /// Show the just-recorded banner.
         #[arg(long)]
