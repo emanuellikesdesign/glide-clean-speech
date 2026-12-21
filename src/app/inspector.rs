@@ -22,7 +22,7 @@ const GRADIENTS: [(&str, [u8; 3], [u8; 3], f64); 6] = [
 pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     if ed.selection == Selection::None {
         tabs(ui, &mut ed.tab);
-        ui.add_space(theme::GROUP_GAP);
+        widgets::panel_divider(ui);
         if ed.tab == Tab::Transcript {
             super::transcript::panel(ui,ed);
             return;
@@ -95,9 +95,6 @@ fn tabs(ui: &mut Ui, tab: &mut Tab) {
         });
     }
     *tab = next;
-    widgets::gap(ui, theme::GROUP_GAP);
-    let y = ui.cursor().top();
-    ui.painter().hline(ui.available_rect_before_wrap().x_range(), y, Stroke::new(1.0, p.separator));
 }
 
 #[cfg(test)]

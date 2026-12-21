@@ -155,9 +155,9 @@
 	}
 
 	section + section {
-		margin-top: 12px;
-		border-top: 1px solid var(--separator);
-		padding-top: 11px;
+		margin-top: 16px;
+		box-shadow: inset 0 1px var(--separator);
+		padding-top: 16px;
 	}
 
 	section :global(.segmented span) {

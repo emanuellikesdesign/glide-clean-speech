@@ -28,11 +28,17 @@ pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     add(ui);
 }
 
-/// Divide independent tasks within the existing section gap.
-pub fn divided_section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    gap(ui, theme::SECTION_GAP);
-    let y = ui.cursor().top() - theme::SECTION_GAP / 2.0;
+/// Center the line between widget bounds, accounting for egui's automatic row spacing.
+pub fn panel_divider(ui: &mut Ui) {
+    let inset = theme::TASK_GAP / 2.0;
+    gap(ui, inset);
+    let y = ui.cursor().top();
     ui.painter().hline(ui.available_rect_before_wrap().x_range(), y, Stroke::new(1.0, pal(ui).separator));
+    ui.add_space(inset);
+}
+
+pub fn divided_section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    panel_divider(ui);
     heading_text(ui, title);
     add(ui);
 }
@@ -122,6 +128,25 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn divider_keeps_sixteen_points_on_both_sides() {
+        let ctx = egui::Context::default();
+        for spacing in [4., 8.] {
+            let mut bounds = (0., 0.);
+            let output = ctx.run_ui(Default::default(), |ui| {
+                ui.spacing_mut().item_spacing.y = spacing;
+                bounds.0 = ui.label("Above").rect.bottom();
+                panel_divider(ui);
+                bounds.1 = ui.label("Below").rect.top();
+            });
+            let y = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, .. } => Some(points[0].y),
+                _ => None,
+            }).expect("panel divider");
+            assert_eq!((y - bounds.0, bounds.1 - y), (16., 16.));
+        }
+    }
 
     #[test]
     fn panel_text_contrast() {

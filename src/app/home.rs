@@ -1102,10 +1102,7 @@ pub fn start_view(
                 ui.set_max_width(width);
                 let a = record_settings(ui, chrome.settings, chrome.devices, permission_note);
                 chrome.set(a);
-                gap(ui, theme::TASK_GAP / 2.0);
-                let y = ui.cursor().top();
-                ui.painter().hline(ui.available_rect_before_wrap().x_range(), y, Stroke::new(1.0, p.separator));
-                ui.add_space(theme::TASK_GAP / 2.0);
+                widgets::panel_divider(ui);
                 heading_text(ui, "Recent recordings");
                 let dir = chrome.settings.dir();
                 ui.horizontal(|ui| {

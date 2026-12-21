@@ -104,8 +104,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     if let Some(note) = &ed.speech.notice {
         widgets::caption(ui, note);
     }
-    ui.add_space(6.);
-    ui.separator();
+    widgets::panel_divider(ui);
     let mut action = None;
     let mut seek = None;
     let red = if ui.visuals().dark_mode {
@@ -120,7 +119,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         .show(ui, |ui| {
             for (track, words) in tracks.iter().enumerate() {
                 if tracks.len() > 1 {
-                    ui.add_space(8.);
+                    if track > 0 {
+                        widgets::gap(ui, theme::GROUP_GAP);
+                    }
                     ui.label(
                         RichText::new(format!("Voice-over {}", track + 1))
                             .font(theme::semibold(13.)),
@@ -145,7 +146,11 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                         }
                         last += 1;
                     }
-                    ui.add_space(10.);
+                    if first > 0 {
+                        widgets::gap(ui, theme::GROUP_GAP);
+                    } else if tracks.len() > 1 {
+                        widgets::gap(ui, theme::HEADING_GAP);
+                    }
                     let paragraph = &shown[first..last];
                     let at = paragraph[0].start;
                     let label = RichText::new(widgets::fmt_time(at))

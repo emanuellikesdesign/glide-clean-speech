@@ -206,9 +206,7 @@ impl Dialog {
                 ui.add(Label::new(RichText::new(text).size(11.5).color(palette.text)).wrap());
             });
         }
-        ui.add_space(20.0);
-        ui.separator();
-        ui.add_space(8.0);
+        super::widgets::panel_divider(ui);
         ui.horizontal(|ui| {
             if secondary_button(ui, "Back").clicked() {
                 self.confirm = false;
@@ -374,9 +372,7 @@ impl Dialog {
             });
         }
 
-        ui.add_space(20.0);
-        ui.separator();
-        ui.add_space(8.0);
+        super::widgets::panel_divider(ui);
         ui.horizontal(|ui| {
             if self.saved
                 && ui
