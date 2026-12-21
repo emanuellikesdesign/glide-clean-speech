@@ -1,8 +1,12 @@
 <img src="docs/screenshots/icon.png" width="96" alt="Glide icon">
 
-# Glide
+# Glide Clean Speech
 
-**An open-source Screen Studio, built in Rust.**
+**A macOS screen recorder with speech cleanup and transcript editing.**
+
+Glide Clean Speech is a fork of [Glide](https://github.com/michaelshimeles/glide).
+Review and restore individual speech cuts, edit the transcript, or clean up a
+separate voice-over without shortening the video.
 
 A fast, fully open-source, native Rust screen recorder for polished product
 videos on macOS. Record your screen, a window, an area or an iPhone; Glide
