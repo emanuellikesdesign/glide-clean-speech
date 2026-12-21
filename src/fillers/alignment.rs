@@ -21,7 +21,7 @@ pub struct Draft {
     pub saved_ms: f64,
 }
 
-fn align(audio: &[u8], selected: &Selected) -> Result<Vec<(f64, f64, bool)>> {
+pub(crate) fn align(audio: &[u8], selected: &Selected) -> Result<Vec<(f64, f64, bool)>> {
     let root = PathBuf::from(env::var_os("HOME").context("HOME is unset")?)
         .join("Library/Application Support/Glide/alignment-v1");
     let python = root.join("venv/bin/python");
@@ -77,6 +77,24 @@ pub(crate) fn prepare_until(
     analyze(pkg, base, Some(model), canceled)
 }
 
+/// Undo existing speech cuts, then run a full fresh analysis from scratch.
+pub fn reanalyze(
+    pkg: &Package,
+    base: &Project,
+    model: &str,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Draft> {
+    ensure!(!model.trim().is_empty(), "missing selection model name");
+    let mut fresh = base.clone();
+    if !fresh.timeline.speech.is_empty() {
+        let duration = pkg.load_recording()?.meta.duration_ms;
+        crate::engine::cleanup::review::restore_all(&mut fresh.timeline, duration)?;
+    }
+    fresh.timeline.speech.clear();
+    fresh.timeline.speech_tracks.clear();
+    analyze(pkg, &fresh, Some(model), canceled)
+}
+
 /// Upgrade a project with saved cuts without selecting or editing anything.
 pub fn load_transcript(
     pkg: &Package,
@@ -129,7 +147,7 @@ fn analyze(
         let selected = if let Some(model) = model {
             selection(&dir, &root, &audio, model, None, canceled)?
         } else {
-            let words = super::verbatim_words(&dir, &root, &audio, true)?;
+            let words = super::verbatim_words(&dir, &root, &audio, true, canceled)?;
             Selected {
                 removed: vec![false; words.len()],
                 words,
@@ -154,6 +172,11 @@ fn analyze(
             for mark in tl.speech.iter().filter(|m| m.voice_id == voice_id) {
                 let tokens: Vec<_> = mark.words.split_whitespace().collect();
                 ensure!(!tokens.is_empty(), "Missing phrase text");
+                if tokens.as_slice() == ["(hesitation)"] {
+                    // Audio-detected burst; the saved mark already has its range.
+                    phrases.push(Phrase { range: words.len()..words.len(), mark: mark.clone() });
+                    continue;
+                }
                 let (first, _) = words
                     .windows(tokens.len())
                     .enumerate()
@@ -243,6 +266,50 @@ fn analyze(
                 ));
             }
         }
+        // Hesitations the transcript missed: short voiced bursts in the gaps
+        // between aligned words. Only on fresh analysis; the load path keeps
+        // the saved marks.
+        if model.is_some() {
+            for range in cuts::hesitations(&stereo, &words) {
+                let cut = Cut {
+                    start: range.start as f64 / cuts::SAMPLES_PER_MS as f64,
+                    end: range.end as f64 / cuts::SAMPLES_PER_MS as f64,
+                    words: "(hesitation)".into(),
+                };
+                let applied = if let Some(index) = voice {
+                    let vo = &mut tl.voiceovers[index];
+                    let before = vo.playback_ms();
+                    cuts::apply_voice(vo, &cut).then(|| (Some(vo.id), before - vo.playback_ms()))
+                } else {
+                    let before = TimeMap::new(&tl.slices, duration).duration();
+                    cuts::apply(tl, duration, &cut)
+                        .then(|| (None, before - TimeMap::new(&tl.slices, duration).duration()))
+                };
+                if let Some((id, saved)) = applied {
+                    let mark = SpeechMark {
+                        voice_id: id,
+                        start: cut.start,
+                        end: cut.end,
+                        words: cut.words.clone(),
+                    };
+                    phrases.push(Phrase {
+                        range: words.len()..words.len(),
+                        mark: mark.clone(),
+                    });
+                    tl.speech.push(mark);
+                    draft.cuts.push((id, cut));
+                    draft.saved_ms += saved;
+                } else {
+                    draft.skipped.push(format!(
+                        "hesitation {:.0}..{:.0} ms: intersects an edit or leaves a fragment under 100 ms",
+                        cut.start, cut.end
+                    ));
+                }
+            }
+        }
+        if model.is_some() {
+            phrases.sort_by(|a, b| a.mark.start.total_cmp(&b.mark.start));
+        }
         tl.speech_tracks.push(
             SpeechTrack {
                 voice_id,
@@ -252,6 +319,10 @@ fn analyze(
             }
             .into(),
         );
+    }
+    if model.is_some() {
+        draft.project.timeline.speech.sort_by(|a, b| a.voice_id.cmp(&b.voice_id).then(a.start.total_cmp(&b.start)));
+        draft.cuts.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.start.total_cmp(&y.start)));
     }
     Ok(draft)
 }

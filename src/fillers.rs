@@ -3,10 +3,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{env, fs};
+use std::{env, fs, thread, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,7 +18,7 @@ use crate::transcribe::{downsample, wav};
 // Transcribe 3 supports only segment timestamps.
 const MODEL: &str = "voxtral-mini-latest";
 // Voxtral 2 rejects whitespace inside a multipart context_bias entry.
-const BIAS: [&str; 6] = ["uhmm", "uh", "um", "uhh", "like", "you_know"];
+const BIAS: [&str; 10] = ["uhm", "ahm", "uh", "ah", "um", "er", "erm", "hmm", "like", "you_know"];
 
 pub const DEFAULT_SELECTOR: &str = "ministral-3b-latest";
 const BACKUP_SELECTOR: &str = "ministral-8b-latest";
@@ -159,21 +158,32 @@ fn cached<T>(
 }
 
 fn request(audio: &[u8]) -> Result<Vec<u8>> {
+    transcribe(audio, None, &|| false)
+}
+
+// All audio uploads go through the multipart transcriptions endpoint: the
+// chat completions endpoint caps request size and answers long base64 audio
+// with HTTP 429.
+fn transcribe(audio: &[u8], prompt: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("voice.wav"), audio)?;
-    let mut cmd = curl(dir.path());
-    cmd.args([
-        "-F",
-        "file=@voice.wav;type=audio/wav",
-        "-F",
-        "timestamp_granularities=word",
-        "-F",
-        &format!("model={MODEL}"),
-    ]);
+    let mut args = vec![
+        "-F".to_owned(),
+        "file=@voice.wav;type=audio/wav".to_owned(),
+        "-F".to_owned(),
+        "timestamp_granularities=word".to_owned(),
+        "-F".to_owned(),
+        format!("model={MODEL}"),
+    ];
     for hint in BIAS {
-        cmd.args(["-F", &format!("context_bias={hint}")]);
+        args.push("-F".to_owned());
+        args.push(format!("context_bias={hint}"));
     }
-    send(cmd, "audio/transcriptions")
+    if let Some(prompt) = prompt {
+        args.push("-F".to_owned());
+        args.push(format!("prompt={prompt}"));
+    }
+    send(dir.path(), &args, "audio/transcriptions", canceled)
 }
 
 fn curl(dir: &Path) -> Command {
@@ -202,35 +212,58 @@ impl std::fmt::Display for HttpError {
 }
 impl std::error::Error for HttpError {}
 
-fn send(mut cmd: Command, endpoint: &str) -> Result<Vec<u8>> {
+// Retry transient throttling (429) and server errors with backoff. A 429 can
+// also mean a deterministic per-request size limit; that just fails after the
+// last attempt.
+const RETRY_DELAYS: [u64; 3] = [2, 5, 15];
+
+fn send(dir: &Path, args: &[String], endpoint: &str, canceled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    ensure!(!canceled(), "cleanup canceled");
     let key = crate::mistral_key::key()?;
-    // Pass the authorization header through a pipe, never argv or curl diagnostics.
-    let mut child = cmd
-        .arg(format!("https://api.mistral.ai/v1/{endpoint}"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let header = writeln!(
-        child.stdin.take().unwrap(),
-        "Authorization: Bearer {}",
-        std::str::from_utf8(&key)?
-    );
-    drop(key);
-    let output = child.wait_with_output()?;
-    header.context("could not send Mistral authorization")?;
-    ensure!(
-        output.status.success(),
-        "Mistral connection failed (curl {})",
-        output.status
-    );
-    let mut body = output.stdout;
-    ensure!(body.len() >= 3, "missing Mistral HTTP status");
-    let status = body.split_off(body.len() - 3);
-    let code = std::str::from_utf8(&status)?.parse::<u16>()?;
-    if code != 200 {
-        return Err(HttpError(code).into());
+    let url = format!("https://api.mistral.ai/v1/{endpoint}");
+    for attempt in 0..RETRY_DELAYS.len() + 1 {
+        // Pass the authorization header through a pipe, never argv or curl diagnostics.
+        let mut cmd = curl(dir);
+        cmd.args(args);
+        let mut child = cmd
+            .arg(&url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let header = writeln!(
+            child.stdin.take().unwrap(),
+            "Authorization: Bearer {}",
+            std::str::from_utf8(&key)?
+        );
+        let output = child.wait_with_output()?;
+        header.context("could not send Mistral authorization")?;
+        ensure!(
+            output.status.success(),
+            "Mistral connection failed (curl {})",
+            output.status
+        );
+        let mut body = output.stdout;
+        ensure!(body.len() >= 3, "missing Mistral HTTP status");
+        let status = body.split_off(body.len() - 3);
+        let code = std::str::from_utf8(&status)?.parse::<u16>()?;
+        if code == 200 {
+            return Ok(body);
+        }
+        if attempt == RETRY_DELAYS.len() || !(code == 429 || (500..=599).contains(&code)) {
+            return Err(HttpError(code).into());
+        }
+        eprintln!(
+            "Mistral HTTP {code}; retrying in {}s (attempt {}/{})",
+            RETRY_DELAYS[attempt],
+            attempt + 1,
+            RETRY_DELAYS.len()
+        );
+        for _ in 0..RETRY_DELAYS[attempt] * 10 {
+            thread::sleep(Duration::from_millis(100));
+            ensure!(!canceled(), "cleanup canceled");
+        }
     }
-    Ok(body)
+    unreachable!()
 }
 
 fn completion(data: &[u8]) -> Result<String> {
@@ -247,7 +280,7 @@ fn completion(data: &[u8]) -> Result<String> {
     Ok(text.to_owned())
 }
 
-fn chat(dir: &Path, project: &Path, body: Value, offline: bool) -> Result<String> {
+fn chat(dir: &Path, project: &Path, body: Value, offline: bool, canceled: &dyn Fn() -> bool) -> Result<String> {
     let data = serde_json::to_vec(&body)?;
     let mut hash = Sha256::new();
     hash.update(project.as_os_str().as_encoded_bytes());
@@ -263,14 +296,13 @@ fn chat(dir: &Path, project: &Path, body: Value, offline: bool) -> Result<String
             );
             let temp = tempfile::tempdir()?;
             fs::write(temp.path().join("request.json"), data)?;
-            let mut cmd = curl(temp.path());
-            cmd.args([
-                "-H",
-                "Content-Type: application/json",
-                "--data-binary",
-                "@request.json",
-            ]);
-            send(cmd, "chat/completions")
+            let args = vec![
+                "-H".to_owned(),
+                "Content-Type: application/json".to_owned(),
+                "--data-binary".to_owned(),
+                "@request.json".to_owned(),
+            ];
+            send(temp.path(), &args, "chat/completions", canceled)
         },
         completion,
     )
@@ -310,8 +342,13 @@ fn selection(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Selected> {
     ensure!(!canceled(), "cleanup canceled");
-    let words = verbatim_words(dir, root, audio, false)?;
+    let words = verbatim_words(dir, root, audio, false, canceled)?;
     select_words(dir, root, words, model, report, canceled)
+}
+
+#[derive(Deserialize)]
+struct TextResponse {
+    text: String,
 }
 
 fn verbatim_words(
@@ -319,22 +356,50 @@ fn verbatim_words(
     root: &Path,
     audio: &[u8],
     offline: bool,
+    canceled: &dyn Fn() -> bool,
 ) -> Result<Vec<cleanup::Token>> {
-    let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause, hesitation sound, repeated word, partial word, stutter and abandoned phrase exactly where heard. Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
-    let text = chat(
-        dir,
-        root,
-        json!({
+    let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause and hesitation sound (uh, um, uhm, ahm, ah, erm, hmm) exactly where heard, plus every repeated word, partial word, stutter and abandoned phrase. Write a stutter fragment as its own hyphenated word before the fluent word (w- wait, I- I think, th- thanks). Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
+    // Transcribe via audio/transcriptions, not chat completions: the chat
+    // endpoint rejects long base64 audio with HTTP 429.
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    hash.update(b"\0verbatim\0");
+    hash.update(MODEL);
+    hash.update(BIAS.join("\0"));
+    hash.update(prompt);
+    hash.update(audio);
+    let path = dir.join(format!("{:x}.json", hash.finalize()));
+    if offline && !path.try_exists()? {
+        // Reconstruct the old cache key only. Never send base64 narration to chat.
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause, hesitation sound, repeated word, partial word, stutter and abandoned phrase exactly where heard. Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
+        let text = chat(dir, root, json!({
             "model":"voxtral-small-latest","temperature":0,
             "messages":[{"role":"user","content":[{"type":"text","text":prompt},
                 {"type":"input_audio","input_audio":STANDARD.encode(audio)}]}]
-        }),
-        offline,
+        }), true, canceled)?;
+        let words = cleanup::verbatim(&text);
+        ensure!(!words.is_empty(), "no speech in cached transcript");
+        return Ok(words);
+    }
+    cached(
+        &path,
+        || {
+            ensure!(
+                !offline,
+                "No cached transcript for this recording. No audio was uploaded."
+            );
+            transcribe(audio, Some(prompt), canceled)
+        },
+        |data| {
+            let response: TextResponse =
+                serde_json::from_slice(data).context("invalid Voxtral transcription")?;
+            let words = cleanup::verbatim(&response.text);
+            ensure!(!words.is_empty(), "no speech in Voxtral transcript");
+            Ok(words)
+        },
     )
-    .context("Voxtral Small transcription failed")?;
-    let words = cleanup::verbatim(&text);
-    ensure!(!words.is_empty(), "no speech in Voxtral Small transcript");
-    Ok(words)
+    .context("Voxtral transcription failed")
 }
 
 fn select_words(
@@ -360,7 +425,7 @@ fn select_words(
         let (used, answer) = with_backup(model, |name| {
             ensure!(!canceled(), "cleanup canceled");
             body["model"] = json!(name);
-            chat(dir, root, body.clone(), false)
+            chat(dir, root, body.clone(), false, canceled)
         })
         .with_context(|| format!("selection failed for words {chunk:?}"))?;
         let selection = cleanup::select(&answer, chunk.clone(), &flags);
@@ -401,7 +466,7 @@ fn select_words(
 mod alignment;
 pub use alignment::load_transcript;
 pub(crate) use alignment::prepare_until;
-pub use alignment::{Draft, prepare};
+pub use alignment::{Draft, prepare, reanalyze};
 
 #[derive(Deserialize)]
 struct Response {

@@ -201,18 +201,24 @@ enum Cmd {
         /// Restore the remaining speech cuts locally.
         #[arg(long)]
         restore: bool,
+        /// Undo existing speech cuts and analyze the audio again from scratch.
+        #[arg(long, conflicts_with_all = ["restore", "transcript"])]
+        force: bool,
     },
     /// Upload narration to Mistral and list possible cuts without editing.
     Fillers {
         project: PathBuf,
         #[arg(long, required = true)]
         dry_run: bool,
-        /// Select word deletions from a verbatim Voxtral Small transcript.
+        /// Select word deletions from a Voxtral Mini transcript.
         #[arg(long)]
         select: bool,
         /// Align selected words locally and simulate the timeline edits.
         #[arg(long)]
         align: bool,
+        /// With --align: undo existing speech cuts and analyze again from scratch.
+        #[arg(long, requires = "align")]
+        force: bool,
         /// Override the selection model (implies --select).
         #[arg(long)]
         model: Option<String>,
@@ -416,17 +422,23 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Clean { project, model, restore, transcript }) => {
-            clean(&Package::new(project), model.as_deref(), restore, transcript)
+        Some(Cmd::Clean { project, model, restore, transcript, force }) => {
+            clean(&Package::new(project), model.as_deref(), restore, transcript, force)
         }
-        Some(Cmd::Fillers { project, dry_run, select, align, model }) => {
+        Some(Cmd::Fillers { project, dry_run, select, align, force, model }) => {
             if !dry_run {
                 bail!("fillers requires --dry-run");
             }
             let selector = model.as_deref().or(select.then_some(glide::fillers::DEFAULT_SELECTOR));
             if align {
                 let pkg = Package::new(project);
-                let draft = glide::fillers::prepare(&pkg, &pkg.load_project()?, selector.unwrap_or(glide::fillers::DEFAULT_SELECTOR))?;
+                let base = pkg.load_project()?;
+                let model = selector.unwrap_or(glide::fillers::DEFAULT_SELECTOR);
+                let draft = if force {
+                    glide::fillers::reanalyze(&pkg, &base, model, &|| false)?
+                } else {
+                    glide::fillers::prepare(&pkg, &base, model)?
+                };
                 for (voice, cut) in &draft.cuts {
                     let label = voice.map_or_else(|| "microphone".to_string(), |id| format!("voice-over {id}"));
                     println!("{label} {:.3}..{:.3}  {:?}", cut.start/1000., cut.end/1000., cut.words);
@@ -449,7 +461,13 @@ fn main() -> Result<()> {
     }
 }
 
-fn clean(pkg: &Package, model: Option<&str>, restore: bool, transcript: bool) -> Result<()> {
+fn clean(
+    pkg: &Package,
+    model: Option<&str>,
+    restore: bool,
+    transcript: bool,
+    force: bool,
+) -> Result<()> {
     use glide::engine::cleanup::review;
     let base = pkg.load_project()?;
     let mut edited = if transcript {
@@ -468,11 +486,14 @@ fn clean(pkg: &Package, model: Option<&str>, restore: bool, transcript: bool) ->
         review::restore_all(&mut draft.timeline, duration)?;
         draft
     } else {
-        if !base.timeline.speech.is_empty() {
-            println!("Already cleaned: {}", review::summary(&base.timeline));
+        if !force && !base.timeline.speech.is_empty() {
+            println!(
+                "Already cleaned: {}. Use --force to re-analyze from scratch.",
+                review::summary(&base.timeline)
+            );
             return Ok(());
         }
-        if model.is_none() && glide::engine::cleanup::transcript::covers_narration(&base.timeline) {
+        if !force && model.is_none() && glide::engine::cleanup::transcript::covers_narration(&base.timeline) {
             let mut draft = base.clone();
             let duration = pkg.load_recording()?.meta.duration_ms;
             if glide::engine::cleanup::transcript::reapply(&mut draft.timeline, duration) == 0 {
@@ -481,7 +502,12 @@ fn clean(pkg: &Package, model: Option<&str>, restore: bool, transcript: bool) ->
             }
             draft
         } else {
-            let draft = glide::fillers::prepare(pkg, &base, model.unwrap_or(glide::fillers::DEFAULT_SELECTOR))?;
+            let model = model.unwrap_or(glide::fillers::DEFAULT_SELECTOR);
+            let draft = if force {
+                glide::fillers::reanalyze(pkg, &base, model, &|| false)?
+            } else {
+                glide::fillers::prepare(pkg, &base, model)?
+            };
             for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
             draft.project
         }

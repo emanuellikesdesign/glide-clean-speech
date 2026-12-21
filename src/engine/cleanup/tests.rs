@@ -130,6 +130,59 @@ fn reject_a_shift_to_the_word_before_a_filler() {
 }
 
 #[test]
+fn stutter_fragments_and_hesitation_separated_repeats_are_repeat_candidates() {
+    let words = verbatim("th- thanks I- I think we go um go now.");
+    let f = flags(&words);
+    assert!(f.contains(&Flag { span: 0..1, kind: Kind::Repeat }), "{f:?}");
+    assert!(f.contains(&Flag { span: 2..3, kind: Kind::Repeat }), "{f:?}");
+    assert!(f.contains(&Flag { span: 6..8, kind: Kind::Repeat }), "{f:?}");
+    // A hyphenated fragment that is not a prefix of the next word stays a
+    // restart candidate, not a fallback deletion.
+    let words = verbatim("Let's change— let's keep it.");
+    assert!(flags(&words).iter().any(|x| x.kind == Kind::PossibleRestart));
+    assert!(!flags(&words).iter().any(|x| x.kind == Kind::Repeat && x.span.start == 1));
+    // The stutter fragment is a selectable candidate on its own.
+    let selection = fixture("th- thanks for joining.", r#"{"deletions":[{"start_idx":0,"end_idx":0}]}"#);
+    assert_eq!(selection.rejected, None);
+    assert_eq!(selection.spans, vec![0..1]);
+}
+
+#[test]
+fn repeats_across_hesitations_delete_first_copy_and_hesitation() {
+    for (text, span) in [
+        ("so we uhm we can go now and finish this today ok.", 1..3),
+        ("the uhm the screen is really red right now today ok.", 0..2),
+        ("we can uhm we can ship it to everyone right now today ok.", 0..3),
+    ] {
+        let words = verbatim(text);
+        let f = flags(&words);
+        assert!(f.contains(&Flag { span: span.clone(), kind: Kind::Repeat }), "{text}: {f:?}");
+        let raw = json!({"deletions":[{"start_idx":span.start,"end_idx":span.end-1}]}).to_string();
+        let selection = fixture(text, &raw);
+        assert_eq!(selection.rejected, None, "{text}");
+        assert_eq!(selection.spans, vec![span.clone()], "{text}");
+    }
+}
+
+#[test]
+fn common_hesitation_sounds_are_filler_candidates() {
+    let words = verbatim("So ahm I think uhm we should ah go.");
+    let f = flags(&words);
+    for span in [1..2, 4..5, 7..8] {
+        assert!(f.contains(&Flag { span: span.clone(), kind: Kind::Filler }), "{f:?}");
+    }
+    // Thoughtful hums are offered to the model but never fallback deletions.
+    let words = verbatim("Hmm that is a good point.");
+    let f = flags(&words);
+    assert!(
+        f.iter().any(|x| x.span.start == 0 && x.span.end == 1 && x.kind == Kind::PossibleFiller),
+        "{f:?}"
+    );
+    assert!(!f.iter().any(|x| x.kind == Kind::Filler), "{f:?}");
+    assert!(select("bad", 0..words.len(), &f).spans.is_empty());
+}
+
+#[test]
 fn prefer_the_whole_abandoned_phrase_but_keep_it_out_of_fallback() {
     let words = verbatim("We are looking um we are making a new demo with the latest version of this tool.");
     let flags = flags(&words);

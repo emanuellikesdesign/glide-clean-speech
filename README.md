@@ -128,7 +128,9 @@ The project and captions stay unchanged. Glide caches transcripts and model
 responses per project and request in `~/Library/Caches/Glide/fillers/`.
 Delete that folder to clear them.
 
-`--select` asks Voxtral Small for verbatim English speech. Ministral 3B
+`--select` uploads English narration to Voxtral Mini via multipart
+`audio/transcriptions`. Glide requests verbatim speech with filler words
+and retries HTTP 429 and server errors after 2, 5 and 15 seconds. Ministral 3B
 selects phrases to remove from the indexed transcript. The preview shows
 the remaining words. Both ends of each range are included, starting at
 index 0. Check the text against the recording before relying on it.
@@ -150,6 +152,7 @@ once (tested with Python 3.13), then add `--align`:
 ```sh
 sh scripts/setup-alignment.sh
 dist/glide fillers Project.glide --dry-run --align --model ministral-8b-latest
+dist/glide fillers Project.glide --dry-run --align --select --force
 ```
 
 The script installs NumPy, ONNX Runtime and the quantized
@@ -158,6 +161,10 @@ model in `~/Library/Application Support/Glide/alignment-v1/`.
 Alignment runs locally after transcription and selection. Two passes check
 the word boundaries. Glide skips uncertain joins and ranges that conflict
 with existing trims, then reports the proposed cuts without saving.
+
+Glide also looks for short voiced sounds between words. Review cuts labeled
+`(hesitation)` in Audio: the detector was tuned on one recording and can
+mistake other sounds for fillers or miss hesitations inside word boundaries.
 
 Live narration cuts shorten the screen and microphone together. A voice-over
 cut shortens only that narration file's playback, leaving the video length
@@ -173,6 +180,10 @@ Click a numbered timeline mark to play across the cut. Right-click it or
 choose **Restore** in the inspector to put the phrase back. Switch cleanup
 off to restore all remaining marks. Moving a cut boundary manually turns it
 into a regular trim. Undo and redo treat each cleanup as a single edit.
+
+**Re-analyse** replaces existing speech cuts, including manual restoration
+decisions, only after analysis succeeds. It reuses matching cached responses.
+The CLI equivalent is `dist/glide clean Project.glide --force`.
 
 With the editor closed, the CLI can save or restore the same edits:
 

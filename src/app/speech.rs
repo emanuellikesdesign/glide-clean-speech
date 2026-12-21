@@ -67,6 +67,7 @@ impl Drop for State {
 pub enum Action {
     Start,
     LoadTranscript,
+    Reanalyze,
     Remove(usize, usize),
     Cancel,
     Restore(usize),
@@ -102,12 +103,13 @@ pub fn perform(ed: &mut Editor, action: Action) {
                     Some("This phrase overlaps another edit. Undo that edit first.".into());
             }
         }
-        Action::Start | Action::LoadTranscript => {
+        Action::Start | Action::LoadTranscript | Action::Reanalyze => {
             let load = action == Action::LoadTranscript;
-            if !load && !ed.project.timeline.speech.is_empty() {
+            let re = action == Action::Reanalyze;
+            if !load && !re && !ed.project.timeline.speech.is_empty() {
                 return;
             }
-            if !load && crate::engine::cleanup::transcript::covers_narration(&ed.project.timeline) {
+            if !load && !re && crate::engine::cleanup::transcript::covers_narration(&ed.project.timeline) {
                 let mut draft = ed.project.clone();
                 let count =
                     crate::engine::cleanup::transcript::reapply(&mut draft.timeline, duration);
@@ -131,6 +133,11 @@ pub fn perform(ed: &mut Editor, action: Action) {
                     objc2::rc::autoreleasepool(|_| {
                         if load {
                             return fillers::load_transcript(&pkg, &snapshot, &|| {
+                                cancel.load(Ordering::Relaxed)
+                            });
+                        }
+                        if re {
+                            return fillers::reanalyze(&pkg, &snapshot, fillers::DEFAULT_SELECTOR, &|| {
                                 cancel.load(Ordering::Relaxed)
                             });
                         }
@@ -249,7 +256,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     egui::Frame::new().fill(palette.control).corner_radius(CornerRadius::same(10))
         .stroke(Stroke::new(0.5,palette.control_border)).inner_margin(11.).show(ui,|ui|{
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui|{
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), theme::CONTROL_H), egui::Layout::left_to_right(Align::Center), |ui|{
             waveform(ui);
             ui.label(RichText::new("Remove fillers").font(theme::semibold(13.)));
             ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
@@ -257,6 +264,13 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 ui.add_enabled_ui(enabled && (available||active),|ui|{
                     if switch(ui,if busy{"Cancel cleanup"}else{"Remove fillers"},&mut on).changed(){
                         action=Some(if busy{Action::Cancel}else if active{Action::RestoreAll}else{Action::Start});
+                    }
+                    if active && !busy
+                        && ui.add(egui::Button::new(RichText::new("Re-analyse").size(11.)))
+                            .on_hover_text("Replace current speech cuts. Sends narration to Mistral if it isn’t cached.")
+                            .clicked()
+                    {
+                        action=Some(Action::Reanalyze);
                     }
                 });
             });
@@ -272,7 +286,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             let summary=review::summary(tl);
             ui.label(RichText::new(if tl.speech[0].voice_id.is_some(){format!("{summary} of narration")}else{summary})
                 .font(theme::semibold(12.)).color(palette.text));
-            caption(ui,"Play each cut to hear the edit. Restore puts the words back.");
+            caption(ui,"Play a cut to review it. Restore brings the original audio back.");
             ui.add_space(4.);
             ui.separator();
             egui::ScrollArea::vertical().id_salt("speech-joins").max_height(220.).auto_shrink([false,true]).show(ui,|ui|{
