@@ -5,7 +5,7 @@ use super::{
     theme::{self, pal},
     widgets,
 };
-use crate::engine::cleanup::{review, transcript};
+use crate::engine::cleanup::transcript;
 use egui::{Align, Color32, RichText, Sense, Ui, vec2};
 
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
@@ -33,6 +33,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 ui,
                 "Remove fillers to review the full transcript and copy the cleaned text.",
             );
+            widgets::gap(ui, theme::GROUP_GAP);
             speech::panel(ui, ed);
             if let Some(super::editor::Deferred::Speech(action)) = ed.deferred.take() {
                 speech::perform(ed, action);
@@ -78,13 +79,12 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         .filter(|w| w.removed.is_none())
         .count();
     ui.add_space(5.);
-    let unit = if tl.speech.iter().any(|m| m.voice_id.is_some()) {
-        " of narration"
-    } else {
-        ""
-    };
+    let mut summary = format!("{count} words");
+    if !tl.speech.is_empty() {
+        summary.push_str(&format!(" · {}", speech::summary(tl)));
+    }
     ui.label(
-        RichText::new(format!("{count} words  ·  {}{unit}", review::summary(tl)))
+        RichText::new(summary)
             .font(theme::semibold(12.)),
     );
     if !transcript::covers_narration(tl) {

@@ -538,90 +538,115 @@ fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
     }
 }
 
+fn volume(ui: &mut Ui, label: &str, gain: &mut f64, max: f64) {
+    let mut percent = *gain * 100.;
+    if slider(ui, label, &mut percent, 0.0..=max * 100., "%") {
+        *gain = percent / 100.;
+    }
+}
+
 fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
-    super::speech::panel(ui, ed);
+    let mic = ed.rec.meta.mic.is_some();
+    let system = ed.rec.meta.system_audio.is_some();
+    let narration = !d.timeline.voiceovers.is_empty();
     let a = &mut d.style.audio;
     section(ui, "Mix", |ui| {
-        slider(ui, "Master volume", &mut a.volume, 0.0..=2.0, "");
+        volume(ui, "Master volume", &mut a.volume, 2.);
         let peaks = *ed.peaks.lock().unwrap_or_else(|e| e.into_inner());
         let silent = |p: Option<f32>| peaks.is_some() && super::editor::TrackPeaks::silent(p);
-        if ed.rec.meta.mic.is_some() {
-            toggle_row(ui, "Mute microphone", &mut a.mute_mic);
+        if mic {
+            let mut on = !a.mute_mic;
+            if toggle_row(ui, "Microphone", &mut on) {
+                a.mute_mic = !on;
+            }
             if silent(peaks.and_then(|p| p.mic)) {
-                caption(ui, "The microphone only recorded silence.");
+                caption(ui, "The microphone track is silent.");
             }
-            toggle_row(ui, "Enhance voice", &mut a.enhance_mic);
-            if a.enhance_mic {
-                caption(ui, "On-device voice isolation removes background noise.");
-            }
-        } else if ed.rec.meta.system_audio.is_some() {
-            caption(ui, "The microphone was off during recording.");
         }
-        if ed.rec.meta.system_audio.is_some() {
-            toggle_row(ui, "Mute system audio", &mut a.mute_system);
+        if system {
+            let mut on = !a.mute_system;
+            if toggle_row(ui, "System audio", &mut on) {
+                a.mute_system = !on;
+            }
             if silent(peaks.and_then(|p| p.system)) {
                 caption(ui, "The system audio track is silent.");
             }
         }
-        if ed.rec.meta.mic.is_none() && ed.rec.meta.system_audio.is_none() {
-            caption(ui, "No microphone or system audio was recorded.");
-        }
     });
-    divided_section(ui, "Background music", |ui| {
-        ui.horizontal(|ui| {
-            if ui.button("Choose…").clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["mp3", "m4a", "wav", "aac", "aiff"]).pick_file()
-            {
-                a.music = Some(f.to_string_lossy().into_owned());
+    if mic || narration || !d.timeline.speech.is_empty() || ed.speech.busy() || ed.speech.notice.is_some() {
+        divided_section(ui, "Speech cleanup", |ui| {
+            if mic || narration {
+                toggle_row(ui, "Enhance voice", &mut a.enhance_mic);
             }
-            if a.music.is_some() && ui.button("Remove").clicked() {
-                a.music = None;
-            }
+            super::speech::panel(ui, ed);
         });
-        if let Some(m) = &a.music {
-            caption(ui, &std::path::Path::new(m).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-            slider(ui, "Volume", &mut a.music_volume, 0.0..=1.0, "");
-        }
-    });
+    }
     divided_section(ui, "Voice-over", |ui| {
         match ed.voice.as_ref().map(|v| v.elapsed()) {
             Some(elapsed) => {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.0, Color32::from_rgb(255, 59, 48));
-                    ui.label(format!("Recording {elapsed:.1} s"));
-                    if ui.button("Stop").clicked() {
+                widgets::control_row(ui, &format!("Recording · {}", widgets::fmt_time(elapsed * 1000.)), theme::CONTROL_H, |ui| {
+                    if ui.add_sized(vec2(88., theme::CONTROL_H), egui::Button::new("Stop")).clicked() {
                         ed.deferred = Some(Deferred::StopVoice);
                     }
                 });
             }
             None => {
-                if ui.button("Record from playhead").on_hover_text("Narrate over the video; the preview plays silently").clicked() {
+                if ui.add_sized(vec2(ui.available_width(), theme::CONTROL_H), egui::Button::new("Record from playhead"))
+                    .on_hover_text("Record narration while the preview plays silently").clicked() {
                     ed.deferred = Some(Deferred::StartVoice);
                 }
                 if crate::capture::camera::builtin_mic_off(None) {
-                    caption(ui, "The lid is closed, so the built-in microphone only records silence. Pick another input in System Settings › Sound.");
+                    caption(ui, "Open the lid or choose another microphone in System Settings › Sound.");
                 }
             }
         }
-        if !d.timeline.voiceovers.is_empty() {
-            toggle_row(ui, "Lower recorded audio", &mut d.style.audio.duck_under_voiceover);
-            if d.style.audio.duck_under_voiceover {
-                slider(ui, "Level under voice", &mut d.style.audio.duck_level, 0.0..=1.0, "");
+        if narration {
+            if mic || system {
+                widgets::gap(ui, theme::ROW_GAP);
+                toggle_row(ui, "Lower recorded audio", &mut a.duck_under_voiceover);
+                if a.duck_under_voiceover {
+                    volume(ui, "Reduced level", &mut a.duck_level, 1.);
+                }
             }
             let mut remove = None;
             for vo in &mut d.timeline.voiceovers {
-                ui.horizontal(|ui| {
-                    caption(ui, &format!("{} · {:.1} s", widgets::fmt_time(vo.start), vo.playback_ms() / 1000.0));
-                    ui.add(egui::Slider::new(&mut vo.volume, 0.0..=2.0).show_value(false));
-                    if ui.small_button("Delete").clicked() {
-                        remove = Some(vo.id);
-                    }
+                widgets::gap(ui, theme::GROUP_GAP);
+                ui.push_id(vo.id, |ui| {
+                    let at = ed.preview.scene.map.to_playback_nearest(vo.start);
+                    let timing = format!("{} · {:.1} s", widgets::fmt_time(at), vo.playback_ms() / 1000.);
+                    widgets::control_row(ui, &timing, theme::PROPERTY_H, |ui| {
+                        if ui.add_sized(vec2(88., theme::PROPERTY_H), egui::Button::new("Delete"))
+                            .on_hover_text("Delete this voice-over").clicked() {
+                            remove = Some(vo.id);
+                        }
+                    });
+                    volume(ui, "Volume", &mut vo.volume, 2.);
                 });
             }
             if let Some(id) = remove {
                 d.timeline.voiceovers.retain(|v| v.id != id);
             }
+        }
+    });
+    divided_section(ui, "Background music", |ui| {
+        let choose = if let Some(path) = &a.music {
+            let file = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(file.as_ref()).truncate()).on_hover_text(path);
+            volume(ui, "Volume", &mut a.music_volume, 1.);
+            widgets::gap(ui, theme::ROW_GAP);
+            ui.columns(2, |cols| {
+                let size = vec2(cols[0].available_width(), theme::CONTROL_H);
+                let replace = cols[0].add_sized(size, egui::Button::new("Replace…")).clicked();
+                if cols[1].add_sized(size, egui::Button::new("Remove")).clicked() {
+                    a.music = None;
+                }
+                replace
+            })
+        } else {
+            ui.add_sized(vec2(ui.available_width(), theme::CONTROL_H), egui::Button::new("Choose music…")).clicked()
+        };
+        if choose && let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["mp3", "m4a", "wav", "aac", "aiff"]).pick_file() {
+            a.music = Some(f.to_string_lossy().into_owned());
         }
     });
 }
