@@ -13,13 +13,13 @@ keeps your original recording intact.
 
 ## Install
 
-**Invited collaborators** can use the [private Mac installer](https://github.com/emanuellikesdesign/glide-clean-speech-releases/releases/tag/v0.1.0-9956268)
+**Invited collaborators** can use the [latest private Mac installer](https://github.com/emanuellikesdesign/glide-clean-speech-releases/releases/latest)
 on **Apple silicon with macOS 14 or later**. Sign in with the GitHub account
 that accepted the invitation. GitHub shows a 404 if you don’t have access.
 Anyone can [build from source](#build-from-source).
 
-1. Download `Glide-Clean-Speech-9956268-arm64.dmg` under **Assets**.
-2. Open the disk image and drag **Glide Clean Speech** into **Applications**.
+1. Download the `.dmg` file under **Assets**. The source archives are for the distribution repository.
+2. Quit any running copy, open the disk image and drag **Glide Clean Speech** into **Applications**.
    Keep the disk image mounted if you plan to set up speech cleanup.
 3. Launch the app from Applications. Allow screen recording and grant
    microphone or camera access as needed. Restart the app if macOS asks.
@@ -30,13 +30,12 @@ SHA-256 checksum on the private release page. Only if it matches and you
 trust the download, go to **System Settings → Privacy & Security → Open Anyway**.
 
 ```sh
-shasum -a 256 "$HOME/Downloads/Glide-Clean-Speech-9956268-arm64.dmg"
+shasum -a 256 "$HOME/Downloads"/Glide-Clean-Speech-*-arm64.dmg
 ```
 
-The screenshots show the current `clean-speech` branch using synthetic
-recordings. Installer `9956268` has an earlier Audio panel and Settings dialog.
-Build from source for Voxtral Mini Transcribe 3.1, Mistral 5 Nano cut
+Build `a7bd8ca` includes Voxtral Mini Transcribe 3.1, Mistral 5 Nano cut
 selection, **Re-analyse** and audio-based hesitation detection.
+The screenshots use synthetic recordings.
 
 ## Set up speech cleanup
 
