@@ -35,7 +35,8 @@ shasum -a 256 "$HOME/Downloads/Glide-Clean-Speech-9956268-arm64.dmg"
 
 The screenshots show the current `clean-speech` branch using synthetic
 recordings. Installer `9956268` has an earlier Audio panel and Settings dialog.
-Build from source for **Re-analyse** and audio-based hesitation detection.
+Build from source for Voxtral Mini Transcribe 3.1, **Re-analyse** and
+audio-based hesitation detection.
 
 ## Set up speech cleanup
 
@@ -199,9 +200,10 @@ The project and captions stay unchanged. Glide caches transcripts and model
 responses per project and request in `~/Library/Caches/Glide/fillers/`.
 Delete that folder to clear them.
 
-`--select` uploads English narration to Voxtral Mini via multipart
-`audio/transcriptions`. Glide requests verbatim speech with filler words
-and retries HTTP 429 and server errors after 2, 5 and 15 seconds. Ministral 3B
+New transcriptions use [Voxtral Mini Transcribe 3.1](https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1)
+(`voxtral-mini-transcribe-3-1`) via multipart `audio/transcriptions`.
+Glide supplies English filler phrases as vocabulary hints and retries HTTP
+429 and server errors after 2, 5 and 15 seconds. With `--select`, Ministral 3B
 selects phrases to remove from the indexed transcript. The preview shows
 the remaining words. Both ends of each range are included, starting at
 index 0. Check the text against the recording before relying on it.
@@ -214,8 +216,9 @@ ranges or deletes over 25% of a chunk, Glide falls back to locally flagged
 fillers and repeats within the same limit.
 
 With no selection or alignment option, Glide prints tentative cuts in seconds from each
-track's start. This uses `voxtral-mini-latest`, which can omit hesitations
-and repeats. Mistral lists it for retirement on April 30, 2027.
+track's start. Voxtral 3.1 provides segment timestamps only, so this preview
+now needs the local alignment tool below unless an older timed result is cached.
+Speech recognition can omit hesitations and repeats.
 
 To preview the timed edits for English narration, install the local aligner
 once (tested with Python 3.13), then add `--align`:
@@ -254,6 +257,9 @@ into a regular trim. Undo and redo treat each cleanup as a single edit.
 
 **Re-analyse** replaces existing speech cuts, including manual restoration
 decisions, only after analysis succeeds. It reuses matching cached responses.
+The first re-analysis of a project transcribed with an older model sends
+the narration to 3.1 if no matching 3.1 transcript is cached. Opening a
+project with saved cuts does not trigger an upload.
 The CLI equivalent is `dist/glide clean Project.glide --force`.
 
 With the editor closed, the CLI can save or restore the same edits:

@@ -21,7 +21,7 @@ pub struct Draft {
     pub saved_ms: f64,
 }
 
-pub(crate) fn align(audio: &[u8], selected: &Selected) -> Result<Vec<(f64, f64, bool)>> {
+pub(super) fn align(audio: &[u8], tokens: &[crate::engine::cleanup::Token]) -> Result<Vec<(f64, f64, bool)>> {
     let root = PathBuf::from(env::var_os("HOME").context("HOME is unset")?)
         .join("Library/Application Support/Glide/alignment-v1");
     let python = root.join("venv/bin/python");
@@ -32,7 +32,7 @@ pub(crate) fn align(audio: &[u8], selected: &Selected) -> Result<Vec<(f64, f64, 
     );
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("track.wav"), audio)?;
-    let words: Vec<_> = selected.words.iter().map(|w| &w.text).collect();
+    let words: Vec<_> = tokens.iter().map(|w| &w.text).collect();
     fs::write(dir.path().join("words.json"), serde_json::to_vec(&words)?)?;
     let output = Command::new(python)
         .current_dir(dir.path())
@@ -154,7 +154,7 @@ fn analyze(
             }
         };
         ensure!(!canceled(), "cleanup canceled");
-        let anchors = align(&audio, &selected)?;
+        let anchors = align(&audio, &selected.words)?;
         let words: Vec<_> = selected
             .words
             .into_iter()

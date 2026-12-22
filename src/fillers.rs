@@ -15,10 +15,10 @@ use crate::engine::cleanup::{self, Kind};
 use crate::project::{Package, recording::Word};
 use crate::transcribe::{downsample, wav};
 
-// Transcribe 3 supports only segment timestamps.
-const MODEL: &str = "voxtral-mini-latest";
-// Voxtral 2 rejects whitespace inside a multipart context_bias entry.
-const BIAS: [&str; 10] = ["uhm", "ahm", "uh", "ah", "um", "er", "erm", "hmm", "like", "you_know"];
+const MODEL: &str = "voxtral-mini-transcribe-3-1";
+const BIAS: [&str; 10] = ["uhm", "ahm", "uh", "ah", "um", "er", "erm", "hmm", "like", "you know"];
+// Only used to locate pre-3.1 responses on disk.
+const LEGACY_BIAS: &[u8] = b"uhm\0ahm\0uh\0ah\0um\0er\0erm\0hmm\0like\0you_know";
 
 pub const DEFAULT_SELECTOR: &str = "ministral-3b-latest";
 const BACKUP_SELECTOR: &str = "ministral-8b-latest";
@@ -60,8 +60,18 @@ fn inspect(
         selection(&dir, &root, &audio, model, Some(label), &|| false)?;
         return Ok(());
     }
-    let cache = cache_path(&dir, &root, &audio);
-    let words = cached_words(&cache, mono.len() as f64 / 16.0, || request(&audio))?;
+    let legacy = legacy_word_path(&dir, &root, &audio);
+    let words = if legacy.try_exists()? && !transcript_path(&dir, &root, &audio).try_exists()? {
+        parse(&fs::read(legacy)?, mono.len() as f64 / 16.0)?
+    } else {
+        // Voxtral 3.1 only offers segment timestamps. Use the same word
+        // alignment as the editor, without making a selection request.
+        let tokens = verbatim_words(&dir, &root, &audio, false, &|| false)?;
+        let anchors = alignment::align(&audio, &tokens)?;
+        tokens.into_iter().zip(anchors).map(|(token, (start, end, _))| {
+            Word { text: token.text, start, end }
+        }).collect()
+    };
     print_timed(&words, label);
     Ok(())
 }
@@ -121,22 +131,23 @@ fn print_timed(words: &[Word], label: &str) {
     }
 }
 
-fn cache_path(dir: &Path, project: &Path, audio: &[u8]) -> PathBuf {
+fn legacy_word_path(dir: &Path, project: &Path, audio: &[u8]) -> PathBuf {
     let mut hash = Sha256::new();
     hash.update(project.as_os_str().as_encoded_bytes());
     hash.update(b"\0word\0");
-    hash.update(MODEL);
-    hash.update(BIAS.join("\0"));
+    hash.update("voxtral-mini-latest");
+    hash.update(LEGACY_BIAS);
     hash.update(audio);
     dir.join(format!("{:x}.json", hash.finalize()))
 }
 
-fn cached_words(
-    path: &Path,
-    duration_ms: f64,
-    fetch: impl FnOnce() -> Result<Vec<u8>>,
-) -> Result<Vec<Word>> {
-    cached(path, fetch, |data| parse(data, duration_ms))
+fn transcript_path(dir: &Path, project: &Path, audio: &[u8]) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(project.as_os_str().as_encoded_bytes());
+    hash.update(b"\0transcription\0");
+    hash.update(transcription_args().join("\0"));
+    hash.update(audio);
+    dir.join(format!("{:x}.json", hash.finalize()))
 }
 
 fn cached<T>(
@@ -157,21 +168,12 @@ fn cached<T>(
     Ok(value)
 }
 
-fn request(audio: &[u8]) -> Result<Vec<u8>> {
-    transcribe(audio, None, &|| false)
-}
-
-// All audio uploads go through the multipart transcriptions endpoint: the
-// chat completions endpoint caps request size and answers long base64 audio
-// with HTTP 429.
-fn transcribe(audio: &[u8], prompt: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
-    let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("voice.wav"), audio)?;
+fn transcription_args() -> Vec<String> {
     let mut args = vec![
         "-F".to_owned(),
         "file=@voice.wav;type=audio/wav".to_owned(),
         "-F".to_owned(),
-        "timestamp_granularities=word".to_owned(),
+        "language=en".to_owned(),
         "-F".to_owned(),
         format!("model={MODEL}"),
     ];
@@ -179,11 +181,13 @@ fn transcribe(audio: &[u8], prompt: Option<&str>, canceled: &dyn Fn() -> bool) -
         args.push("-F".to_owned());
         args.push(format!("context_bias={hint}"));
     }
-    if let Some(prompt) = prompt {
-        args.push("-F".to_owned());
-        args.push(format!("prompt={prompt}"));
-    }
-    send(dir.path(), &args, "audio/transcriptions", canceled)
+    args
+}
+
+fn transcribe(audio: &[u8], canceled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("voice.wav"), audio)?;
+    send(dir.path(), &transcription_args(), "audio/transcriptions", canceled)
 }
 
 fn curl(dir: &Path) -> Command {
@@ -351,6 +355,18 @@ struct TextResponse {
     text: String,
 }
 
+fn legacy_transcript_path(dir: &Path, root: &Path, audio: &[u8]) -> PathBuf {
+    let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause and hesitation sound (uh, um, uhm, ahm, ah, erm, hmm) exactly where heard, plus every repeated word, partial word, stutter and abandoned phrase. Write a stutter fragment as its own hyphenated word before the fluent word (w- wait, I- I think, th- thanks). Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    hash.update(b"\0verbatim\0");
+    hash.update("voxtral-mini-latest");
+    hash.update(LEGACY_BIAS);
+    hash.update(prompt);
+    hash.update(audio);
+    dir.join(format!("{:x}.json", hash.finalize()))
+}
+
 fn verbatim_words(
     dir: &Path,
     root: &Path,
@@ -358,17 +374,10 @@ fn verbatim_words(
     offline: bool,
     canceled: &dyn Fn() -> bool,
 ) -> Result<Vec<cleanup::Token>> {
-    let prompt = "Produce only a verbatim English transcript of the recording. Keep every audible filled pause and hesitation sound (uh, um, uhm, ahm, ah, erm, hmm) exactly where heard, plus every repeated word, partial word, stutter and abandoned phrase. Write a stutter fragment as its own hyphenated word before the fluent word (w- wait, I- I think, th- thanks). Do not smooth, infer or add speech. Mark silence lasting at least half a second with [pause].";
-    // Transcribe via audio/transcriptions, not chat completions: the chat
-    // endpoint rejects long base64 audio with HTTP 429.
-    let mut hash = Sha256::new();
-    hash.update(root.as_os_str().as_encoded_bytes());
-    hash.update(b"\0verbatim\0");
-    hash.update(MODEL);
-    hash.update(BIAS.join("\0"));
-    hash.update(prompt);
-    hash.update(audio);
-    let path = dir.join(format!("{:x}.json", hash.finalize()));
+    let mut path = transcript_path(dir, root, audio);
+    if offline && !path.try_exists()? {
+        path = legacy_transcript_path(dir, root, audio);
+    }
     if offline && !path.try_exists()? {
         // Reconstruct the old cache key only. Never send base64 narration to chat.
         use base64::{Engine, engine::general_purpose::STANDARD};
@@ -389,7 +398,7 @@ fn verbatim_words(
                 !offline,
                 "No cached transcript for this recording. No audio was uploaded."
             );
-            transcribe(audio, Some(prompt), canceled)
+            transcribe(audio, canceled)
         },
         |data| {
             let response: TextResponse =
@@ -540,6 +549,28 @@ mod tests {
     ]}"#;
 
     #[test]
+    fn voxtral_31_uses_text_only_and_loads_legacy_transcripts_offline() {
+        let args = transcription_args();
+        assert!(args.iter().any(|s| s == "model=voxtral-mini-transcribe-3-1"));
+        assert!(args.iter().any(|s| s == "language=en"));
+        assert!(args.iter().any(|s| s == "context_bias=you know"));
+        assert!(!args.iter().any(|s| s.starts_with("timestamp_granularities=") || s.starts_with("prompt=")));
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let root = Path::new("test.glide");
+        let legacy = legacy_transcript_path(dir, root, b"audio");
+        let current = transcript_path(dir, root, b"audio");
+        fs::write(&legacy, br#"{"text":"legacy"}"#).unwrap();
+        assert!(!current.exists());
+        let read = |offline| verbatim_words(dir, root, b"audio", offline, &|| false).unwrap();
+        assert_eq!(read(true)[0].text, "legacy");
+        fs::write(&current, br#"{"text":"um go","segments":[]}"#).unwrap();
+        assert_eq!(read(true)[0].text, "um");
+        assert_eq!(read(false).len(), 2);
+    }
+
+    #[test]
     fn retry_only_unavailable_default_model() {
         let mut attempts = vec![];
         let (used, _) = with_backup(DEFAULT_SELECTOR, |model| {
@@ -631,17 +662,18 @@ mod tests {
     #[test]
     fn caches_only_valid_results_by_project_and_audio() {
         let temp = tempfile::tempdir().unwrap();
-        let key = |project: &str, audio: &[u8]| cache_path(temp.path(), Path::new(project), audio);
+        let key = |project: &str, audio: &[u8]| transcript_path(temp.path(), Path::new(project), audio);
         let path = key("one", b"audio");
         assert_ne!(path, key("two", b"audio"));
         assert_ne!(path, key("one", b"changed"));
-        assert!(cached_words(&path, 600., || anyhow::bail!("offline")).is_err());
-        assert!(cached_words(&path, 600., || Ok(vec![])).is_err());
+        let decode = |data: &[u8]| parse(data, 600.);
+        assert!(cached(&path, || anyhow::bail!("offline"), decode).is_err());
+        assert!(cached(&path, || Ok(vec![]), decode).is_err());
         assert!(!path.exists());
-        let first = cached_words(&path, 600., || Ok(SAMPLE.into())).unwrap();
+        let first = cached(&path, || Ok(SAMPLE.into()), decode).unwrap();
         assert_eq!(
             first,
-            cached_words(&path, 600., || panic!("unexpected request")).unwrap()
+            cached(&path, || panic!("unexpected request"), decode).unwrap()
         );
     }
 }
