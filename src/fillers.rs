@@ -20,8 +20,8 @@ const BIAS: [&str; 10] = ["uhm", "ahm", "uh", "ah", "um", "er", "erm", "hmm", "l
 // Only used to locate pre-3.1 responses on disk.
 const LEGACY_BIAS: &[u8] = b"uhm\0ahm\0uh\0ah\0um\0er\0erm\0hmm\0like\0you_know";
 
-pub const DEFAULT_SELECTOR: &str = "ministral-3b-latest";
-const BACKUP_SELECTOR: &str = "ministral-8b-latest";
+pub const DEFAULT_SELECTOR: &str = "mistral-5-nano";
+const BACKUP_SELECTOR: &str = "mistral-small-2603";
 
 pub fn report(pkg: &Package, selector: Option<&str>) -> Result<()> {
     if let Some(model) = selector {
@@ -277,11 +277,21 @@ fn completion(data: &[u8]) -> Result<String> {
         choice["finish_reason"] == "stop",
         "Mistral returned an incomplete completion"
     );
-    let text = choice["message"]["content"]
-        .as_str()
-        .context("Mistral returned no text")?;
+    let text = match &choice["message"]["content"] {
+        Value::String(text) => text.clone(),
+        // Reasoning models can return typed chunks. Only the final answer
+        // belongs in the structured deletion list.
+        Value::Array(parts) => {
+            let mut answer = String::new();
+            for part in parts.iter().filter(|p| p["type"] == "text") {
+                answer.push_str(part["text"].as_str().context("invalid Mistral text chunk")?);
+            }
+            answer
+        }
+        _ => anyhow::bail!("Mistral returned no text"),
+    };
     ensure!(!text.trim().is_empty(), "Mistral returned empty content");
-    Ok(text.to_owned())
+    Ok(text)
 }
 
 fn chat(dir: &Path, project: &Path, body: Value, offline: bool, canceled: &dyn Fn() -> bool) -> Result<String> {
@@ -582,7 +592,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(used, BACKUP_SELECTOR);
-        assert_eq!(attempts, [DEFAULT_SELECTOR, BACKUP_SELECTOR]);
+        assert_eq!(attempts, ["mistral-5-nano", "mistral-small-2603"]);
         for (model, code) in [(DEFAULT_SELECTOR, 401), (BACKUP_SELECTOR, 503)] {
             let mut count = 0;
             assert!(
@@ -594,6 +604,18 @@ mod tests {
             );
             assert_eq!(count, 1);
         }
+    }
+
+    #[test]
+    fn selector_reads_only_final_text_from_typed_chunks() {
+        let response = br#"{"choices":[{"finish_reason":"stop","message":{"content":[
+            {"type":"thinking","thinking":[]},
+            {"type":"text","text":"{\"deletions\":"},
+            {"type":"text","text":"[]}"}
+        ]}}]}"#;
+        assert_eq!(completion(response).unwrap(), r#"{"deletions":[]}"#);
+        assert!(completion(br#"{"choices":[{"finish_reason":"stop","message":{"content":[{"type":"thinking"}]}}]}"#).is_err());
+        assert_eq!(completion(br#"{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}"#).unwrap(), "ok");
     }
 
     #[test]

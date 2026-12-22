@@ -35,8 +35,8 @@ shasum -a 256 "$HOME/Downloads/Glide-Clean-Speech-9956268-arm64.dmg"
 
 The screenshots show the current `clean-speech` branch using synthetic
 recordings. Installer `9956268` has an earlier Audio panel and Settings dialog.
-Build from source for Voxtral Mini Transcribe 3.1, **Re-analyse** and
-audio-based hesitation detection.
+Build from source for Voxtral Mini Transcribe 3.1, Mistral 5 Nano cut
+selection, **Re-analyse** and audio-based hesitation detection.
 
 ## Set up speech cleanup
 
@@ -190,7 +190,7 @@ To inspect a recording without editing it, run:
 
 ```sh
 dist/glide fillers Project.glide --dry-run --select
-dist/glide fillers Project.glide --dry-run --model ministral-8b-latest
+dist/glide fillers Project.glide --dry-run --model mistral-small-2603
 dist/glide fillers Project.glide --dry-run   # timed detection only
 ```
 
@@ -203,14 +203,14 @@ Delete that folder to clear them.
 New transcriptions use [Voxtral Mini Transcribe 3.1](https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1)
 (`voxtral-mini-transcribe-3-1`) via multipart `audio/transcriptions`.
 Glide supplies English filler phrases as vocabulary hints and retries HTTP
-429 and server errors after 2, 5 and 15 seconds. With `--select`, Ministral 3B
+429 and server errors after 2, 5 and 15 seconds. With `--select`, [Mistral 5 Nano](https://docs.mistral.ai/models/mistral-5-nano)
 selects phrases to remove from the indexed transcript. The preview shows
 the remaining words. Both ends of each range are included, starting at
 index 0. Check the text against the recording before relying on it.
 Word selection has no audio timings yet.
 
 `--model` implies `--select` and lets you compare models on the same cached
-transcript. The default `ministral-3b-latest` retries with `ministral-8b-latest`
+transcript. The default `mistral-5-nano` retries with Mistral Small 4 (`mistral-small-2603`)
 on HTTP 404, 429 or server errors. If a response picks invalid or overlapping
 ranges or deletes over 25% of a chunk, Glide falls back to locally flagged
 fillers and repeats within the same limit.
@@ -225,7 +225,7 @@ once (tested with Python 3.13), then add `--align`:
 
 ```sh
 sh scripts/setup-alignment.sh
-dist/glide fillers Project.glide --dry-run --align --model ministral-8b-latest
+dist/glide fillers Project.glide --dry-run --align --model mistral-small-2603
 dist/glide fillers Project.glide --dry-run --align --select --force
 ```
 
@@ -265,7 +265,7 @@ The CLI equivalent is `dist/glide clean Project.glide --force`.
 With the editor closed, the CLI can save or restore the same edits:
 
 ```sh
-dist/glide clean Project.glide   # optional: --model ministral-8b-latest
+dist/glide clean Project.glide   # optional: --model mistral-small-2603
 dist/glide export Project.glide -o cleaned.mp4
 dist/glide clean Project.glide --restore
 ```

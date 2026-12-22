@@ -192,7 +192,7 @@ enum Cmd {
     /// Remove fillers and save reviewable speech edits. Sends narration to Mistral.
     Clean {
         project: PathBuf,
-        /// Selection model (defaults to Ministral 3B).
+        /// Selection model (defaults to Mistral 5 Nano).
         #[arg(long, conflicts_with_all = ["restore","transcript"])]
         model: Option<String>,
         /// Add word timings to existing speech cuts from the local cache only.
