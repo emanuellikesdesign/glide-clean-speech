@@ -421,6 +421,17 @@ fn verbatim_words(
     .context("Voxtral transcription failed")
 }
 
+fn configure_selector(body: &mut Value, name: &str) {
+    body["model"] = json!(name);
+    // Nano controls temperature through reasoning_effort. Restore the
+    // original setting when the same request is retried with Small 4.
+    if matches!(name, DEFAULT_SELECTOR | "mistral-5-0-nano") {
+        body.as_object_mut().unwrap().remove("temperature");
+    } else {
+        body["temperature"] = json!(0);
+    }
+}
+
 fn select_words(
     dir: &Path,
     root: &Path,
@@ -443,7 +454,7 @@ fn select_words(
         };
         let (used, answer) = with_backup(model, |name| {
             ensure!(!canceled(), "cleanup canceled");
-            body["model"] = json!(name);
+            configure_selector(&mut body, name);
             chat(dir, root, body.clone(), false, canceled)
         })
         .with_context(|| format!("selection failed for words {chunk:?}"))?;
@@ -581,6 +592,28 @@ mod tests {
     }
 
     #[test]
+    fn nano_omits_temperature_and_small_restores_it_on_retry() {
+        let words = cleanup::verbatim("Now um we can start.");
+        let mut body = cleanup::request(DEFAULT_SELECTOR, &words, 0..words.len(), &cleanup::flags(&words)).unwrap();
+        let original = body.clone();
+        let (used, _) = with_backup(DEFAULT_SELECTOR, |name| {
+            configure_selector(&mut body, name);
+            assert_eq!(body["model"], name);
+            assert_eq!(body["random_seed"], 0);
+            if name == DEFAULT_SELECTOR {
+                assert!(body.get("temperature").is_none());
+                return Err(HttpError(503).into());
+            }
+            assert_eq!(body["temperature"], 0);
+            assert_eq!(body["response_format"], original["response_format"]);
+            Ok("ok".into())
+        }).unwrap();
+        assert_eq!(used, BACKUP_SELECTOR);
+        configure_selector(&mut body, "mistral-5-0-nano");
+        assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
     fn retry_only_unavailable_default_model() {
         let mut attempts = vec![];
         let (used, _) = with_backup(DEFAULT_SELECTOR, |model| {
@@ -593,7 +626,7 @@ mod tests {
         .unwrap();
         assert_eq!(used, BACKUP_SELECTOR);
         assert_eq!(attempts, ["mistral-5-nano", "mistral-small-2603"]);
-        for (model, code) in [(DEFAULT_SELECTOR, 401), (BACKUP_SELECTOR, 503)] {
+        for (model, code) in [(DEFAULT_SELECTOR, 400), (DEFAULT_SELECTOR, 401), (BACKUP_SELECTOR, 503)] {
             let mut count = 0;
             assert!(
                 with_backup(model, |_| {
