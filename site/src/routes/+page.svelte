@@ -13,20 +13,21 @@
 	import Icon from '#lib/ui/Icon.svelte';
 	import { play } from '#lib/demo/sound.js';
 	import { loops, reducedMotion, reveal } from '#lib/motion.svelte.js';
-	import { chips, macos, origin, repo, version } from '#lib/site.js';
+	import { author, authorUrl, chips, macos, origin, repo, version } from '#lib/site.js';
 	import { theme } from '#lib/theme.svelte.js';
 
-	const title = 'Glide: an open-source screen recorder for product videos';
+	const title = 'Glide Clean Speech: record, clean up, and share';
 	const description =
-		'An open-source, native screen recorder for the Mac. Glide zooms in on what you click, smooths the cursor and frames your screen for polished product videos.';
+		'A native macOS screen recorder with filler-word cleanup, transcript review, and voice pitch controls, maintained by Emanuel Serbanoiu.';
 	const url = `${origin}/`;
 	const image = `${origin}/og.jpg`;
 	const imageAlt =
-		'Glide’s app icon, the headline “Product videos, in one take.” and a Free for macOS button, beside a dashboard window framed by Glide, with Glide’s recording bar over it.';
+		'Glide Clean Speech by Emanuel Serbanoiu, with the current editor and dotted voice pitch slider.';
 	const app = JSON.stringify({
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
-		name: 'Glide',
+		name: 'Glide Clean Speech',
+		author: { '@type': 'Person', name: author, url: authorUrl },
 		description,
 		url,
 		image,
@@ -72,8 +73,8 @@
 			Visual: StyleCard
 		},
 		{
-			title: 'Edit on a timeline',
-			body: 'Split, trim or speed up a clip. To remove filler words, send narration to Mistral with your API key. Preview each cut, restore words and copy the final transcript.',
+			title: 'Edit speech and voice',
+			body: 'Split, trim or speed up a clip. Remove fillers with Mistral, restore words in the transcript, and shape microphone or voice-over pitch with the dotted masculine-to-feminine slider.',
 			Visual: TimelineCard
 		},
 		{
@@ -103,7 +104,7 @@
 	<meta name="description" content={description} />
 	<link rel="canonical" href={url} />
 	<meta property="og:type" content="website" />
-	<meta property="og:site_name" content="Glide" />
+	<meta property="og:site_name" content="Glide Clean Speech" />
 	<meta property="og:locale" content="en_US" />
 	<meta property="og:url" content={url} />
 	<meta property="og:title" content={title} />
@@ -164,7 +165,7 @@
 	<div class="bar glass">
 		<a class="brand" href="#top" aria-label="Glide, back to top">
 			<img src={icon} width="26" height="26" alt="" />
-			<span>Glide</span>
+			<span>Glide Clean Speech</span>
 		</a>
 		<div class="links">
 			<a class="link" href="#features">Features</a>
@@ -188,11 +189,11 @@
 
 <main id="top">
 	<header class="hero">
-		<img class="logo" src={icon} width="112" height="112" alt="Glide app icon" />
+		<img class="logo" src={icon} width="112" height="112" alt="Glide Clean Speech app icon" />
 		<h1>Product videos, in one take.</h1>
 		<p class="lede">
-			An open-source screen recorder for the Mac, written in Rust. Glide zooms in where you click,
-			smooths the cursor and frames the shot.
+			Record your screen, remove filler words, review every cut, and adjust voice pitch.
+			A native macOS app maintained by Emanuel Serbanoiu.
 		</p>
 		<div class="cta">
 			<a class="download" href={download} data-sveltekit-reload>
@@ -261,13 +262,13 @@
 <footer class="footer">
 	<div class="brand">
 		<img src={icon} width="20" height="20" alt="" />
-		<span>Glide</span>
+		<span>Glide Clean Speech</span>
 	</div>
 	<p>
-		An open-source alternative to Screen Studio. Not affiliated with or endorsed by Screen Studio, and
+		An independent fork of Glide. Not affiliated with or endorsed by Screen Studio, and
 		contains none of its code or assets.
 	</p>
-	<a class="link" href="https://rasmic.xyz">Made by Micky</a>
+	<a class="link" href={authorUrl}>Fork by {author}</a>
 	<a class="link" href={repo}>
 		{@render github()}
 		GitHub

@@ -2,14 +2,16 @@
 
 # Glide Clean Speech
 
-Record your screen on macOS, remove fillers and repeated phrases, then
-review each cut in the transcript. This fork of [Glide](https://github.com/michaelshimeles/glide)
-keeps your original recording intact.
+Maintained by [Emanuel Serbanoiu](https://github.com/emanuellikesdesign).
+
+Record your screen on macOS, remove fillers and repeated phrases, review each
+cut in the transcript, and adjust voice pitch. This independent fork of
+[Glide](https://github.com/michaelshimeles/glide) keeps your original recording intact.
 
 [Install](#install) · [Set up speech cleanup](#set-up-speech-cleanup) ·
 [Review cuts](#review-cuts) · [Build from source](#build-from-source)
 
-![Audio panel showing two speech cuts, with numbered markers on the timeline](docs/screenshots/editor.png)
+![Audio panel with the dotted masculine-to-feminine voice pitch slider](docs/screenshots/editor.png)
 
 ## Install
 
@@ -33,9 +35,9 @@ trust the download, go to **System Settings → Privacy & Security → Open Anyw
 shasum -a 256 "$HOME/Downloads"/Glide-Clean-Speech-*.dmg
 ```
 
-Build `a7bd8ca` includes Voxtral Mini Transcribe 3.1, Mistral 5 Nano cut
-selection, **Re-analyse** and audio-based hesitation detection.
-The screenshots use synthetic recordings.
+Current builds include Voxtral Mini Transcribe 3.1, Mistral 5 Nano cut
+selection, **Re-analyse**, audio-based hesitation detection, and the dotted
+masculine-to-feminine voice pitch slider. The screenshots use synthetic recordings.
 
 ## Set up speech cleanup
 
@@ -92,9 +94,9 @@ including removed words. Share an exported video to share only the final edit.
 For live narration, cuts shorten the video and audio together. With a
 separate voice-over, only the narration gets shorter.
 
-![Transcript review in light mode with a crossed-out filler and the current word highlighted](docs/screenshots/editor-light.png)
-
 ## Recording and editing
+
+![Audio panel in light mode with voice pitch controls](docs/screenshots/editor-light.png)
 
 ![Recording setup with a synthetic preview, microphone and system audio controls](docs/screenshots/home.png)
 
@@ -127,6 +129,9 @@ separate voice-over, only the narration gets shorter.
   captions with Whisper (base/small/medium) or Apple Speech, editable;
   voice-over with ducking; on-device ML voice isolation
   ("Enhance voice"); background music; style presets; undo/redo.
+- **Voice pitch**: microphone and voice-over pitch from −3 to +3 semitones with
+  a dotted masculine-to-feminine slider. Zero bypasses processing; system audio,
+  music and clicks are unaffected.
 - **Export**: MP4 (H.264/HEVC via VideoToolbox, zero-copy GPU → encoder),
   GIF with delta frames; 720p to 4K, 10–60 fps; quality presets with size
   estimates or "fit to file size"; "Export & copy" to the clipboard.
@@ -145,7 +150,7 @@ check fails with "tapi error: malformed file":
 `export SDKROOT="$(xcode-select -p)/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"`.
 
 ```sh
-git clone --branch clean-speech https://github.com/emanuellikesdesign/glide-clean-speech.git
+git clone --branch agent/page-emanuel https://github.com/emanuellikesdesign/glide-clean-speech.git
 cd glide-clean-speech
 CMAKE_POLICY_VERSION_MINIMUM=3.5 scripts/build.sh
 open "dist/Glide Clean Speech.app"
@@ -320,6 +325,8 @@ It keeps existing edits and only marks cuts still saved in that project.
   `site/README.md`.
 
 ## Credits
+
+Fork design and development by [Emanuel Serbanoiu](https://github.com/emanuellikesdesign).
 
 Behaviour was reverse engineered from Screen Studio using REA and Claude
 Code (see `analysis/SCREEN_STUDIO.md`). Glide is not affiliated with or

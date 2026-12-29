@@ -14,6 +14,7 @@ set -eu
 cd "$(dirname "$0")/.."
 GLIDE_REPO="${GLIDE_REPO:-$(cd .. && pwd)}"
 GLIDE="$GLIDE_REPO/dist/glide"
+APP="$GLIDE_REPO/dist/Glide Clean Speech.app"
 CHROME="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 ASSETS=src/lib/assets
 TMP="$(mktemp -d)"
@@ -21,7 +22,7 @@ trap 'rm -rf "$TMP" scripts/og/frame.png scripts/og/icon.png' EXIT
 mkdir -p "$ASSETS" static
 
 echo "==> Icons"
-iconutil -c iconset -o "$TMP/AppIcon.iconset" "$GLIDE_REPO/dist/Glide.app/Contents/Resources/AppIcon.icns"
+iconutil -c iconset -o "$TMP/AppIcon.iconset" "$APP/Contents/Resources/AppIcon.icns"
 ICON="$TMP/AppIcon.iconset/icon_512x512@2x.png"
 # The 1024 px icon follows the macOS grid: the tile itself is 824 px, inset 100 px.
 magick "$ICON" -crop 824x824+100+100 +repage "$TMP/tile.png"

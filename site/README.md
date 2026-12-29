@@ -16,11 +16,11 @@ npm run preview   # serves the build on http://localhost:4173
 
 ## Download link
 
-The Download button points at `/download`, which 302s to `https://github.com/michaelshimeles/glide/releases/latest/download/Glide.dmg`, the DMG that `scripts/release-macos.sh` builds. The URL, version number and system requirements all live in `src/lib/site.ts`.
+The Download button points at `/download`, which 302s to the private fork release page configured by `releases` in `src/lib/site.ts`. The URL, version number and system requirements all live there.
 
 ## Assets
 
-The icons in `src/lib/assets` and `static`, and `static/og.jpg`, come from `scripts/assets.sh`. The script reads the app from the repo root, so run `scripts/build.sh` there first, or point `GLIDE_REPO` at a checkout that already has a built `dist/Glide.app`. It never writes to the app's files.
+The icons in `src/lib/assets` and `static`, and `static/og.jpg`, come from `scripts/assets.sh`. The script reads the app from the repo root, so run `scripts/build.sh` there first, or point `GLIDE_REPO` at a checkout that already has a built `dist/Glide Clean Speech.app`. It never writes to the app's files.
 
 ```sh
 scripts/assets.sh
@@ -35,7 +35,7 @@ The demo and the feature cards are HTML and CSS recreations of Glide's interface
 
 ## Deploy
 
-Import the repo as a Vercel project with the SvelteKit preset and set the Root Directory to `site`. No environment variables are needed. The canonical, Open Graph and JSON-LD URLs are built from `origin` in `src/lib/site.ts`, so every build, including previews and local builds, points them at `https://glide.rasmic.xyz`. `static/robots.txt` and `static/sitemap.xml` spell out the same domain, so update them too if it changes.
+Import the repo as a Vercel project with the SvelteKit preset and set the Root Directory to `site`. No environment variables are needed. Set `origin` in `src/lib/site.ts` to the deployment domain, then update `static/robots.txt` and `static/sitemap.xml` to match it. The canonical, Open Graph and JSON-LD URLs are built from `origin`.
 
 ## Analytics
 

@@ -3,8 +3,10 @@ export const version = '0.1.0';
 // universal app for both chips.
 export const macos = 'macOS 14 or later';
 export const chips = 'Apple silicon';
-export const origin = 'https://glide.rasmic.xyz';
+export const origin = 'https://github.com/emanuellikesdesign/glide-clean-speech';
 export const repo = 'https://github.com/emanuellikesdesign/glide-clean-speech';
+export const author = 'Emanuel Serbanoiu';
+export const authorUrl = 'https://github.com/emanuellikesdesign';
 export const releases = 'https://github.com/emanuellikesdesign/glide-clean-speech-releases';
 // Collaborators choose the current DMG under Assets on the private release page.
 // GitHub returns 404 here for visitors who have not been invited.

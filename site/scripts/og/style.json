@@ -1,7 +1,14 @@
 {
 	"style": {
-		"background": { "type": "wallpaper", "id": "aurora" },
-		"padding": 9.0,
-		"corner_radius": 20.0
+		"background": {
+			"type": "gradient",
+			"angle": 90.0,
+			"stops": [
+				["#b698f6", 0.0],
+				["#95c5ea", 1.0]
+			]
+		},
+		"padding": 10.0,
+		"corner_radius": 12.0
 	}
 }
