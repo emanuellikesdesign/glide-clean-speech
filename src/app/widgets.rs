@@ -524,6 +524,7 @@ pub fn repaint_compact_slider(
     range: std::ops::RangeInclusive<f64>,
     logarithmic: bool,
     track_width: f32,
+    dotted: bool,
 ) {
     let track_width = track_width.min(response.rect.width());
     let track = egui::Rect::from_min_size(
@@ -563,6 +564,16 @@ pub fn repaint_compact_slider(
         painter.rect_filled(active, theme::SLIDER_RAIL_H / 2.0, ui.visuals().selection.bg_fill);
     }
 
+    if dotted && min != max {
+        let count = ((max - min).round() as usize + 1).clamp(2, 13);
+        for index in 0..count {
+            let dot_fraction = index as f32 / (count - 1) as f32;
+            let dot_x = track.left() + position_rx + usable * dot_fraction;
+            let color = if dot_fraction <= fraction { slider_background(ui) } else { pal(ui).tertiary };
+            painter.circle_filled(egui::pos2(dot_x, center_y), 1.5, color);
+        }
+    }
+
     let knob = egui::Rect::from_center_size(egui::pos2(x, center_y), vec2(theme::SLIDER_KNOB_W, theme::SLIDER_KNOB_H));
     if ui.is_enabled() {
         painter.add(
@@ -590,19 +601,28 @@ pub fn repaint_compact_slider(
 
 /// A labelled slider; returns true when changed.
 pub fn slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str) -> bool {
-    stepped_slider(ui, label, v, range, suffix, 0.)
+    slider_impl(ui, label, v, range, suffix, 0., true)
 }
 
 pub fn stepped_slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str, step: f64) -> bool {
+    slider_impl(ui, label, v, range, suffix, step, true)
+}
+
+/// A labelled slider without a numeric value field.
+pub fn compact_slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64) -> bool {
+    slider_impl(ui, label, v, range, "", step, false)
+}
+
+fn slider_impl(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str, step: f64, show_value: bool) -> bool {
     let mut changed = false;
     let label_width = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(theme::BODY), pal(ui).text).size().x;
     let available = ui.available_width() - label_width - theme::ROW_GAP;
     let width = available.clamp(126.0, theme::PROPERTY_W);
     control_row(ui, label, theme::PROPERTY_H, |ui| {
         let spacing = ui.spacing_mut();
-        spacing.interact_size = vec2(theme::VALUE_W, theme::PROPERTY_H);
+        spacing.interact_size = vec2(if show_value { theme::VALUE_W } else { 0.0 }, theme::PROPERTY_H);
         spacing.item_spacing.x = theme::ROW_GAP;
-        spacing.slider_width = width - theme::VALUE_W - theme::ROW_GAP;
+        spacing.slider_width = if show_value { width - theme::VALUE_W - theme::ROW_GAP } else { width };
         spacing.slider_rail_height = theme::SLIDER_RAIL_H;
         spacing.button_padding.x = theme::DETAIL_GAP;
         let track_width = spacing.slider_width;
@@ -617,6 +637,7 @@ pub fn stepped_slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::Ra
         let slider = egui::Slider::new(v, range)
             .clamping(egui::SliderClamping::Edits)
             .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: theme::SLIDER_KNOB_ASPECT });
+        let slider = if show_value { slider } else { slider.show_value(false) };
         // Anchor the pair on the right, with the track before the editable value.
         let r = ui.allocate_ui_with_layout(vec2(width, theme::PROPERTY_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add(
@@ -627,7 +648,7 @@ pub fn stepped_slider(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::Ra
                     .trailing_fill(true),
             )
         }).inner;
-        repaint_compact_slider(ui, &r, *v, value_range, false, track_width);
+        repaint_compact_slider(ui, &r, *v, value_range, false, track_width, !show_value);
         changed = r.changed();
     });
     changed
@@ -689,7 +710,7 @@ mod tests {
                         .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: theme::SLIDER_KNOB_ASPECT }),
                 );
                 *track_rect = response.rect;
-                repaint_compact_slider(ui, &response, *value, 0.0..=1.0, false, 96.0);
+                repaint_compact_slider(ui, &response, *value, 0.0..=1.0, false, 96.0, false);
                 assert!(response.interact_rect.height() >= theme::CONTROL_H);
             },
         )

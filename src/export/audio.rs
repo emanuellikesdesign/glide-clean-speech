@@ -306,7 +306,17 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
             {
                 mic = cleaned(dir, &t.file, t.track, mic);
             }
-            retime(&mic, map, slices, |i| slices.get(i).map_or(1.0, |s| s.mic_volume as f32), &mut out);
+            if style.voice_pitch.abs() < 1e-6 {
+                retime(&mic, map, slices, |i| slices.get(i).map_or(1.0, |s| s.mic_volume as f32), &mut out);
+            } else {
+                let mut pitched = vec![[0.0f32; 2]; len];
+                retime(&mic, map, slices, |i| slices.get(i).map_or(1.0, |s| s.mic_volume as f32), &mut pitched);
+                super::sonic::apply_pitch(&mut pitched, style.voice_pitch);
+                for (out, sample) in out.iter_mut().zip(pitched) {
+                    out[0] += sample[0];
+                    out[1] += sample[1];
+                }
+            }
             any = true;
         }
         for vo in &project.timeline.voiceovers {
@@ -335,6 +345,9 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
             spans.push((at.min(len), (at + buf.len()).min(len)));
             any = true;
         }
+    }
+    if !spans.is_empty() && style.voice_pitch.abs() >= 1e-6 {
+        super::sonic::apply_pitch(&mut voice, style.voice_pitch);
     }
     if style.duck_under_voiceover && !spans.is_empty() {
         let env = duck_envelope(len, &spans, style.duck_level as f32);

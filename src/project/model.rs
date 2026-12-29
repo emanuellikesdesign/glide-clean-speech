@@ -370,6 +370,8 @@ pub struct AudioStyle {
     pub mute_system: bool,
     /// Gentle denoise + level for the microphone track.
     pub enhance_mic: bool,
+    /// Pitch for microphone and voice-over tracks, in semitones (-3..3).
+    pub voice_pitch: f64,
     pub music: Option<String>,
     pub music_volume: f64,
     pub click_sounds: bool,
@@ -387,6 +389,7 @@ impl Default for AudioStyle {
             mute_mic: false,
             mute_system: false,
             enhance_mic: true,
+            voice_pitch: 0.0,
             music: None,
             music_volume: 0.05,
             click_sounds: false,
@@ -947,6 +950,7 @@ mod tests {
         let mut p = Project::default();
         p.style.background = Background::Gradient { angle: 135.0, stops: vec![(Color::BLACK, 0.0), (Color::WHITE, 1.0)] };
         p.timeline.zooms.push(Zoom { mode: ZoomMode::Manual { target: v2(0.2, 0.3) }, ..Default::default() });
+        p.style.audio.voice_pitch = -1.25;
         let s = serde_json::to_string(&p).unwrap();
         let q: Project = serde_json::from_str(&s).unwrap();
         assert_eq!(p, q);
@@ -959,6 +963,7 @@ mod tests {
         assert_eq!(p.style.corner_radius, 12.0);
         assert_eq!(p.export.fps, ExportSettings::default().fps);
         assert_eq!(p.export.height, ExportSettings::NATIVE);
+        assert_eq!(p.style.audio.voice_pitch, 0.0);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
 
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::theme::{self, pal};
-use super::widgets::{self, caption, divided_section, percent, row, section, slider, toggle_row};
+use super::widgets::{self, caption, compact_slider, divided_section, percent, row, section, slider, toggle_row};
 use crate::engine::geom::v2;
 use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
@@ -1295,6 +1295,11 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     if mic || narration || !d.timeline.speech.is_empty() || ed.speech.busy() || ed.speech.notice.is_some() {
         widgets::panel_divider(ui);
         super::speech::panel(ui, ed);
+    }
+    if mic || narration {
+        divided_section(ui, "Voice pitch", |ui| {
+            compact_slider(ui, "Masculine ↔ feminine", &mut a.voice_pitch, -3.0..=3.0, 0.1);
+        });
     }
     divided_section(ui, "Voice-over", |ui| {
         match ed.voice.as_ref().map(|v| v.elapsed()) {

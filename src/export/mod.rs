@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod isolate;
+pub mod sonic;
 pub mod gif;
 
 use std::collections::VecDeque;
