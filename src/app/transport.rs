@@ -350,23 +350,20 @@ pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, sca
         if slider_width > 0. {
             ui.scope(|ui| {
                 ui.spacing_mut().slider_width = slider_width;
-                ui.spacing_mut().slider_rail_height = 4.;
-                let enabled = state_override(ui) != Some(Preview::Disabled);
-                let response = ui.add_enabled(enabled, egui::Slider::new(scale, range.clone())
-                    .logarithmic(true).show_value(false).smart_aim(false).trailing_fill(false))
-                    .on_hover_text("Timeline zoom · Double-click to fit");
+                if state_override(ui) == Some(Preview::Disabled) {
+                    ui.disable();
+                }
+                ui.visuals_mut().selection.bg_fill = pal(ui).accent_line;
+                let response = ui.scope(|ui| {
+                    // Keep egui's input handling without drawing a second knob underneath.
+                    ui.set_opacity(0.);
+                    ui.add(egui::Slider::new(scale, range.clone())
+                        .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: theme::SLIDER_KNOB_ASPECT })
+                        .logarithmic(true).show_value(false).smart_aim(false))
+                }).inner.on_hover_text("Timeline zoom · Double-click to fit");
                 if response.double_clicked() { *scale = *range.start() * 2.5; }
-                let track = response.rect;
-                let p = pal(ui);
-                ui.painter().rect_filled(track.expand(2.), 0, p.inspector);
-                let y = track.center().y;
-                let t = (*scale / range.start()).ln() / (*range.end() / range.start()).ln();
-                let radius = track.height() / 2.5;
-                let x = egui::lerp(track.left()+radius..=track.right()-radius, t);
-                let rail = if ui.visuals().dark_mode { Color32::from_rgb(73,73,78) } else { Color32::from_rgb(205,205,209) };
-                ui.painter().rect_filled(egui::Rect::from_center_size(track.center(), vec2(track.width(), 4.)), 2, rail);
-                let knob = if !enabled { p.tertiary } else if response.has_focus() { p.accent_line } else { p.text };
-                ui.painter().circle_filled(pos2(x,y), 6., knob);
+                let limits = f64::from(*range.start())..=f64::from(*range.end());
+                widgets::repaint_compact_slider(ui, &response, f64::from(*scale), limits, true, slider_width, false);
             });
         }
         if symbol(ui, "Zoom in timeline view", true, *scale < *range.end())
