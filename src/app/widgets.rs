@@ -763,6 +763,51 @@ mod tests {
     }
 
     #[test]
+    fn camera_aspect_choices_have_labels_and_change_the_selected_ratio() {
+        use crate::project::model::{CameraAspect, CameraStyle};
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut c = CameraStyle::default();
+        let mut render = |events| {
+            let output = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 200.))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                aspect_picker(ui, &mut c, 1.6);
+                assert!(ui.min_rect().width() <= 281.);
+            });
+            (output, c.aspect)
+        };
+        let (output, _) = render(vec![]);
+        for label in ["Original", "16:9", "9:16", "1:1"] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == label)), "missing {label}");
+        }
+        for (label, expected) in [
+            ("16:9", CameraAspect::Horizontal),
+            ("9:16", CameraAspect::Vertical),
+            ("1:1", CameraAspect::Square),
+            ("Original", CameraAspect::Original),
+        ] {
+            let (output, _) = render(vec![]);
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            }).unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = render(vec![egui::Event::PointerMoved(pos), button(true)]);
+            let (_, selected) = render(vec![button(false)]);
+            assert_eq!(selected, expected, "clicking {label}");
+        }
+    }
+
+    #[test]
     fn divider_keeps_sixteen_points_on_both_sides() {
         let ctx = egui::Context::default();
         for spacing in [4., 8.] {
@@ -1476,8 +1521,69 @@ pub fn position_picker(ui: &mut Ui, label: &str, x: &mut f64, y: &mut f64, room:
     }
 }
 
+fn aspect_preview_size(aspect: crate::project::model::CameraAspect, original: f64) -> egui::Vec2 {
+    use crate::project::model::CameraAspect;
+    let ratio = match aspect {
+        CameraAspect::Original => original,
+        CameraAspect::Square => 1.0,
+        CameraAspect::Vertical => 9.0 / 16.0,
+        CameraAspect::Horizontal => 16.0 / 9.0,
+    };
+    let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 16.0 / 9.0 };
+    let ratio = ratio.clamp(0.25, 4.0) as f32;
+    if ratio >= 1.0 { vec2(24.0, 24.0 / ratio) } else { vec2(18.0 * ratio, 18.0) }
+}
+
+fn aspect_icon(ui: &Ui, rect: egui::Rect, aspect: crate::project::model::CameraAspect, original: f64, color: Color32) {
+    let size = aspect_preview_size(aspect, original);
+    let rect = egui::Rect::from_center_size(rect.center(), size);
+    ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, color), egui::StrokeKind::Inside);
+}
+
+fn aspect_picker(ui: &mut Ui, c: &mut crate::project::model::CameraStyle, original: f64) {
+    use crate::project::model::CameraAspect;
+    heading_text(ui, "Aspect ratio");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+        let bw = (ui.available_width() - 3.0 * theme::DETAIL_GAP) / 4.0;
+        let p = pal(ui);
+        for (aspect, label) in [
+            (CameraAspect::Original, "Original"),
+            (CameraAspect::Horizontal, "16:9"),
+            (CameraAspect::Vertical, "9:16"),
+            (CameraAspect::Square, "1:1"),
+        ] {
+            let selected = c.aspect == aspect;
+            let (rect, response) = ui.allocate_exact_size(vec2(bw, 48.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label));
+            let fill = if selected { theme::accent() } else if response.hovered() { p.hover } else { p.control };
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+            let ink = if selected { theme::ON_YELLOW } else { p.text };
+            let preview = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top() + 3.0), vec2(rect.width(), 24.0));
+            aspect_icon(ui, preview, aspect, original, ink);
+            ui.painter().text(
+                egui::pos2(rect.center().x, rect.bottom() - 5.0),
+                egui::Align2::CENTER_BOTTOM,
+                label,
+                theme::semibold(theme::CAPTION),
+                ink,
+            );
+            if response.has_focus() {
+                ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+            }
+            if response.clicked() {
+                c.aspect = aspect;
+            }
+        }
+    });
+}
+
 pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) -> bool {
-    use crate::project::model::{CameraAspect, CameraShape, CameraStyle};
+    camera_look_with_original(ui, c, 16.0 / 9.0)
+}
+
+pub fn camera_look_with_original(ui: &mut Ui, c: &mut crate::project::model::CameraStyle, original: f64) -> bool {
+    use crate::project::model::{CameraShape, CameraStyle};
     let before = *c;
     let p = pal(ui);
     ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
@@ -1501,16 +1607,7 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) -> b
         }
     });
     if !c.shape.is_square() {
-        row(ui, "Aspect ratio", |ui| {
-            combo_box(ui, "camera-aspect", theme::PROPERTY_W, match c.aspect {
-                CameraAspect::Original => "Original", CameraAspect::Vertical => "9:16",
-                CameraAspect::Horizontal => "16:9", CameraAspect::Square => "1:1",
-            }).show_ui(ui, |ui| {
-                for (value, name) in [(CameraAspect::Original, "Original"), (CameraAspect::Horizontal, "16:9"), (CameraAspect::Vertical, "9:16"), (CameraAspect::Square, "1:1")] {
-                    selectable_value(ui, &mut c.aspect, value, name);
-                }
-            });
-        });
+        aspect_picker(ui, c, original);
     }
     if c.shape.uses_roundness() {
         let mut radius = c.roundness * 2.;

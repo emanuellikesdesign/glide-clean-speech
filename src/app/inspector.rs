@@ -39,7 +39,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 match ed.tab {
                     Tab::Background => background(ui, ed, &mut draft),
                     Tab::Cursor => cursor(ui, ed, &mut draft),
-                    Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
+                    Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.as_ref().map(|c| (c.width, c.height))),
                     Tab::Audio => audio(ui, ed, &mut draft),
                     Tab::Transcript | Tab::Teleprompter => (),
                     Tab::Shortcuts => shortcuts(ui, &mut draft, ed.rec.keys.len()),
@@ -1143,9 +1143,9 @@ fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
     });
 }
 
-fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
+fn camera(ui: &mut Ui, d: &mut Project, camera: Option<(u32, u32)>) {
     widgets::heading_text(ui, "Camera");
-    if !has {
+    if camera.is_none() {
         caption(ui, "This recording has no camera track. Turn on Camera in Capture before your next recording.");
         return;
     }
@@ -1153,7 +1153,10 @@ fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
     let mut show = !c.hide;
     if toggle_row(ui, "Show camera", &mut show) { c.hide = !show; }
     widgets::panel_divider(ui);
-    widgets::camera_look(ui, c);
+    let original = camera.map_or(16.0 / 9.0, |(width, height)| {
+        if width > 0 && height > 0 { width as f64 / height as f64 } else { 16.0 / 9.0 }
+    });
+    widgets::camera_look_with_original(ui, c, original);
 }
 
 fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
