@@ -1424,6 +1424,18 @@ pub fn percent(ui: &mut Ui, label: &str, value: &mut f64, limits: std::ops::Rang
     false
 }
 
+/// Radio affordance shared by position grids and the shadow stage.
+pub fn radio_dot(ui: &Ui, response: &Response, center: egui::Pos2, selected: bool, scale: f32) {
+    let p = pal(ui);
+    let painter = ui.painter();
+    let fill = if selected { theme::accent() } else if ui.visuals().dark_mode { p.control } else { p.pressed };
+    painter.circle_filled(center, 9.0 * scale, fill);
+    if response.hovered() || response.has_focus() {
+        painter.circle_stroke(center, 11.0 * scale, Stroke::new(1.5, p.text));
+    }
+    painter.circle_filled(center, 2.5 * scale, if selected { theme::ON_YELLOW } else { p.secondary });
+}
+
 /// Row-major anchors, with the origin in the upper left. Custom values leave all dots unselected.
 pub fn position_grid(ui: &mut Ui, label: &str, selected: Option<usize>) -> Option<usize> {
     const NAMES: [&str; 9] = [
@@ -1444,13 +1456,7 @@ pub fn position_grid(ui: &mut Ui, label: &str, selected: Option<usize>) -> Optio
             let response = ui.interact(hit, ui.next_auto_id().with(i), Sense::click());
             let active = selected == Some(i);
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), active, format!("{label}: {name}")));
-            let painter = ui.painter();
-            let fill = if active { theme::accent() } else if ui.visuals().dark_mode { p.control } else { p.pressed };
-            painter.circle_filled(center, 9., fill);
-            if response.hovered() || response.has_focus() {
-                painter.circle_stroke(center, 11., Stroke::new(1.5, p.text));
-            }
-            painter.circle_filled(center, 2.5, if active { theme::ON_YELLOW } else { p.secondary });
+            radio_dot(ui, &response, center, active, 1.0);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*name).clicked() {
                 choice = Some(i);
             }
@@ -1524,8 +1530,18 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) -> b
         if c.border > 0. {
             color_row(ui, "Border color", &mut c.border_color);
         }
-        toggle_row(ui, "Shadow", &mut c.shadow);
         toggle_row(ui, "Mirror camera", &mut c.mirror);
     });
+    panel_divider(ui);
+    ui.horizontal(|ui| {
+        ui.heading(RichText::new("Shadow").font(theme::semibold(theme::BODY)).color(pal(ui).text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            switch(ui, "Shadow", &mut c.shadow);
+        });
+    });
+    if c.shadow {
+        gap(ui, theme::HEADING_GAP);
+        ui.push_id("camera-shadow", |ui| super::shadow::controls(ui, &mut c.shadow_settings));
+    }
     *c != before
 }

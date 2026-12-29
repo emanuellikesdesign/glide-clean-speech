@@ -780,27 +780,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
     });
     divided_section(ui, "Shadow", |ui| {
-        percent(ui, "Intensity", &mut s.shadow.intensity, 0.0..=1.0);
-        // The renderer offsets the shadow clockwise from the right in screen coordinates.
-        const ANGLES: [f64; 9] = [225., 270., 315., 180., 0., 0., 135., 90., 45.];
-        let selected = if s.shadow.distance == 0. {
-            Some(4)
-        } else {
-            (0..9).find(|&i| i != 4 && ANGLES[i] == s.shadow.angle.rem_euclid(360.))
-        };
-        if let Some(i) = widgets::position_grid(ui, "Direction", selected) {
-            if i == 4 {
-                s.shadow.distance = 0.;
-            } else {
-                s.shadow.angle = ANGLES[i];
-                if s.shadow.distance == 0. {
-                    s.shadow.distance = Shadow::default().distance;
-                }
-            }
-        }
-        slider(ui, "Angle", &mut s.shadow.angle, 0.0..=360.0, "°");
-        slider(ui, "Distance", &mut s.shadow.distance, 0.0..=100.0, " px");
-        slider(ui, "Blur", &mut s.shadow.blur, 0.0..=100.0, " px");
+        super::shadow::controls(ui, &mut s.shadow);
     });
     if s.reveal_background(&before) {
         ed.status = Some(format!("Padding was 0 %, which hides the background, so it's now {} %.", Style::REVEAL_PADDING));

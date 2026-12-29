@@ -85,7 +85,7 @@ impl Default for Background {
 #[serde(default)]
 pub struct Shadow {
     pub intensity: f64,
-    /// Direction the light comes from, degrees (90 = from above).
+    /// Direction the shadow falls, clockwise from the right (90 = down).
     pub angle: f64,
     pub distance: f64,
     pub blur: f64,
@@ -279,6 +279,7 @@ pub struct CameraStyle {
     pub border_color: Color,
     /// Soft drop shadow under the bubble.
     pub shadow: bool,
+    pub shadow_settings: Shadow,
     /// Fraction of the safe frame the bubble may occupy.
     pub size: f64,
     /// Corner radius as a fraction of the bubble's short side (0.5 = round).
@@ -326,6 +327,7 @@ impl Default for CameraStyle {
             border: 0.0,
             border_color: Color::WHITE,
             shadow: true,
+            shadow_settings: Shadow::default(),
             size: 0.35,
             roundness: 0.25,
             position: v2(1.0, 1.0),

@@ -176,6 +176,9 @@ enum Cmd {
         /// Render the crop box-model prototype without the rest of the editor.
         #[arg(long, value_parser = ["zero", "custom", "extreme", "left"])]
         crop_box: Option<String>,
+        /// Render the interactive shadow control without the rest of the editor.
+        #[arg(long, value_parser = ["default", "zero", "custom"])]
+        shadow_control: Option<String>,
         /// Start view: show a live preview (display or synthetic).
         #[arg(long, value_parser = ["display", "synthetic"])]
         live: Option<String>,
@@ -339,7 +342,7 @@ fn main() -> Result<()> {
             println!("{}", output.display());
             Ok(())
         }
-        Some(Cmd::Snapshot { project, tab, select, export_sheet, export_state, key_settings, fresh, light, at, window, recents, record_options, menu, transport_state, crop_box, live, output }) => {
+        Some(Cmd::Snapshot { project, tab, select, export_sheet, export_state, key_settings, fresh, light, at, window, recents, record_options, menu, transport_state, crop_box, shadow_control, live, output }) => {
             use glide::app::editor::Tab;
             let tab = tab.map(|t| {
                 match t.to_ascii_lowercase().as_str() {
@@ -365,6 +368,7 @@ fn main() -> Result<()> {
                 menu,
                 transport_state,
                 crop_box,
+                shadow_control,
                 live,
             };
             glide::app::snapshot::render(&shot, &output)?;

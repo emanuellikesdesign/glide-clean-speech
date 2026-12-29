@@ -48,6 +48,8 @@ pub struct Shot<'a> {
     pub transport_state: Option<String>,
     /// Render the interactive crop box-model prototype.
     pub crop_box: Option<String>,
+    /// Render the interactive shadow control.
+    pub shadow_control: Option<String>,
     /// Start view: show a live preview, of the main display ("display") or
     /// of Glide's synthetic demo screen ("synthetic").
     pub live: Option<String>,
@@ -68,7 +70,8 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         (640.0, 192.0)
     } else if shot.crop_box.is_some() {
         (320.0, 320.0)
-
+    } else if shot.shadow_control.is_some() {
+        (320.0, 500.0)
     } else {
         shot.size
     };
@@ -239,7 +242,27 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                     egui::Popup::open_id(ui.ctx(), egui::Id::new(if shot.window { "resize-menu" } else { "presets-menu" }));
                 }
             }
-            if let Some(state) = shot.crop_box.as_deref() {
+            if let Some(state) = shot.shadow_control.as_deref() {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::pal(ui).inspector).inner_margin(egui::Margin::same(20)))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
+                        super::widgets::set_slider_background(ui, theme::pal(ui).inspector);
+                        let mut shadow = match state {
+                            "zero" => crate::project::model::Shadow { distance: 0.0, ..Default::default() },
+                            "custom" => crate::project::model::Shadow {
+                                intensity: 0.45,
+                                angle: 225.0,
+                                distance: 70.0,
+                                blur: 60.0,
+                            },
+                            _ => crate::project::model::Shadow::default(),
+                        };
+                        super::widgets::divided_section(ui, "Shadow", |ui| {
+                            super::shadow::controls(ui, &mut shadow);
+                        });
+                    });
+            } else if let Some(state) = shot.crop_box.as_deref() {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(theme::pal(ui).inspector).inner_margin(egui::Margin::same(20)))
                     .show(ui, |ui| {

@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::engine::geom::{Rect, Vec2, v2};
 use crate::engine::scene::{CameraLayer, Frame, TextLayer};
-use crate::project::model::{Background, Color, CursorSkin, MaskKind, Style};
+use crate::project::model::{Background, Color, CursorSkin, MaskKind, Shadow, Style};
 use crate::project::recording::Recording;
 pub use gpu::Gpu;
 
@@ -510,22 +510,10 @@ impl Renderer {
         // Window layer: shadow + window, drawn to an offscreen layer so the
         // whole moving window can be motion-blurred when composited.
         let win = &frame.window;
-        let s = win.shadow;
-        if s.intensity > 0.0 {
-            let ws = win.scale;
-            let dist = s.distance * ws;
-            let a = s.angle.to_radians();
-            let off = v2(a.cos() * dist, a.sin() * dist);
-            let sigma = (s.blur * ws).max(1.0) * 0.6;
+        if win.shadow.intensity > 0.0 {
             // With a device frame the shadow follows the device body.
             let (outline, radius) = frame.device_body.unwrap_or((win.rect, win.radius));
-            let shape = outline.translate(off);
-            let rect = shape.inset(-(sigma * 3.0 + 2.0));
-            let mut d = Draw::new(MODE_SHADOW, rect, size);
-            d.shape = r4(shape);
-            d.color = [0.0, 0.0, 0.0, (s.intensity * 0.85) as f32];
-            d.p0[0] = radius as f32;
-            d.p2[0] = sigma as f32;
+            let d = shadow_draw(win.shadow, outline, radius, win.scale, 1.0, size);
             layer.push((d, TexId::Dummy));
         }
         let device_draw = |p: &crate::engine::device::Part| {
@@ -626,22 +614,8 @@ impl Renderer {
         // Camera.
         if self.has_camera {
             if let Some(cam) = &frame.camera {
-                if cam.shadow {
-                    // The screen's shadow, or a soft one when that is off.
-                    let (blur, angle, distance, intensity) = if style.shadow.intensity > 0.0 {
-                        (style.shadow.blur * k, style.shadow.angle, style.shadow.distance * k, style.shadow.intensity * 0.85)
-                    } else {
-                        (size.y * 0.03, 90.0, size.y * 0.008, 0.45)
-                    };
-                    let sigma = blur.max(1.0) * 0.6;
-                    let a = angle.to_radians();
-                    let off = v2(a.cos(), a.sin()) * (distance * 0.6);
-                    let shape = cam.rect.translate(off);
-                    let mut d = Draw::new(MODE_SHADOW, shape.inset(-(sigma * 3.0 + 2.0)), size);
-                    d.shape = r4(shape);
-                    d.color = [0.0, 0.0, 0.0, (intensity * cam.alpha) as f32];
-                    d.p0[0] = cam.radius as f32;
-                    d.p2[0] = sigma as f32;
+                if let Some(s) = cam.shadow.filter(|s| s.intensity > 0.0) {
+                    let d = shadow_draw(s, cam.rect, cam.radius, k, cam.alpha, size);
                     main.push((d, TexId::Dummy));
                 }
                 main.push((camera_draw(cam, size, true), TexId::Camera));
@@ -730,6 +704,18 @@ impl Renderer {
         }
         Image { width: w, height: h, rgba: bgra }
     }
+}
+
+fn shadow_draw(s: Shadow, outline: Rect, radius: f64, scale: f64, alpha: f64, size: Vec2) -> Draw {
+    let (sin, cos) = s.angle.to_radians().sin_cos();
+    let shape = outline.translate(v2(cos, sin) * (s.distance * scale));
+    let sigma = (s.blur * scale).max(1.0) * 0.6;
+    let mut d = Draw::new(MODE_SHADOW, shape.inset(-(sigma * 3.0 + 2.0)), size);
+    d.shape = r4(shape);
+    d.color = [0.0, 0.0, 0.0, (s.intensity * 0.6 * alpha) as f32];
+    d.p0[0] = radius as f32;
+    d.p2[0] = sigma as f32;
+    d
 }
 
 fn camera_draw(cam: &CameraLayer, size: Vec2, rounded: bool) -> Draw {

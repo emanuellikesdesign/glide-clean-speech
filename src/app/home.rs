@@ -726,7 +726,12 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         cams.extend(dev.cameras.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
         combo(ui, "cam", &mut s.camera_id, &cams);
         widgets::disclosure("Camera appearance").show(ui, |ui| {
-            if widgets::camera_look(ui, &mut s.camera_style) && !ui.ctx().input(|i| i.pointer.any_down()) {
+            let changed = widgets::camera_look(ui, &mut s.camera_style);
+            let pending = ui.id().with("camera-settings-pending");
+            if changed {
+                ui.data_mut(|data| data.insert_temp(pending, true));
+            }
+            if !ui.input(|i| i.pointer.any_down()) && ui.data_mut(|data| data.remove_temp::<bool>(pending)).is_some() {
                 action = Action::SaveSettings;
             }
             caption(ui, "Drag the camera in the preview to move it. It snaps to corners.");
@@ -1376,9 +1381,17 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
     let radius = style.radius(bubble.width() as f64, bubble.height() as f64) as f32;
     let n = style.squircle_exponent() as f32;
     let painter = ui.painter_at(frame);
-    if style.shadow {
+    let settings = style.shadow_settings;
+    if style.shadow && settings.intensity > 0.0 {
         let r = if n > 0.0 { bubble.width().min(bubble.height()) * 0.3 } else { radius };
-        let shadow = egui::epaint::Shadow { offset: [0, (8.0 * k).round() as i8], blur: (32.0 * k).clamp(4.0, 60.0) as u8, spread: 0, color: Color32::from_black_alpha(115) };
+        let (sin, cos) = settings.angle.to_radians().sin_cos();
+        let distance = settings.distance * k as f64;
+        let shadow = egui::epaint::Shadow {
+            offset: [(cos * distance).round() as i8, (sin * distance).round() as i8],
+            blur: (settings.blur * k as f64).round() as u8,
+            spread: 0,
+            color: Color32::from_black_alpha((settings.intensity * 0.6 * 255.0).round() as u8),
+        };
         painter.add(shadow.as_shape(bubble, CornerRadius::same(r.min(255.0) as u8)));
     }
     let bw = (style.border.max(0.0) as f32 * k).round().min(bubble.width().min(bubble.height()) / 2.0);

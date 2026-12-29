@@ -86,7 +86,7 @@ pub struct CameraLayer {
     /// Border width in output pixels and its colour.
     pub border: f64,
     pub border_color: [f32; 4],
-    pub shadow: bool,
+    pub shadow: Option<Shadow>,
     pub alpha: f64,
     pub blur: f64,
     pub mirror: bool,
@@ -465,7 +465,7 @@ impl Scene {
                     squircle: cs.squircle_exponent(),
                     border: cs.border_px(size.y),
                     border_color: cs.border_color.to_f32(),
-                    shadow: cs.shadow,
+                    shadow: cs.shadow.then_some(cs.shadow_settings),
                     alpha: vis[0].clamp(0.0, 1.0),
                     blur: vis[1].max(0.0) * k,
                     mirror: cs.mirror,
@@ -485,7 +485,7 @@ impl Scene {
                     squircle: 0.0,
                     border: 0.0,
                     border_color: [0.0; 4],
-                    shadow: false,
+                    shadow: None,
                     alpha: full[0].clamp(0.0, 1.0),
                     blur: full[1].max(0.0) * k,
                     mirror: cs.mirror,
@@ -699,6 +699,24 @@ mod tests {
             assert!(!texts.iter().any(|layer| layer.text.split_whitespace().any(|word| word == "um")), "{at}: {texts:?}");
         }
         assert!(scene.frame(2_500.0, 1080.0).texts.iter().any(|layer| layer.text.contains("Later")));
+    }
+
+    #[test]
+    fn camera_shadow_is_independent_and_survives_disabling() {
+        let mut rec = recording();
+        rec.meta.camera = Some(rec.meta.screen.clone());
+        let mut p = Project::default();
+        p.style.shadow.intensity = 0.0;
+        let settings = Shadow { angle: 225.0, distance: 70.0, intensity: 0.45, blur: 60.0 };
+        p.style.camera.shadow_settings = settings;
+        p.style.camera.shadow = false;
+        let mut saved: Project = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        let frame = Scene::new(saved.clone(), &rec, 60.0).frame(500.0, 1080.0);
+        assert_eq!(frame.camera.unwrap().shadow, None);
+        saved.style.camera.shadow = true;
+        let frame = Scene::new(saved, &rec, 60.0).frame(500.0, 1080.0);
+        assert_eq!(frame.camera.unwrap().shadow, Some(settings));
+        assert_eq!(frame.window.shadow.intensity, 0.0);
     }
 
     #[test]
