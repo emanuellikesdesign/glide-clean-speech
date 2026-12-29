@@ -127,7 +127,7 @@ pub struct Editor {
     last_commit: Option<Instant>,
     dirty_at: Option<Instant>,
     pub export: ExportState,
-    /// Timeline pixels per second.
+    /// Timeline pixels per second. Zero fits the recording to the viewport.
     pub px_per_sec: f32,
     pub status: Option<String>,
     pub close_requested: bool,
@@ -173,11 +173,6 @@ impl Editor {
         let mask_watch = super::maskwatch::MaskWatch::new(package.rec(&rec.meta.screen.file));
         let tab = if !project.timeline.speech_tracks.is_empty() { Tab::Transcript }
             else if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Audio };
-        let px_per_sec = if matches!(tab,Tab::Audio | Tab::Transcript) {
-            (960_000.0 / preview.scene.duration().max(1.0) as f32).clamp(20.0, 80.0)
-        } else {
-            80.0
-        };
         let mut audio = AudioPreview::new();
         audio.rebuild_now(&project, &rec, path);
         let peaks = Arc::new(Mutex::new(None));
@@ -203,7 +198,7 @@ impl Editor {
             last_commit: None,
             dirty_at: None,
             export: ExportState::default(),
-            px_per_sec,
+            px_per_sec: 0.,
             status: None,
             close_requested: false,
             transcribing: None,
@@ -923,12 +918,15 @@ impl Editor {
 
         // Timeline.
         egui::Panel::bottom("timeline")
-            .exact_size(if self.rec.meta.camera.is_some() { 292.0 } else { 244.0 } + timeline::extra_height(self))
-            .frame(egui::Frame::new().fill(p.sidebar).inner_margin(egui::Margin { top: theme::GROUP_GAP as i8, ..egui::Margin::symmetric(12, 8) }))
+            .exact_size(if self.rec.meta.camera.is_some() { 290.0 } else { 246.0 } + timeline::extra_height(self))
+            .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin { top: 12, bottom: 4, left: 16, right: 16 }))
             .show(ui, |ui| {
-                widgets::set_slider_background(ui, p.sidebar);
+                widgets::set_slider_background(ui, p.inspector);
                 super::transport::edits(ui, self);
-                widgets::gap(ui, theme::ROW_GAP);
+                widgets::gap(ui, 14.);
+                let r = ui.available_rect_before_wrap();
+                ui.painter().hline(r.expand(16.).x_range(), r.top(), egui::Stroke::new(1., p.separator));
+                ui.add_space(4.);
                 timeline::ui(ui, self);
             });
 

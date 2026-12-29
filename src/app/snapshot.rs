@@ -289,7 +289,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                         super::transport::set_preview(ui, state);
                         super::transport::clock(ui, "0:00.0", "0:48.7", None);
                         super::widgets::gap(ui, theme::GROUP_GAP);
-                        super::transport::tools(ui, compact_add, state == "playing", state == "selected", &mut 20.0);
+                        super::transport::tools(ui, compact_add, state == "playing", state == "selected", &mut 20.0, 20.0..=400.0);
                     });
             } else {
                 if shot.recents {
