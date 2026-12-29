@@ -1433,9 +1433,7 @@ fn zoom_panel(ui: &mut Ui, d: &mut Project, id: u64) {
         }
         if let ZoomMode::Manual { target } = &mut z.mode {
             caption(ui, "Click the preview to choose where to zoom.");
-            widgets::position_picker(ui, "Focus", &mut target.x, &mut target.y, (1., 1.));
-            percent(ui, "Horizontal", &mut target.x, 0.0..=1.0);
-            percent(ui, "Vertical", &mut target.y, 0.0..=1.0);
+            widgets::position_editor(ui, "Focus", &mut target.x, &mut target.y, (1., 1.));
         } else {
             percent(ui, "Edge snapping", &mut z.snap_edges, 0.0..=0.5);
         }

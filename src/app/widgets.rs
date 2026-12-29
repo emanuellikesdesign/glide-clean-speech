@@ -747,6 +747,50 @@ mod tests {
     }
 
     #[test]
+    fn position_editor_drags_to_arbitrary_points_and_clamps_to_the_pad() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        fn render(ctx: &egui::Context, point: &mut (f64, f64), events: Vec<egui::Event>) -> egui::FullOutput {
+            crate::app::test_frame(ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                position_editor(ui, "Position", &mut point.0, &mut point.1, (1.0, 1.0));
+                assert!(ui.min_rect().width() <= 281.0);
+            })
+        }
+        let mut point = (0.37, 0.41);
+        let output = render(&ctx, &mut point, vec![]);
+        for label in ["X", "Y"] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == label)));
+        }
+        let pad = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if (rect.rect.size() - vec2(88.0, 88.0)).length() < 0.01 => Some(rect.rect),
+            _ => None,
+        }).expect("position pad");
+        let bounds = pad.shrink(12.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let target = bounds.lerp_inside(vec2(0.23, 0.71));
+        let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target), button(target, true)]);
+        let _ = render(&ctx, &mut point, vec![button(target, false)]);
+        assert!((point.0 - 0.23).abs() < 0.02, "x was {}", point.0);
+        assert!((point.1 - 0.71).abs() < 0.02, "y was {}", point.1);
+
+        let outside = egui::pos2(bounds.right() + 40.0, bounds.top() - 40.0);
+        let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target), button(target, true)]);
+        let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(outside)]);
+        let _ = render(&ctx, &mut point, vec![button(outside, false)]);
+        assert_eq!(point, (1.0, 0.0));
+    }
+
+    #[test]
     fn camera_shapes_fit_without_changing_project_values() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
@@ -1521,6 +1565,80 @@ pub fn position_picker(ui: &mut Ui, label: &str, x: &mut f64, y: &mut f64, room:
     }
 }
 
+/// Continuous position editor with a draggable pad and attached X/Y controls.
+/// `room` is the normalized distance available to the positioned element.
+pub fn position_editor(ui: &mut Ui, label: &str, x: &mut f64, y: &mut f64, room: (f64, f64)) {
+    const PAD: f32 = 88.0;
+    const GAP: f32 = 12.0;
+    let p = pal(ui);
+    let controls_width = (ui.available_width() - PAD - GAP).max(140.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
+        ui.label(RichText::new(label).font(theme::semibold(theme::CAPTION)).color(p.secondary));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let (rect, _) = ui.allocate_exact_size(vec2(PAD, PAD), Sense::hover());
+            draggable_position_pad(ui, rect, label, x, y, room);
+            ui.allocate_ui_with_layout(
+                vec2(controls_width, PAD),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
+                    ui.add_space((PAD - 68.0) / 2.0);
+                    percent(ui, "X", x, 0.0..=room.0.max(0.0));
+                    percent(ui, "Y", y, 0.0..=room.1.max(0.0));
+                },
+            );
+        });
+    });
+}
+
+fn draggable_position_pad(ui: &mut Ui, rect: egui::Rect, label: &str, x: &mut f64, y: &mut f64, room: (f64, f64)) {
+    let enabled = ui.is_enabled();
+    let mut response = ui.interact(
+        rect,
+        ui.next_auto_id().with("continuous-position"),
+        if enabled { Sense::click_and_drag() } else { Sense::hover() },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, enabled, label));
+    let p = pal(ui);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8, p.field);
+    painter.rect_stroke(rect, 8, Stroke::new(1.0, p.control_border), egui::StrokeKind::Inside);
+    let bounds = rect.shrink(12.0);
+    for row in 0..3 {
+        for col in 0..3 {
+            let center = bounds.lerp_inside(vec2(col as f32 / 2.0, row as f32 / 2.0));
+            painter.circle_filled(center, 2.0, p.tertiary);
+        }
+    }
+
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    if (response.clicked() || response.dragged()) && let Some(pos) = pointer {
+        let nx = ((pos.x - bounds.left()) / bounds.width().max(1.0)).clamp(0.0, 1.0) as f64;
+        let ny = ((pos.y - bounds.top()) / bounds.height().max(1.0)).clamp(0.0, 1.0) as f64;
+        let next = (nx * room.0.max(0.0), ny * room.1.max(0.0));
+        if next != (*x, *y) {
+            (*x, *y) = next;
+            response.mark_changed();
+        }
+    }
+
+    let normalized = |value: f64, room: f64| {
+        if room > 0.0 { (value / room).clamp(0.0, 1.0) as f32 } else { 0.0 }
+    };
+    let center = bounds.lerp_inside(vec2(normalized(*x, room.0), normalized(*y, room.1)));
+    if response.hovered() || response.has_focus() {
+        painter.circle_stroke(center, 11.0, Stroke::new(1.0, p.text));
+    }
+    painter.circle_filled(center, 8.0, theme::accent());
+    painter.circle_filled(center, 2.5, theme::ON_YELLOW);
+    let cursor = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
+    let _ = response
+        .on_hover_cursor(cursor)
+        .on_hover_text(format!("{label} · drag anywhere to position"));
+}
+
 fn aspect_preview_size(aspect: crate::project::model::CameraAspect, original: f64) -> egui::Vec2 {
     use crate::project::model::CameraAspect;
     let ratio = match aspect {
@@ -1618,9 +1736,7 @@ pub fn camera_look_with_original(ui: &mut Ui, c: &mut crate::project::model::Cam
     divided_section(ui, "Size and position", |ui| {
         percent(ui, "Size", &mut c.size, 0.1..=0.8);
         percent(ui, "During zoom", &mut c.zoom_scale, 0.3..=1.0);
-        position_picker(ui, "Position", &mut c.position.x, &mut c.position.y, (1., 1.));
-        percent(ui, "Horizontal", &mut c.position.x, 0.0..=1.0);
-        percent(ui, "Vertical", &mut c.position.y, 0.0..=1.0);
+        position_editor(ui, "Position", &mut c.position.x, &mut c.position.y, (1., 1.));
     });
     divided_section(ui, "Effects", |ui| {
         stepped_slider(ui, "Border width", &mut c.border, 0.0..=20.0, " px", 1.);
