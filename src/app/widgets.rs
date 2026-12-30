@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn color_wells_are_uniform_and_open_the_full_picker() {
+    fn color_field_matches_property_size_and_opens_the_full_picker() {
         fn frame(ctx: &egui::Context, color: &mut crate::project::model::Color, events: Vec<egui::Event>) -> egui::FullOutput {
             crate::app::test_frame(ctx, egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 400.0))),
@@ -1066,14 +1066,22 @@ mod tests {
         theme::apply(&ctx);
         let mut color = crate::project::model::Color::rgb(255, 120, 80);
         let before = frame(&ctx, &mut color, vec![]);
-        let side = (280. - 6. * theme::ROW_GAP) / 7. - 2.;
+        let field = before.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) if r.rect.size() == vec2(theme::PROPERTY_W, theme::CONTROL_H) => Some(r.rect),
+            _ => None,
+        }).expect("standard property field");
+        let side = 16.0;
         let wells: Vec<_> = before.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Rect(rect) if (rect.rect.size() - vec2(side, side)).length() < 0.1 => Some(rect),
             _ => None,
         }).collect();
         assert!(wells.len() >= 2, "missing color well fill or border");
-        assert!(wells.iter().all(|rect| rect.corner_radius == CornerRadius::same(6)));
+        assert!(wells.iter().all(|rect| rect.corner_radius == CornerRadius::same(4)));
         let pos = wells[0].rect.center();
+        assert_eq!(pos, field.left_center() + vec2(theme::CONTROL_H / 2.0, 0.0));
+        assert!(before.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text() == "#ff7850" && t.pos.x > wells[0].rect.right()
+                && field.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())))));
         let button = |pressed| egui::Event::PointerButton {
             pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
         };
@@ -1310,25 +1318,35 @@ pub fn primary_sized(ui: &mut Ui, text: &str, size: egui::Vec2) -> Response {
     )
 }
 
-/// All inspector color wells match one tile in the gradient preset row.
+/// Fit the gradient presets in one row.
 pub fn color_tile_side(ui: &Ui) -> f32 {
     let columns = crate::project::model::GRADIENTS.len() as f32;
     (ui.available_width() - (columns - 1.0) * theme::ROW_GAP) / columns
 }
 
 pub fn color_row(ui: &mut Ui, label: &str, c: &mut crate::project::model::Color) {
-    let side = color_tile_side(ui);
-    control_row(ui, label, side, |ui| {
-        color_edit(ui, c, side);
-        gap_x(ui, theme::ROW_GAP);
-        color_hex(ui, c);
+    row(ui, label, |ui| {
+        let size = vec2(theme::PROPERTY_W.min(ui.available_width()), theme::CONTROL_H);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let rect = ui.max_rect();
+            let p = pal(ui);
+            ui.painter().rect_filled(rect, 6, p.control);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            color_edit(ui, c);
+            let focused = color_hex(ui, c);
+            let stroke = if focused { Stroke::new(1.5, p.accent_line) } else { Stroke::new(1.0, p.control_border) };
+            ui.painter().rect_stroke(rect, 6, stroke, egui::StrokeKind::Inside);
+        });
     });
 }
 
-fn color_hex(ui: &mut Ui, c: &mut crate::project::model::Color) {
+fn color_hex(ui: &mut Ui, c: &mut crate::project::model::Color) -> bool {
     let id = ui.auto_id_with("color-hex");
     let mut hex = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| c.hex());
-    let response = ui.add_sized([96.0, theme::CONTROL_H], singleline_text_edit(&mut hex));
+    let edit = singleline_text_edit(&mut hex)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin { right: 7, ..Default::default() });
+    let response = ui.add_sized([ui.available_width(), theme::CONTROL_H], edit);
     if response.changed() {
         ui.data_mut(|d| d.insert_temp(id, hex.clone()));
         if let Some(parsed) = crate::project::model::Color::parse(&hex) {
@@ -1343,10 +1361,10 @@ fn color_hex(ui: &mut Ui, c: &mut crate::project::model::Color) {
         "Hex color · #RRGGBB or #RRGGBBAA"
     } else {
         "Enter 6 or 8 hexadecimal digits"
-    });
+    }).has_focus()
 }
 
-fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color, size: f32) -> bool {
+fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color) {
     let mut col = Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
     let mut hsva = egui::ecolor::Hsva::from_srgba_unmultiplied(col.to_srgba_unmultiplied());
     let popup_id = ui.auto_id_with("color-picker");
@@ -1354,13 +1372,13 @@ fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color, size: f32) -> b
         egui::Popup::open_id(ui.ctx(), popup_id);
     }
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let side = vec2(size, size);
+    let side = egui::Vec2::splat(theme::CONTROL_H);
     let mut response = symbol_button(ui, "Edit color", true, side, false, |ui, center, _color| {
-        let rect = egui::Rect::from_center_size(center, side).shrink(1.0);
-        ui.painter().rect_filled(rect, 6, col);
+        let rect = egui::Rect::from_center_size(center, vec2(16.0, 16.0));
+        ui.painter().rect_filled(rect, 4, col);
         let p = pal(ui);
         let stroke = if open { Stroke::new(2.0, p.accent_line) } else { Stroke::new(1.0, p.control_border) };
-        ui.painter().rect_stroke(rect, 6, stroke, egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4, stroke, egui::StrokeKind::Inside);
     }).on_hover_text("Click to edit color");
     const PICKER: f32 = 275.0;
     const PICKER_OUTER: f32 = PICKER + 2.0 * MENU_INSET as f32 + 2.0;
@@ -1384,7 +1402,6 @@ fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color, size: f32) -> b
         let [r, g, b, a] = col.to_srgba_unmultiplied();
         c.0 = [r, g, b, a];
     }
-    changed
 }
 
 /// Single-line input with the same height, font and padding as every dropdown.
