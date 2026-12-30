@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
 
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::theme::{self, pal};
-use super::widgets::{self, caption, compact_slider, divided_section, percent, row, section, slider, toggle_row};
+use super::widgets::{self, caption, divided_section, percent, row, section, slider, toggle_row};
 use crate::engine::geom::v2;
 use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
@@ -18,7 +18,10 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             .id_salt("caption-options")
             .max_height(260.0)
             .auto_shrink([false, true])
-            .show(ui, |ui| captions(ui, ed, &mut draft));
+            .show(ui, |ui| {
+                widgets::inspector_content(ui);
+                captions(ui, ed, &mut draft);
+            });
         ed.commit(draft);
         widgets::gap(ui, theme::GROUP_GAP);
         super::transcript::panel(ui, ed);
@@ -27,19 +30,26 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let panel = (ed.selection == Selection::None).then_some(ed.tab);
     egui::ScrollArea::vertical()
         .id_salt(("inspector", panel, std::mem::discriminant(&ed.selection)))
-        .auto_shrink(false)
+        // Floating bars allocate no width; keep the content geometry fixed when they appear.
+        .auto_shrink([false, false])
         .show(ui, |ui| {
+        widgets::inspector_content(ui);
         let mut draft = ed.project.clone();
         match ed.selection {
             Selection::Zoom(id) => zoom_panel(ui, &mut draft, id),
             Selection::Slice(id) => slice_panel(ui, &mut draft, id),
             Selection::Layout(id) => layout_panel(ui, &mut draft, id),
             Selection::Mask(id) => mask_panel(ui, &mut draft, id),
+            Selection::VoiceOver(id) => {
+                let at = ed.project.timeline.voiceovers.iter().find(|v| v.id == id)
+                    .map_or(0.0, |v| ed.preview.scene.map.to_playback_nearest(v.start));
+                voiceover_panel(ui, &mut draft, id, at);
+            }
             Selection::None => {
                 match ed.tab {
                     Tab::Background => background(ui, ed, &mut draft),
                     Tab::Cursor => cursor(ui, ed, &mut draft),
-                    Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.as_ref().map(|c| (c.width, c.height))),
+                    Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
                     Tab::Audio => audio(ui, ed, &mut draft),
                     Tab::Transcript | Tab::Teleprompter => (),
                     Tab::Shortcuts => shortcuts(ui, &mut draft, ed.rec.keys.len()),
@@ -77,10 +87,15 @@ pub(super) fn delete_action(ui: &mut Ui, ed: &mut Editor) -> bool {
         Selection::Zoom(_) => "Delete zoom",
         Selection::Mask(_) => "Delete mask",
         Selection::Layout(_) => "Delete camera layout",
+        Selection::VoiceOver(_) => "Delete voice-over",
     };
     let last_clip = matches!(ed.selection, Selection::Slice(_)) && ed.project.timeline.slices.len() <= 1;
     let delete = ui.add_enabled_ui(!last_clip, |ui| {
-        widgets::icon_text_button(ui, widgets::Icon::Trash, label, None)
+        if matches!(ed.selection, Selection::Mask(_)) {
+            panel_action_response(ui, label)
+        } else {
+            widgets::icon_text_button(ui, widgets::Icon::Trash, label, None)
+        }
     }).inner;
     if delete.on_hover_text(format!("{label} (⌫)")).on_disabled_hover_text("Keep at least one clip in the timeline.").clicked() {
         ed.delete_selection();
@@ -97,6 +112,7 @@ pub(super) fn menu_delete_action(ui: &mut Ui, ed: &mut Editor) -> bool {
         Selection::Zoom(_) => "Delete zoom",
         Selection::Mask(_) => "Delete mask",
         Selection::Layout(_) => "Delete camera layout",
+        Selection::VoiceOver(_) => "Delete voice-over",
     };
     let last_clip = matches!(ed.selection, Selection::Slice(_)) && ed.project.timeline.slices.len() <= 1;
     let delete = widgets::menu_icon_item_enabled(ui, label, widgets::Icon::Trash, !last_clip)
@@ -124,7 +140,7 @@ mod tests {
         theme::apply(&ctx);
         let render = |ed: &mut Editor, events| {
             crate::app::test_frame(&ctx, RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 900.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(292.0, 900.0))),
                 events,
                 ..Default::default()
             }, |panel| ui(panel, ed))
@@ -135,6 +151,12 @@ mod tests {
                 egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.size() / 2.0),
                 _ => None,
             }).expect("delete action");
+            if name == "Delete mask" {
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.rect.contains(pos) && r.rect.width() >= 279.0
+                        && (r.rect.height() - theme::CONTROL_H).abs() < 1.0
+                )));
+            }
             let event = |pressed| Event::PointerButton {
                 pos, pressed, button: PointerButton::Primary, modifiers: egui::Modifiers::NONE,
             };
@@ -148,11 +170,16 @@ mod tests {
         ed.seek(1000.0);
         ed.split();
         ed.selection = Selection::Slice(ed.project.timeline.slices[0].id);
-        for name in ["Delete clip", "Delete zoom", "Delete mask", "Delete camera layout"] {
+        for name in ["Delete clip", "Delete zoom", "Delete mask", "Delete camera layout", "Delete voice-over"] {
             match name {
                 "Delete zoom" => ed.add_zoom(),
                 "Delete mask" => ed.add_mask(),
                 "Delete camera layout" => ed.add_camera_layout(),
+                "Delete voice-over" => {
+                    let id = ed.project.timeline.new_id();
+                    ed.project.timeline.voiceovers.push(VoiceOver { id, duration: 1000.0, ..Default::default() });
+                    ed.selection = Selection::VoiceOver(id);
+                }
                 _ => {}
             }
             let before = ed.project.timeline.clone();
@@ -241,6 +268,83 @@ mod tests {
     }
 
     #[test]
+    fn crop_box_surface_matches_the_shared_control_canvas() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let p = theme::palette(false);
+        let mut crop = crate::engine::geom::Rect::new(0.08, 0.12, 0.76, 0.68);
+        let output = render_crop(&ctx, &mut crop, vec![]);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if rect.rect.size() == vec2(280.0, 176.0)
+                && rect.corner_radius == CornerRadius::same(8)
+                && rect.fill == p.field)));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if rect.rect.size() == vec2(280.0, 176.0)
+                && rect.corner_radius == CornerRadius::same(8)
+                && rect.stroke.width == 1.0
+                && rect.stroke.color == p.control_border)));
+
+        let mut crop = crate::engine::geom::Rect::UNIT;
+        let initial = render_crop(&ctx, &mut crop, vec![]);
+        let pos = initial.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "0" => Some(text.pos + text.galley.size() / 2.0),
+            _ => None,
+        }).min_by(|a, b| a.y.total_cmp(&b.y)).expect("top crop value");
+        let field_fill = |output: &egui::FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if (rect.rect.size() - vec2(64.0, theme::CONTROL_H)).length() < 0.01 && rect.rect.contains(pos) => Some(rect.fill),
+            _ => None,
+        });
+        let button = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = render_crop(&ctx, &mut crop, vec![Event::PointerMoved(pos)]);
+        let hovered = render_crop(&ctx, &mut crop, vec![Event::PointerMoved(pos)]);
+        assert_eq!(field_fill(&hovered), Some(theme::blend(p.control, p.hover)));
+        let _ = render_crop(&ctx, &mut crop, vec![Event::PointerMoved(pos), button(true)]);
+        let pressed = render_crop(&ctx, &mut crop, vec![button(true)]);
+        assert_eq!(field_fill(&pressed), Some(theme::blend(p.control, p.pressed)));
+        let _ = render_crop(&ctx, &mut crop, vec![button(false)]);
+        let _ = render_crop(&ctx, &mut crop, vec![]);
+        let focused = render_crop(&ctx, &mut crop, vec![]);
+        assert!(focused.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if (rect.rect.size() - vec2(64.0, theme::CONTROL_H)).length() < 0.01
+                && rect.rect.contains(pos)
+                && rect.stroke.width == 1.5
+                && rect.stroke.color == p.accent_line)), "focused crop field has no accent border");
+    }
+
+    #[test]
+    fn mask_panel_uses_the_continuous_focus_editor_for_position() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let mut project = Project::default();
+        project.timeline.masks.push(Mask {
+            id: 7,
+            rect: crate::engine::geom::Rect::new(0.35, 0.35, 0.3, 0.3),
+            ..Mask::default()
+        });
+        let output = crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 600.0))),
+            ..Default::default()
+        }, |ui| {
+            ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
+            mask_panel(ui, &mut project, 7);
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01
+                && rect.corner_radius == CornerRadius::same(8))), "mask position pad is missing");
+        for label in ["Position", "X", "Y", "Width", "Height"] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == label)), "missing {label}");
+        }
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if (rect.rect.size() - vec2(172.0, 96.0)).length() < 0.01)), "mask still uses the anchor grid");
+    }
+
+    #[test]
     fn crop_box_model_preserves_the_inspector_spacing_rhythm() {
         let ctx = Context::default();
         theme::apply(&ctx);
@@ -264,8 +368,9 @@ mod tests {
     }
 
     #[test]
-    fn inspector_content_never_enters_the_scrollbar_gutter() {
-        let dir = std::env::temp_dir().join(format!("glide-scroll-gutter-{}", std::process::id()));
+    fn inspector_floating_scrollbar_does_not_change_content_width() {
+        let dir = std::env::temp_dir().join(format!("glide-scroll-floating-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("Scroll.glide");
         crate::synth::write_package(&path, 2.0, 640, 400).unwrap();
         let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
@@ -273,27 +378,40 @@ mod tests {
         let ctx = Context::default();
         theme::apply(&ctx);
         let render = |ed: &mut Editor, frame: u64| crate::app::test_frame(&ctx, RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 900.0))),
             time: Some(frame as f64 * 0.1),
             ..Default::default()
-        }, |panel| ui(panel, ed));
+        }, |panel| {
+            panel.set_max_width(292.0);
+            ui(panel, ed);
+            assert!(panel.spacing().scroll.floating);
+            assert_eq!(panel.spacing().scroll.allocated_width(), 0.0);
+        });
         let mut output = None;
+        let mut aspect_right: Option<f32> = None;
         for frame in 0..8 {
             output = Some(render(&mut ed, frame));
+            let current = output.as_ref().unwrap().shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Aspect ratio" => Some(text.pos.x + text.galley.rect.max.x),
+                _ => None,
+            }).expect("Aspect ratio label");
+            if let Some(previous) = aspect_right {
+                assert!((current - previous).abs() < 0.01, "floating scrollbar changed content width");
+            }
+            aspect_right = Some(current);
         }
         let output = output.unwrap();
-        // Seven-point bar plus its four-point inner margin, allocated only while needed.
-        const CONTENT_RIGHT: f32 = 280.0 - 11.0;
         for shape in &output.shapes {
             if let egui::Shape::Text(text) = &shape.shape {
                 let right = text.pos.x + text.galley.rect.max.x;
-                assert!(right <= CONTENT_RIGHT + 1.0, "text enters scrollbar gutter: {} at {right}", text.galley.text());
+                assert!(right <= 281.0, "content exceeds the inspector: {} at {right}", text.galley.text());
             }
         }
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape,
-            egui::Shape::Rect(rect) if rect.rect.width() <= 7.1 && rect.rect.height() > 24.0 && rect.rect.min.x >= CONTENT_RIGHT
-        )), "missing scrollbar handle outside the content gutter");
+            egui::Shape::Rect(rect) if rect.rect.width() <= 7.1 && rect.rect.height() > 24.0
+                && rect.rect.min.x >= 284.0 && rect.rect.max.x <= 300.0
+        )), "missing floating scrollbar handle");
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -367,11 +485,13 @@ mod tests {
             cursor_style_picker(ui, &ed, skin);
         });
         render(&mut skin, vec![]);
-        let previews = (0..3u8).filter(|skin_key| {
-            let id = egui::Id::new(("cursor-style-preview", ed.package.root.clone(), *skin_key));
-            ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).is_some()
-        }).count();
-        assert_eq!(previews, 3, "missing cursor preview textures");
+        let image_id = ed.preview.scene.cursor_image_at(ed.source_at_playhead());
+        let previews: std::collections::HashSet<_> = [CursorSkin::System, CursorSkin::Vector, CursorSkin::Touch]
+            .into_iter().filter_map(|skin| {
+                let id = cursor_preview_id(&ed, skin, image_id);
+                ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).map(|texture| texture.id())
+            }).collect();
+        assert_eq!(previews.len(), 3, "missing cursor preview textures");
         for (label, expected) in [
             ("Vector", CursorSkin::Vector),
             ("Touch", CursorSkin::Touch),
@@ -392,6 +512,48 @@ mod tests {
             render(&mut skin, vec![button(false)]);
             assert_eq!(skin, expected, "{label} card did not select its skin");
         }
+        drop(ed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cursor_style_selection_commits_and_invalidates_preview() {
+        let dir = std::env::temp_dir().join(format!("glide-cursor-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Cursor.glide");
+        crate::synth::write_package(&path, 1.0, 640, 400).unwrap();
+        let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        ed.tab = Tab::Cursor;
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let render = |ed: &mut Editor, events| crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 900.0))),
+            events,
+            ..Default::default()
+        }, |panel| ui(panel, ed));
+
+        assert!(ed.preview.draw(1200.0, (256, 256)), "initial preview was not drawn");
+        assert!(!ed.preview.draw(1200.0, (256, 256)), "unchanged preview target was recreated");
+        let before = ed.preview.read_pixels().expect("initial preview pixels");
+        let output = render(&mut ed, vec![]);
+        let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Touch" => Some(text.pos + text.galley.rect.center().to_vec2()),
+            _ => None,
+        }).expect("Touch cursor card");
+        let button = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(&mut ed, vec![Event::PointerMoved(pos), button(true)]);
+        render(&mut ed, vec![button(false)]);
+
+        assert_eq!(ed.project.style.cursor.skin, CursorSkin::Touch);
+        assert_eq!(ed.preview.scene.project.style.cursor.skin, CursorSkin::Touch);
+        ed.preview.draw(1200.0, (256, 256));
+        let after = ed.preview.read_pixels().expect("updated preview pixels");
+        assert_ne!(before.2, after.2, "cursor skin edit did not change the rendered preview");
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -428,7 +590,78 @@ mod tests {
             render(&mut effect, vec![Event::PointerMoved(pos), button(true)]);
             render(&mut effect, vec![button(false)]);
             assert_eq!(effect, expected, "{label} card did not select its effect");
+            if label == "Ripple" {
+                effect = ClickEffect::Ripple { strength: 4.0 };
+                render(&mut effect, vec![button(true)]);
+                render(&mut effect, vec![button(false)]);
+                assert_eq!(effect, ClickEffect::Ripple { strength: 4.0 });
+            }
         }
+    }
+
+    #[test]
+    fn preview_tiles_share_fixed_geometry_and_label_alignment() {
+        let dir = std::env::temp_dir().join(format!("glide-preview-geometry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Preview.glide");
+        crate::synth::write_package(&path, 1.0, 640, 400).unwrap();
+        let ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let mut skin = CursorSkin::System;
+        let cursor_output = crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 140.0))),
+            ..Default::default()
+        }, |ui| {
+            ui.set_width(280.0);
+            cursor_style_picker(ui, &ed, &mut skin);
+        });
+        let mut effect = ClickEffect::None;
+        let click_output = crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 100.0))),
+            ..Default::default()
+        }, |ui| {
+            ui.set_width(280.0);
+            click_effect_picker(ui, &mut effect);
+        });
+        fn cards(output: &egui::FullOutput) -> Vec<Rect> {
+            let mut cards: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.corner_radius == CornerRadius::same(8)
+                        && (rect.rect.height() - PREVIEW_CARD_H).abs() < 0.01 => Some(rect.rect),
+                _ => None,
+            }).collect();
+            cards.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            cards.dedup();
+            cards
+        }
+        fn label_offsets(output: &egui::FullOutput, cards: &[Rect], labels: &[&str]) -> Vec<(f32, f32)> {
+            labels.iter().map(|label| {
+                let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == *label => Some(text),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing {label}"));
+                let center = text.pos + text.galley.rect.center().to_vec2();
+                let card = cards.iter().find(|card| card.left() <= center.x && center.x <= card.right())
+                    .unwrap_or_else(|| panic!("no card for {label}"));
+                (center.x - card.center().x, center.y - card.top())
+            }).collect()
+        }
+        let cursor_cards = cards(&cursor_output);
+        let click_cards = cards(&click_output);
+        let card_w = (280.0 - 2.0 * theme::ROW_GAP) / 3.0;
+        for cards in [&cursor_cards, &click_cards] {
+            assert_eq!(cards.len(), 3);
+            assert!(cards.iter().all(|card| (card.size() - vec2(card_w, PREVIEW_CARD_H)).length() < 0.1), "{cards:?}");
+        }
+        let cursor_labels = label_offsets(&cursor_output, &cursor_cards, &["Original", "Vector", "Touch"]);
+        let click_labels = label_offsets(&click_output, &click_cards, &["None", "Circle", "Ripple"]);
+        for (cursor, click) in cursor_labels.iter().zip(&click_labels) {
+            assert!((cursor.0 - click.0).abs() < 1.0 && (cursor.1 - click.1).abs() < 0.1,
+                "preview labels are misaligned: {cursor_labels:?} vs {click_labels:?}");
+        }
+        drop(ed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -476,6 +709,64 @@ mod tests {
         }
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dependent_options_hide_without_clearing_saved_values() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let mut project = Project::default();
+        project.style.camera.hide = true;
+        project.style.camera.size = 0.61;
+        project.style.shortcuts.show = false;
+        project.style.shortcuts.single_keys = true;
+        project.style.shortcuts.size = 1.75;
+        project.timeline.zooms.push(Zoom {
+            id: 7,
+            disabled: true,
+            scale: 4.25,
+            snap_edges: 0.4,
+            instant: true,
+            ..Default::default()
+        });
+        let render = |project: &mut Project| crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 3000.0))),
+            ..Default::default()
+        }, |ui| {
+            camera(ui, project, true);
+            shortcuts(ui, project, 1);
+            zoom_panel(ui, project, 7);
+        });
+        fn texts(output: &egui::FullOutput) -> Vec<&str> {
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect()
+        }
+        let hidden = render(&mut project);
+        let hidden = texts(&hidden);
+        for label in ["Show camera", "Show keystrokes", "Enable zoom"] {
+            assert!(hidden.contains(&label), "parent toggle {label} was hidden");
+        }
+        for label in ["Shape", "All keys", "Key size", "Level", "Edge snapping", "Instant zoom"] {
+            assert!(!hidden.contains(&label), "dependent control {label} is still visible");
+        }
+        assert_eq!(project.style.camera.size, 0.61);
+        assert!(project.style.shortcuts.single_keys);
+        assert_eq!(project.style.shortcuts.size, 1.75);
+        assert_eq!(project.timeline.zooms[0].scale, 4.25);
+        assert_eq!(project.timeline.zooms[0].snap_edges, 0.4);
+        assert!(project.timeline.zooms[0].instant);
+
+        project.style.camera.hide = false;
+        project.style.shortcuts.show = true;
+        project.timeline.zooms[0].disabled = false;
+        let shown = render(&mut project);
+        let shown = texts(&shown);
+        for label in ["Shape", "All keys", "Key size", "Level", "Edge snapping", "Instant zoom", "Cursor"] {
+            assert!(shown.contains(&label), "enabled control {label} is missing");
+        }
+        assert!(!shown.contains(&"Follow mouse"));
     }
 
     #[test]
@@ -795,8 +1086,12 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     }
 }
 
+fn panel_action_response(ui: &mut Ui, label: &str) -> egui::Response {
+    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label))
+}
+
 fn panel_action(ui: &mut Ui, label: &str) -> bool {
-    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label)).clicked()
+    panel_action_response(ui, label).clicked()
 }
 
 pub(super) fn crop_box_header(ui: &mut Ui, recording: crate::engine::geom::Vec2) {
@@ -831,7 +1126,7 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
     );
     let p = pal(ui);
     let painter = ui.painter();
-    painter.rect_filled(outer, CornerRadius::same(8), p.field);
+    widgets::ControlCanvas::new(outer).surface(painter, p);
     let accent = |alpha| Color32::from_rgba_unmultiplied(p.accent_line.r(), p.accent_line.g(), p.accent_line.b(), alpha);
     let strength = l.max(r).max(t).max(b);
     if strength > 0.001 {
@@ -887,16 +1182,17 @@ fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut 
     // Absolute overlays must not advance the parent's vertical cursor.
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let p = pal(&child);
-    let style = |widget: &mut egui::style::WidgetVisuals| {
-        widget.bg_fill = p.control;
+    let style = |widget: &mut egui::style::WidgetVisuals, fill: Color32| {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
         widget.bg_stroke = Stroke::new(1.0, p.control_border);
         widget.corner_radius = CornerRadius::same(6);
     };
     let visuals = child.visuals_mut();
-    style(&mut visuals.widgets.inactive);
-    style(&mut visuals.widgets.hovered);
-    style(&mut visuals.widgets.active);
-    style(&mut visuals.widgets.open);
+    style(&mut visuals.widgets.inactive, p.control);
+    style(&mut visuals.widgets.hovered, theme::blend(p.control, p.hover));
+    style(&mut visuals.widgets.active, theme::blend(p.control, p.pressed));
+    style(&mut visuals.widgets.open, theme::blend(p.control, p.pressed));
     child.spacing_mut().button_padding = vec2(6.0, theme::DETAIL_GAP);
     let response = child.push_id(label, |ui| {
         ui.add_sized(
@@ -910,6 +1206,14 @@ fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut 
         )
     }).inner;
     let changed = response.changed();
+    if response.has_focus() {
+        child.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(6),
+            Stroke::new(1.5, p.accent_line),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.on_hover_text(format!("Crop {label} · drag or type a percentage"));
     changed
 }
@@ -930,68 +1234,94 @@ fn spring_controls(ui: &mut Ui, id: &str, cfg: &mut Option<SpringConfig>, title:
     }
 }
 
+fn cursor_preview_id(ed: &Editor, skin: CursorSkin, image_id: u32) -> egui::Id {
+    egui::Id::new(("cursor-style-preview", &ed.package.root, std::mem::discriminant(&skin), image_id))
+}
+
 fn cursor_preview_texture(ui: &Ui, ed: &Editor, skin: CursorSkin) -> egui::TextureHandle {
-    let skin_key = match skin {
-        CursorSkin::System => 0,
-        CursorSkin::Vector => 1,
-        CursorSkin::Touch => 2,
-    };
-    let id = egui::Id::new(("cursor-style-preview", ed.package.root.clone(), skin_key));
+    let image_id = ed.preview.scene.cursor_image_at(ed.source_at_playhead());
+    let id = cursor_preview_id(ed, skin, image_id);
     if let Some(texture) = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return texture;
     }
-    let recorded = ed.rec.cursors.first();
-    let image = match skin {
-        CursorSkin::System => recorded
-            .and_then(|c| c.file.as_ref())
-            .and_then(|file| crate::render::Image::from_png(&ed.package.root.join("recording/cursors").join(file)).ok())
-            .unwrap_or_else(|| crate::render::art::vector_cursor(recorded.and_then(|c| c.system.as_deref())).0),
-        CursorSkin::Vector => crate::render::art::vector_cursor(recorded.and_then(|c| c.system.as_deref())).0,
-        CursorSkin::Touch => crate::render::art::touch_cursor().0,
-    };
+    let recorded = ed.rec.cursors.iter().find(|c| c.id == image_id);
+    let image = crate::render::cursor_artwork(skin, recorded, Some(&ed.package.root)).0;
     let pixels = egui::ColorImage::from_rgba_premultiplied(
         [image.width as usize, image.height as usize],
         &image.rgba,
     );
-    let texture = ui.ctx().load_texture(format!("cursor-preview-{skin_key}"), pixels, egui::TextureOptions::LINEAR);
+    let texture = ui.ctx().load_texture(format!("cursor-preview-{skin:?}-{image_id}"), pixels, egui::TextureOptions::LINEAR);
     ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
     texture
 }
 
+const PREVIEW_CARD_H: f32 = 64.0;
+const PREVIEW_IMAGE_SIZE: f32 = 28.0;
+const PREVIEW_LABEL_H: f32 = theme::CAPTION_LINE_H;
+
 fn preview_card(ui: &mut Ui, active: bool, label: &'static str, full_name: &'static str, content: impl FnOnce(&mut Ui)) -> bool {
     let p = pal(ui);
-    let mut frame = egui::Frame::new()
-        .inner_margin(egui::Margin { left: 4, right: 4, top: 8, bottom: 8 })
-        .corner_radius(8)
-        .begin(ui);
-    frame.content_ui.vertical_centered(|ui| {
-        content(ui);
-        widgets::gap(ui, theme::DETAIL_GAP);
-        ui.label(
-            RichText::new(label)
-                .size(theme::CAPTION)
-                .line_height(Some(theme::CAPTION_LINE_H))
-                .color(if active { p.text } else { p.secondary }),
-        );
-    });
-    let row = frame.allocate_space(ui);
-    let response = row.interact(Sense::click());
-    frame.frame.fill = if active {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PREVIEW_CARD_H), Sense::click());
+    let fill = if active {
         p.pressed
     } else if response.hovered() {
         p.hover
     } else {
         p.field
     };
-    frame.frame.stroke = Stroke::new(
-        if active { 1.5 } else { 1.0 },
-        if active { p.accent_line } else { p.control_border },
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(if active { 1.5 } else { 1.0 }, if active { p.accent_line } else { p.control_border }),
+        egui::StrokeKind::Inside,
     );
-    frame.paint(ui);
+    let content_rect = egui::Rect::from_min_max(rect.min + vec2(4.0, 8.0), rect.max - vec2(4.0, 8.0));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(content_rect)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, theme::DETAIL_GAP);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), PREVIEW_IMAGE_SIZE),
+                egui::Layout::top_down(egui::Align::Center),
+                content,
+            );
+            widgets::gap(ui, theme::DETAIL_GAP);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), PREVIEW_LABEL_H),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(label)
+                            .size(theme::CAPTION)
+                            .line_height(Some(theme::CAPTION_LINE_H))
+                            .color(if active { p.text } else { p.secondary }),
+                    );
+                },
+            );
+        },
+    );
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, full_name));
     let clicked = response.clicked();
     response.on_hover_text(full_name);
     clicked
+}
+
+fn preview_tile(
+    ui: &mut Ui,
+    width: f32,
+    active: bool,
+    label: &'static str,
+    full_name: &'static str,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
+    ui.allocate_ui_with_layout(
+        vec2(width, PREVIEW_CARD_H),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| preview_card(ui, active, label, full_name, content),
+    ).inner
 }
 
 fn cursor_style_picker(ui: &mut Ui, ed: &Editor, selected: &mut CursorSkin) {
@@ -1005,20 +1335,18 @@ fn cursor_style_picker(ui: &mut Ui, ed: &Editor, selected: &mut CursorSkin) {
             (CursorSkin::Vector, "Vector", "Vector cursor"),
             (CursorSkin::Touch, "Touch", "Touch circle"),
         ] {
-            ui.allocate_ui_with_layout(vec2(card_w, 64.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                if preview_card(ui, *selected == skin, label, full_name, |ui| {
-                    let texture = cursor_preview_texture(ui, ed, skin);
-                    ui.add(egui::Image::new(&texture).fit_to_exact_size(vec2(28.0, 28.0)));
-                }) {
-                    *selected = skin;
-                }
-            });
+            if preview_tile(ui, card_w, *selected == skin, label, full_name, |ui| {
+                let texture = cursor_preview_texture(ui, ed, skin);
+                ui.add(egui::Image::new(&texture).fit_to_exact_size(vec2(PREVIEW_IMAGE_SIZE, PREVIEW_IMAGE_SIZE)));
+            }) {
+                *selected = skin;
+            }
         }
     });
 }
 
 fn click_effect_preview(ui: &mut Ui, kind: u8) {
-    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(PREVIEW_IMAGE_SIZE, PREVIEW_IMAGE_SIZE), Sense::hover());
     let p = pal(ui);
     let painter = ui.painter();
     let center = rect.center();
@@ -1060,15 +1388,13 @@ fn click_effect_picker(ui: &mut Ui, value: &mut ClickEffect) {
             (1, "Circle", "Expanding circle"),
             (2, "Ripple", "Ripple shockwave"),
         ] {
-            ui.allocate_ui_with_layout(vec2(card_w, 64.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                if preview_card(ui, active == kind, label, full_name, |ui| click_effect_preview(ui, kind)) {
-                    next = Some(match kind {
-                        0 => ClickEffect::None,
-                        1 => ClickEffect::Circle,
-                        _ => ClickEffect::Ripple { strength: 2.0 },
-                    });
-                }
-            });
+            if preview_tile(ui, card_w, active == kind, label, full_name, |ui| click_effect_preview(ui, kind)) && active != kind {
+                next = Some(match kind {
+                    0 => ClickEffect::None,
+                    1 => ClickEffect::Circle,
+                    _ => ClickEffect::Ripple { strength: 2.0 },
+                });
+            }
         }
     });
     if let Some(effect) = next {
@@ -1092,49 +1418,58 @@ fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
     if ed.rec.mouse.is_empty() {
         caption(ui, "This recording has no cursor data.");
     }
+    let mut show = !c.hide;
     section(ui, "Cursor", |ui| {
-        let mut show = !c.hide;
         if toggle_row(ui, "Show cursor", &mut show) { c.hide = !show; }
-        slider(ui, "Size", &mut c.size, 0.5..=4.0, "×");
-        cursor_style_picker(ui, ed, &mut c.skin);
-    });
-    divided_section(ui, "Movement", |ui| {
-        cursor_picker(ui, "cursor-motion", "Smoothing", &mut c.smoothing, &[
-            (None, "Off"),
-            (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
-            (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"),
-            (Some(SpringConfig::CURSOR_MEDIUM), "Gentle"),
-        ]);
-        spring_controls(ui, "Smoothing", &mut c.smoothing, "Adjust smoothing");
-        percent(ui, "Tilt", &mut c.tilt, 0.0..=1.0);
-    });
-    divided_section(ui, "Visibility and looping", |ui| {
-        let mut idle = c.hide_idle_ms.is_some();
-        if toggle_row(ui, "Hide when idle", &mut idle) {
-            c.hide_idle_ms = idle.then_some(2000.0);
-        }
-        if let Some(ms) = &mut c.hide_idle_ms {
-            slider(ui, "Hide after", ms, 500.0..=10_000.0, " ms");
-        }
-        let mut lp = c.loop_ms.is_some();
-        if toggle_row(ui, "Loop position at end", &mut lp) {
-            c.loop_ms = lp.then_some(1000.0);
-        }
-        if let Some(ms) = &mut c.loop_ms {
-            slider(ui, "Loop over", ms, 300.0..=5000.0, " ms");
-        }
-        let mut freeze = c.freeze_ms > 0.0;
-        if toggle_row(ui, "Freeze at end", &mut freeze) {
-            c.freeze_ms = if freeze { 1000.0 } else { 0.0 };
-        }
-        if c.freeze_ms > 0.0 {
-            slider(ui, "Freeze for", &mut c.freeze_ms, 200.0..=5000.0, " ms");
+        if show {
+            slider(ui, "Size", &mut c.size, 0.5..=4.0, "×");
+            cursor_style_picker(ui, ed, &mut c.skin);
         }
     });
+    if show {
+        divided_section(ui, "Movement", |ui| {
+            cursor_picker(ui, "cursor-motion", "Smoothing", &mut c.smoothing, &[
+                (None, "Off"),
+                (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
+                (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"),
+                (Some(SpringConfig::CURSOR_MEDIUM), "Gentle"),
+            ]);
+            spring_controls(ui, "Smoothing", &mut c.smoothing, "Adjust smoothing");
+            if c.smoothing.is_some() {
+                percent(ui, "Tilt", &mut c.tilt, 0.0..=1.0);
+            }
+        });
+        divided_section(ui, "Visibility and looping", |ui| {
+            let mut idle = c.hide_idle_ms.is_some();
+            if toggle_row(ui, "Hide when idle", &mut idle) {
+                c.hide_idle_ms = idle.then_some(2000.0);
+            }
+            if let Some(ms) = &mut c.hide_idle_ms {
+                slider(ui, "Hide after", ms, 500.0..=10_000.0, " ms");
+            }
+            let mut lp = c.loop_ms.is_some();
+            if toggle_row(ui, "Loop position at end", &mut lp) {
+                c.loop_ms = lp.then_some(1000.0);
+            }
+            if let Some(ms) = &mut c.loop_ms {
+                slider(ui, "Loop over", ms, 300.0..=5000.0, " ms");
+                return;
+            }
+            let mut freeze = c.freeze_ms > 0.0;
+            if toggle_row(ui, "Freeze at end", &mut freeze) {
+                c.freeze_ms = if freeze { 1000.0 } else { 0.0 };
+            }
+            if c.freeze_ms > 0.0 {
+                slider(ui, "Freeze for", &mut c.freeze_ms, 200.0..=5000.0, " ms");
+            }
+        });
+    }
     divided_section(ui, "Clicks", |ui| {
-        click_effect_picker(ui, &mut c.click_effect);
-        if let ClickEffect::Ripple { strength } = &mut c.click_effect {
-            slider(ui, "Strength", strength, 0.5..=5.0, "");
+        if show {
+            click_effect_picker(ui, &mut c.click_effect);
+            if let ClickEffect::Ripple { strength } = &mut c.click_effect {
+                slider(ui, "Strength", strength, 0.5..=5.0, "");
+            }
         }
         toggle_row(ui, "Click sounds", &mut d.style.audio.click_sounds);
         if d.style.audio.click_sounds {
@@ -1143,26 +1478,27 @@ fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
     });
 }
 
-fn camera(ui: &mut Ui, d: &mut Project, camera: Option<(u32, u32)>) {
+fn camera(ui: &mut Ui, d: &mut Project, has_camera: bool) {
     widgets::heading_text(ui, "Camera");
-    if camera.is_none() {
+    if !has_camera {
         caption(ui, "This recording has no camera track. Turn on Camera in Capture before your next recording.");
         return;
     }
     let c = &mut d.style.camera;
     let mut show = !c.hide;
     if toggle_row(ui, "Show camera", &mut show) { c.hide = !show; }
-    widgets::panel_divider(ui);
-    let original = camera.map_or(16.0 / 9.0, |(width, height)| {
-        if width > 0 && height > 0 { width as f64 / height as f64 } else { 16.0 / 9.0 }
-    });
-    widgets::camera_look_with_original(ui, c, original);
+    if show {
+        widgets::panel_divider(ui);
+        widgets::camera_look(ui, c);
+    }
 }
 
 fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     widgets::heading_text(ui, "Captions");
     toggle_row(ui, "Show captions", &mut d.style.captions.show);
-    slider(ui, "Text size", &mut d.style.captions.size, 0.5..=2.0, "×");
+    if d.style.captions.show {
+        slider(ui, "Text size", &mut d.style.captions.size, 0.5..=2.0, "×");
+    }
     let title = if ed.rec.transcript.is_empty() { "Transcription" } else { "Edit captions" };
     divided_section(ui, title, |ui| {
         if ed.rec.transcript.is_empty() {
@@ -1249,28 +1585,32 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     let system = ed.rec.meta.system_audio.is_some();
     let narration = !d.timeline.voiceovers.is_empty();
     let a = &mut d.style.audio;
+    let mut mic_on = mic && !a.mute_mic;
+    let mut system_on = system && !a.mute_system;
     section(ui, "Audio mix", |ui| {
         let peaks = *ed.peaks.lock().unwrap_or_else(|e| e.into_inner());
         let silent = |p: Option<f32>| peaks.is_some() && super::editor::TrackPeaks::silent(p);
         if mic {
-            let mut on = !a.mute_mic;
+            let mut on = mic_on;
             if toggle_row(ui, "Microphone", &mut on) {
                 a.mute_mic = !on;
+                mic_on = on;
             }
-            if silent(peaks.and_then(|p| p.mic)) {
+            if mic_on && silent(peaks.and_then(|p| p.mic)) {
                 caption(ui, "The microphone track is silent.");
             }
         }
-        if mic || narration {
+        if mic_on || narration {
             toggle_row(ui, "Enhance voice", &mut a.enhance_mic);
         }
         volume(ui, "Master volume", &mut a.volume, 2.);
         if system {
-            let mut on = !a.mute_system;
+            let mut on = system_on;
             if toggle_row(ui, "System audio", &mut on) {
                 a.mute_system = !on;
+                system_on = on;
             }
-            if silent(peaks.and_then(|p| p.system)) {
+            if system_on && silent(peaks.and_then(|p| p.system)) {
                 caption(ui, "The system audio track is silent.");
             }
         }
@@ -1279,9 +1619,27 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         widgets::panel_divider(ui);
         super::speech::panel(ui, ed);
     }
-    if mic || narration {
-        divided_section(ui, "Voice pitch", |ui| {
-            compact_slider(ui, "Masculine ↔ feminine", &mut a.voice_pitch, -3.0..=3.0, 0.1);
+    if mic_on || narration {
+        divided_section(ui, "Voice modulation", |ui| {
+            let mut preset = if (a.voice_pitch + 3.0).abs() < 0.0001 {
+                0
+            } else if a.voice_pitch.abs() < 0.0001 {
+                1
+            } else if (a.voice_pitch - 3.0).abs() < 0.0001 {
+                2
+            } else {
+                -1
+            };
+            if widgets::choice(ui, &mut preset, &[(0, "Masculine"), (1, "Natural"), (2, "Feminine")]) {
+                a.voice_pitch = match preset {
+                    0 => -3.0,
+                    1 => 0.0,
+                    2 => 3.0,
+                    _ => a.voice_pitch,
+                };
+            }
+            widgets::stepped_slider(ui, "Pitch", &mut a.voice_pitch, -3.0..=3.0, " st", 0.1);
+            percent(ui, "Warmth", &mut a.voice_warmth, 0.0..=1.0);
         });
     }
     divided_section(ui, "Voice-over", |ui| {
@@ -1304,7 +1662,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             }
         }
         if narration {
-            if mic || system {
+            if mic_on || system_on {
                 widgets::gap(ui, theme::ROW_GAP);
                 toggle_row(ui, "Lower recorded audio", &mut a.duck_under_voiceover);
                 if a.duck_under_voiceover {
@@ -1364,8 +1722,10 @@ fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {
     }
     widgets::gap(ui, theme::GROUP_GAP);
     toggle_row(ui, "Show keystrokes", &mut s.show);
-    widgets::choice(ui, &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
-    slider(ui, "Key size", &mut s.size, 0.5..=2.0, "×");
+    if s.show {
+        widgets::choice(ui, &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
+        slider(ui, "Key size", &mut s.size, 0.5..=2.0, "×");
+    }
 }
 
 fn motion_blur(ui: &mut Ui, m: &mut MotionBlur) {
@@ -1418,28 +1778,30 @@ fn animation(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
 fn zoom_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     let Some(z) = d.timeline.zooms.iter_mut().find(|z| z.id == id) else { return };
     section(ui, "Zoom", |ui| {
-        slider(ui, "Level", &mut z.scale, 1.0..=5.0, "×");
-        let mut mode = match z.mode {
-            ZoomMode::Auto => 0,
-            ZoomMode::Manual { .. } => 1,
-            ZoomMode::FollowMouse => 2,
-        };
-        if widgets::choice(ui, &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Follow mouse")]) {
-            z.mode = match mode {
-                1 => ZoomMode::Manual { target: v2(0.5, 0.5) },
-                2 => ZoomMode::FollowMouse,
-                _ => ZoomMode::Auto,
-            };
-        }
-        if let ZoomMode::Manual { target } = &mut z.mode {
-            caption(ui, "Click the preview to choose where to zoom.");
-            widgets::position_editor(ui, "Focus", &mut target.x, &mut target.y, (1., 1.));
-        } else {
-            percent(ui, "Edge snapping", &mut z.snap_edges, 0.0..=0.5);
-        }
-        toggle_row(ui, "Instant zoom", &mut z.instant);
         let mut enabled = !z.disabled;
         if toggle_row(ui, "Enable zoom", &mut enabled) { z.disabled = !enabled; }
+        if enabled {
+            slider(ui, "Level", &mut z.scale, 1.0..=5.0, "×");
+            let mut mode = match z.mode {
+                ZoomMode::Auto => 0,
+                ZoomMode::Manual { .. } => 1,
+                ZoomMode::FollowMouse => 2,
+            };
+            if widgets::choice(ui, &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Cursor")]) {
+                z.mode = match mode {
+                    1 => ZoomMode::Manual { target: v2(0.5, 0.5) },
+                    2 => ZoomMode::FollowMouse,
+                    _ => ZoomMode::Auto,
+                };
+            }
+            if let ZoomMode::Manual { target } = &mut z.mode {
+                caption(ui, "Click the preview to choose where to zoom.");
+                widgets::position_editor(ui, "Focus", &mut target.x, &mut target.y, (1., 1.));
+            } else {
+                percent(ui, "Edge snapping", &mut z.snap_edges, 0.0..=0.5);
+            }
+            toggle_row(ui, "Instant zoom", &mut z.instant);
+        }
         widgets::panel_divider(ui);
         caption(ui, &format!("{} – {}", widgets::fmt_time(z.start), widgets::fmt_time(z.end)));
     });
@@ -1480,6 +1842,15 @@ fn layout_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     });
 }
 
+fn voiceover_panel(ui: &mut Ui, d: &mut Project, id: u64, at: f64) {
+    let Some(vo) = d.timeline.voiceovers.iter_mut().find(|v| v.id == id) else { return };
+    section(ui, "Voice-over", |ui| {
+        volume(ui, "Volume", &mut vo.volume, 2.);
+        widgets::panel_divider(ui);
+        caption(ui, &format!("{} · {:.1} s", widgets::fmt_time(at), vo.playback_ms() / 1000.));
+    });
+}
+
 fn mask_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     use crate::project::model::{Mask, MaskKind};
     let Some(m) = d.timeline.masks.iter_mut().find(|m| m.id == id) else { return };
@@ -1497,11 +1868,15 @@ fn mask_panel(ui: &mut Ui, d: &mut Project, id: u64) {
         slider(ui, "Roundness", &mut m.radius, 0.0..=60.0, " px");
         caption(ui, "Drag to draw a mask. Drag inside it to move it.");
         divided_section(ui, "Position and size", |ui| {
-            widgets::position_picker(ui, "Position", &mut m.rect.x, &mut m.rect.y, (1. - m.rect.w, 1. - m.rect.h));
-            percent(ui, "Left", &mut m.rect.x, 0.0..=1.0);
-            percent(ui, "Top", &mut m.rect.y, 0.0..=1.0);
-            percent(ui, "Width", &mut m.rect.w, 0.01..=1.0);
-            percent(ui, "Height", &mut m.rect.h, 0.01..=1.0);
+            widgets::position_and_size_editor(
+                ui,
+                "Position",
+                &mut m.rect.x,
+                &mut m.rect.y,
+                &mut m.rect.w,
+                &mut m.rect.h,
+                0.01,
+            );
         });
         widgets::panel_divider(ui);
         caption(ui, &format!("{} – {}", widgets::fmt_time(m.start), widgets::fmt_time(m.end)));

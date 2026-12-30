@@ -1320,8 +1320,7 @@ fn capture_strip(ui: &mut Ui, s: &mut Settings, dev: &Devices, live: &LiveView) 
 fn bubble_rect(style: &crate::project::model::CameraStyle, frame: egui::Rect, cam: egui::Vec2) -> egui::Rect {
     use crate::engine::{camera, geom::v2};
     let out = v2(frame.width() as f64, frame.height() as f64);
-    let aspect = camera::aspect(style, v2(cam.x as f64, cam.y as f64));
-    let r = camera::bubble_rect(out, aspect, style.size, style.position);
+    let r = camera::bubble_rect_for_style(out, style, v2(cam.x as f64, cam.y as f64), style.size, style.position);
     egui::Rect::from_min_size(frame.min + vec2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32))
 }
 
@@ -1361,15 +1360,21 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
     let mut action = Action::None;
     let bubble = bubble_rect(style, frame, cam);
     let resp = ui.interact(bubble, ui.id().with("camera-drag"), Sense::drag());
+    let m = frame.width().min(frame.height()) * camera::SAFE_MARGIN as f32;
+    let room = frame.size() - vec2(2.0 * m, 2.0 * m) - bubble.size();
     if resp.dragged() {
-        // Position is the bubble's place in the room the safe frame leaves.
-        let m = frame.width().min(frame.height()) * camera::SAFE_MARGIN as f32;
-        let room = (frame.size() - vec2(2.0 * m, 2.0 * m) - bubble.size()).max(vec2(1.0, 1.0));
-        let min = bubble.min + resp.drag_delta() - frame.min - vec2(m, m);
-        style.position = v2((min.x / room.x).clamp(0.0, 1.0) as f64, (min.y / room.y).clamp(0.0, 1.0) as f64);
+        let delta = resp.drag_delta();
+        if room.x >= 1.0 {
+            style.position.x = (style.position.x + f64::from(delta.x / room.x)).clamp(0.0, 1.0);
+        }
+        if room.y >= 1.0 {
+            style.position.y = (style.position.y + f64::from(delta.y / room.y)).clamp(0.0, 1.0);
+        }
     }
-    let snap = |p: f64| if p < SNAP { Some(0.0) } else if p > 1.0 - SNAP { Some(1.0) } else { None };
-    let corner = snap(style.position.x).zip(snap(style.position.y)).map(|(x, y)| v2(x, y));
+    let snap = |p: f64, space: f32| {
+        if space < 1.0 { Some(p) } else if p < SNAP { Some(0.0) } else if p > 1.0 - SNAP { Some(1.0) } else { None }
+    };
+    let corner = snap(style.position.x, room.x).zip(snap(style.position.y, room.y)).map(|(x, y)| v2(x, y));
     if resp.drag_stopped() {
         if let Some(c) = corner {
             style.position = c;
@@ -1394,7 +1399,7 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
         };
         painter.add(shadow.as_shape(bubble, CornerRadius::same(r.min(255.0) as u8)));
     }
-    let bw = (style.border.max(0.0) as f32 * k).round().min(bubble.width().min(bubble.height()) / 2.0);
+    let bw = style.border_px(frame.height() as f64, bubble.width().min(bubble.height()) as f64) as f32;
     if bw > 0.0 {
         let [r, g, b, _] = style.border_color.0;
         let pts = widgets::bubble_outline(bubble, radius, n);
@@ -1539,6 +1544,58 @@ fn ago(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_drag_preserves_position_on_an_axis_without_room() {
+        use crate::{engine::geom::v2, project::model::CameraStyle};
+        let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 540.));
+        for (width, height, delta) in [(2., 1., vec2(0., 20.)), (1., 2., vec2(20., 0.))] {
+            let ctx = egui::Context::default();
+            let mut style = CameraStyle { size: 0.65, width, height, position: v2(0.65, 0.55), ..Default::default() };
+            let start = bubble_rect(&style, frame, frame.size()).center();
+            let end = start + delta;
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+            };
+            for events in [vec![], vec![egui::Event::PointerMoved(start)], vec![button(start, true)],
+                vec![egui::Event::PointerMoved(end)], vec![button(end, false)]] {
+                let _ = crate::app::test_frame(&ctx, egui::RawInput { screen_rect: Some(frame), events, ..Default::default() }, |ui| {
+                    camera_bubble(ui, &mut style, frame, egui::TextureId::User(1), frame.size());
+                });
+            }
+            assert!((bubble_rect(&style, frame, frame.size()).center() - end).length() < 0.01);
+            if width == 2. { assert_eq!(style.position.x, 0.65); } else { assert_eq!(style.position.y, 0.55); }
+        }
+    }
+
+    #[test]
+    fn thick_camera_border_leaves_finite_texture_coordinates() {
+        let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 540.));
+        let mut style = crate::project::model::CameraStyle { size: 0.1, height: 0.25, border: 20., ..Default::default() };
+        let tex = egui::TextureId::User(1);
+        let output = crate::app::test_frame(&egui::Context::default(), egui::RawInput {
+            screen_rect: Some(frame), ..Default::default()
+        }, |ui| {
+            camera_bubble(ui, &mut style, frame, tex, frame.size());
+        });
+        let mesh = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Mesh(m) if m.texture_id == tex => Some(m),
+            _ => None,
+        }).expect("camera mesh");
+        assert!(mesh.vertices.iter().all(|v| v.uv.is_finite()));
+    }
+
+    #[test]
+    fn camera_preview_uses_rounded_dimension_multipliers() {
+        let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 540.0));
+        let cam = vec2(1920.0, 1080.0);
+        let plain = crate::project::model::CameraStyle { position: crate::engine::geom::v2(0.0, 0.0), ..Default::default() };
+        let base = bubble_rect(&plain, frame, cam);
+        let scaled = crate::project::model::CameraStyle { width: 1.5, height: 0.75, ..plain };
+        let r = bubble_rect(&scaled, frame, cam);
+        assert!((r.width() - base.width() * 1.5).abs() < 0.01);
+        assert!((r.height() - base.height() * 0.75).abs() < 0.01);
+    }
 
     #[test]
     fn rehearsal_can_open_and_close_without_enabling_recording_overlay() {

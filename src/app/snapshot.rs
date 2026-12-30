@@ -24,7 +24,7 @@ pub struct Shot<'a> {
     /// Editor for this project, or the home view when None.
     pub project: Option<&'a Path>,
     pub tab: Option<Tab>,
-    /// Select the first "zoom", "mask" or "slice".
+    /// Select the first "zoom", "mask", "slice" or "voiceover".
     pub select: Option<String>,
     pub export_sheet: bool,
     /// Preview export settings, progress, success or failure without running a job.
@@ -89,6 +89,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             Some("zoom") => tl.zooms.first().map_or(Selection::None, |z| Selection::Zoom(z.id)),
             Some("mask") => tl.masks.first().map_or(Selection::None, |m| Selection::Mask(m.id)),
             Some("slice") => tl.slices.first().map_or(Selection::None, |s| Selection::Slice(s.id)),
+            Some("voiceover") => tl.voiceovers.first().map_or(Selection::None, |v| Selection::VoiceOver(v.id)),
             _ => Selection::None,
         };
         ed.export.open = shot.export_sheet || shot.export_state.is_some();

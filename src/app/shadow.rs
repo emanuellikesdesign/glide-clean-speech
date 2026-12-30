@@ -214,36 +214,40 @@ fn stage(ui: &mut Ui, shadow: &mut Shadow) -> Response {
     }
 
     let geometry = geometry(shadow);
+    let canvas = widgets::ControlCanvas::new(rect);
     let painter = ui.painter().with_clip_rect(rect);
     let p = pal(ui);
-    painter.rect_filled(rect, CornerRadius::same(8), p.field);
+    canvas.fill(&painter, p);
     paint_beam(&painter, rect, shadow, geometry, p.accent_line);
     paint_shadow(&painter, rect, shadow, geometry);
     paint_object(ui, &object, object_rect, shadow, geometry, scale);
-    paint_handle(&painter, rect, geometry, p, scale.max(0.75));
+    let drag_mode = ui.data(|data| data.get_temp::<DragMode>(response.id));
+    let over_torch = ui
+        .input(|input| input.pointer.hover_pos().or(input.pointer.interact_pos()))
+        .is_some_and(|pointer| pointer.distance(map_point(rect, geometry.torch)) <= 16.0);
+    let over_child = object.hovered()
+        || object.is_pointer_button_down_on()
+        || over_torch
+        || dots.iter().any(|(_, _, dot)| dot.hovered() || dot.is_pointer_button_down_on());
+    paint_handle(
+        &painter,
+        rect,
+        geometry,
+        p,
+        ui.visuals().dark_mode,
+        response.hovered() && !over_child,
+        response.is_pointer_button_down_on() && !over_child && !matches!(drag_mode, Some(DragMode::Torch)),
+    );
     paint_torch(ui, rect, geometry, p);
     for (index, center, dot) in &dots {
         let (_, angle, _, _) = DIRECTIONS[*index];
         let selected = shadow.distance > 0.0 && normalize_angle(shadow.angle) == angle;
-        widgets::radio_dot(ui, dot, *center, selected, scale.max(0.75));
+        widgets::radio_dot(ui, dot, *center, selected);
     }
     paint_corner_masks(&painter, rect, p.inspector);
 
     let painter = ui.painter();
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, p.control_border),
-        egui::StrokeKind::Inside,
-    );
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(10),
-            Stroke::new(1.5, p.accent_line),
-            egui::StrokeKind::Outside,
-        );
-    }
+    canvas.chrome(painter, p, response.has_focus());
     if *shadow != before {
         response.mark_changed();
     }
@@ -373,7 +377,9 @@ fn paint_object(
     let p = pal(ui);
     let painter = ui.painter();
     let radius = CornerRadius::same((12.0 * scale).round() as u8);
-    let fill = if response.hovered() {
+    let fill = if response.is_pointer_button_down_on() {
+        theme::blend(p.control, p.pressed)
+    } else if response.hovered() {
         theme::blend(p.control, p.hover)
     } else {
         p.control
@@ -421,13 +427,19 @@ fn paint_object(
     }
 }
 
-fn paint_handle(painter: &egui::Painter, rect: Rect, geometry: Geometry, p: theme::Palette, scale: f32) {
-    painter.circle(
-        map_point(rect, geometry.handle),
-        11.0 * scale,
-        p.control,
-        Stroke::new(1.5, p.accent_line),
-    );
+fn paint_handle(
+    painter: &egui::Painter,
+    rect: Rect,
+    geometry: Geometry,
+    p: theme::Palette,
+    dark: bool,
+    hovered: bool,
+    pressed: bool,
+) {
+    widgets::Knob::new(map_point(rect, geometry.handle), true)
+        .hovered(hovered)
+        .pressed(pressed)
+        .paint(painter, p, dark);
 }
 
 fn paint_torch(ui: &Ui, rect: Rect, geometry: Geometry, p: theme::Palette) {
@@ -488,6 +500,68 @@ mod tests {
         let output = render(ctx, shadow, vec![key_event(key, true)]);
         render(ctx, shadow, vec![key_event(key, false)]);
         output
+    }
+
+    #[test]
+    fn stage_surface_and_handle_match_the_shared_canvas_family() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let p = theme::palette(false);
+        let mut shadow = Shadow::default();
+        let (idle, rect) = render_stage(&ctx, &mut shadow, vec![]);
+        assert!(idle.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(r)
+            if (r.rect.size() - rect.size()).length() < 0.01
+                && r.corner_radius == CornerRadius::same(8)
+                && r.fill == p.field)));
+        assert!(idle.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(r)
+            if (r.rect.size() - rect.size()).length() < 0.01
+                && r.corner_radius == CornerRadius::same(8)
+                && r.stroke.width == 1.0
+                && r.stroke.color == p.control_border)));
+        let handle = map_point(rect, geometry(&shadow).handle);
+        assert!(idle.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Circle(circle)
+            if (circle.center - handle).length() < 0.01
+                && circle.radius == 9.0
+                && circle.fill == theme::accent())));
+        assert!(idle.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Circle(circle)
+            if (circle.center - handle).length() < 0.01
+                && circle.radius == 2.5
+                && circle.fill == theme::ON_YELLOW)));
+
+        let hovered = render(&ctx, &mut shadow, vec![Event::PointerMoved(rect.center() + vec2(30.0, 0.0))]);
+        assert!(hovered.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Circle(circle)
+            if (circle.center - handle).length() < 0.01
+                && circle.radius == 11.0
+                && circle.stroke.width == 1.5
+                && circle.stroke.color == p.text)));
+        let dot_center = map_point(rect, vec2(116.0, 0.0));
+        let over_dot = render(&ctx, &mut shadow, vec![Event::PointerMoved(dot_center)]);
+        assert!(over_dot.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Circle(circle)
+            if (circle.center - dot_center).length() < 0.01
+                && circle.radius == 11.0
+                && circle.stroke.width == 1.5
+                && circle.stroke.color == p.text)));
+        assert!(!over_dot.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Circle(circle)
+            if (circle.center - handle).length() < 0.01 && circle.radius == 11.0)), "handle ring duplicates a snap dot ring");
+        let torch_center = map_point(rect, geometry(&shadow).torch);
+        let over_torch = render(&ctx, &mut shadow, vec![Event::PointerMoved(torch_center)]);
+        assert!(!over_torch.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Circle(circle)
+            if (circle.center - handle).length() < 0.01 && circle.radius == 11.0)), "handle ring shows over the flashlight");
+
+        let mut stage_id = None;
+        let _ = crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 320.0))),
+            ..Default::default()
+        }, |ui| {
+            stage_id = Some(stage(ui, &mut shadow).id);
+        });
+        ctx.memory_mut(|memory| memory.request_focus(stage_id.unwrap()));
+        let focused = render(&ctx, &mut shadow, vec![]);
+        assert!(focused.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(r)
+            if (r.rect.size() - (rect.size() + vec2(4.0, 4.0))).length() < 0.01
+                && r.corner_radius == CornerRadius::same(10)
+                && r.stroke.width == 1.5
+                && r.stroke.color == p.accent_line)));
     }
 
     #[test]
@@ -661,14 +735,14 @@ mod tests {
         press_key(&ctx, &mut shadow, Key::ArrowDown);
         assert_eq!(shadow.distance, 0.0);
 
+        let _ = stage_rect;
         ctx.memory_mut(|memory| memory.request_focus(dot_id.unwrap()));
         let output = press_key(&ctx, &mut shadow, Key::Space);
         assert_eq!(shadow.angle, 225.0);
         assert_eq!(shadow.distance, 25.0);
-        let scale = stage_rect.unwrap().width() / STAGE;
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape,
-            Shape::Circle(circle) if (circle.radius - 11.0 * scale.max(0.75)).abs() < 0.01 && circle.stroke.width == 1.5
+            Shape::Circle(circle) if (circle.radius - 11.0).abs() < 0.01 && circle.stroke.width == 1.5
         )));
     }
 }

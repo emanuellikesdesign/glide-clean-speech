@@ -598,7 +598,7 @@ impl Recorder {
         }
         // The camera bubble as set up before recording.
         if let Some(cs) = self.opts.camera_style {
-            proj.style.camera = crate::project::model::CameraStyle { zoom_scale: proj.style.camera.zoom_scale, hide: false, ..cs };
+            proj.style.camera = crate::project::model::CameraStyle { hide: false, ..cs };
         }
         pkg.save_project(&proj)?;
         Ok(())

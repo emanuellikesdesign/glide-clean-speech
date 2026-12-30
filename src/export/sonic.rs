@@ -53,6 +53,35 @@ pub fn apply_pitch(buf: &mut Vec<Stereo>, semitones: f64) {
     *buf = output;
 }
 
+/// Apply gentle, duration-preserving warmth with a one-pole low-pass.
+/// Zero (and negative values) bypass the filter bit-for-bit; the product
+/// control range is 0..=1, with higher values removing more high frequency.
+pub fn apply_warmth(buf: &mut [Stereo], warmth: f64) {
+    let warmth = if warmth.is_finite() { warmth.clamp(0.0, 1.0) } else { 0.0 };
+    if warmth <= 1e-6 || buf.is_empty() {
+        return;
+    }
+    // Blend in the filter gradually so the first step stays close to bypass.
+    let cutoff = 12_000.0 * (3_000.0_f64 / 12_000.0).powf(warmth);
+    let rc = 1.0 / (std::f64::consts::TAU * cutoff);
+    let dt = 1.0 / RATE;
+    let alpha = (dt / (rc + dt)) as f32;
+    let mut state = [0.0f32; 2];
+    for sample in buf {
+        for channel in 0..2 {
+            state[channel] += alpha * (sample[channel] - state[channel]);
+            sample[channel] += warmth as f32 * (state[channel] - sample[channel]);
+        }
+    }
+}
+
+/// Shared voice processing for microphone and voice-over tracks. Pitch is
+/// applied first, then warmth; both preserve the buffer's frame count.
+pub fn apply_voice_modulation(buf: &mut Vec<Stereo>, semitones: f64, warmth: f64) {
+    apply_pitch(buf, semitones);
+    apply_warmth(buf, warmth);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +141,47 @@ mod tests {
         let expected = buf.clone();
         apply_pitch(&mut buf, 0.0);
         assert_eq!(buf, expected);
+    }
+
+    #[test]
+    fn first_warmth_step_stays_close_to_bypass() {
+        let dry = sine(8000.0, 0.1);
+        let mut wet = dry.clone();
+        apply_warmth(&mut wet, 0.01);
+        assert_ne!(dry, wet);
+        assert!(dry.iter().zip(wet).all(|(a, b)| (a[0] - b[0]).abs() < 0.003));
+    }
+
+    #[test]
+    fn warmth_neutral_is_bit_exact() {
+        let mut buf = sine(220.0, 0.1);
+        let expected = buf.clone();
+        apply_voice_modulation(&mut buf, 0.0, 0.0);
+        assert_eq!(buf, expected);
+    }
+
+    #[test]
+    fn warmth_preserves_length() {
+        let mut buf = sine(220.0, 0.25);
+        let frames = buf.len();
+        apply_voice_modulation(&mut buf, 0.0, 1.0);
+        assert_eq!(buf.len(), frames);
+        assert!(buf.iter().flatten().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn warmth_attenuates_high_frequencies() {
+        let mut buf = sine(8_000.0, 1.0);
+        let skip = RATE as usize / 10;
+        let rms = |samples: &[Stereo]| {
+            (samples[skip..].iter().map(|sample| f64::from(sample[0]) * f64::from(sample[0])).sum::<f64>()
+                / (samples.len() - skip) as f64)
+                .sqrt()
+        };
+        let before = rms(&buf);
+        apply_warmth(&mut buf, 1.0);
+        let after = rms(&buf);
+        assert!(after < before * 0.5, "high-frequency RMS {before:.4} -> {after:.4}");
     }
 
     #[test]

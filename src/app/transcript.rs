@@ -29,6 +29,8 @@ fn key_banner(ui: &mut Ui, enabled: bool) {
 }
 
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
+    let scroll_width = ui.available_width();
+    widgets::inspector_content(ui);
     let tl = &ed.project.timeline;
     let colors = pal(ui);
     let enabled = ed.voice.is_none() && ed.export.running.is_none();
@@ -107,11 +109,13 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     };
     let mut followed = false;
     let text_height = (ui.available_height() - theme::TASK_GAP - theme::CONTROL_H).max(0.);
+    ui.set_max_width(scroll_width);
     egui::ScrollArea::vertical()
         .id_salt("transcript-text")
         .max_height(text_height)
         .auto_shrink(false)
         .show(ui, |ui| {
+            widgets::inspector_content(ui);
             for (track, words) in tracks.iter().enumerate() {
                 if tracks.len() > 1 {
                     if track > 0 {
@@ -215,6 +219,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             }
             widgets::gap(ui, theme::GROUP_GAP);
         });
+    widgets::inspector_content(ui);
     widgets::panel_divider(ui);
     let now = ui.input(|i| i.time);
     let label = if now < ed.speech.copied_until { "Copied" } else { "Copy final text" };

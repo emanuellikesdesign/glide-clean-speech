@@ -18,8 +18,24 @@ use bytemuck::{Pod, Zeroable};
 use crate::engine::geom::{Rect, Vec2, v2};
 use crate::engine::scene::{CameraLayer, Frame, TextLayer};
 use crate::project::model::{Background, Color, CursorSkin, MaskKind, Shadow, Style};
-use crate::project::recording::Recording;
+use crate::project::recording::{CursorImage, Recording};
 pub use gpu::Gpu;
+
+pub(crate) fn cursor_artwork(skin: CursorSkin, cursor: Option<&CursorImage>, package: Option<&Path>) -> (Image, Vec2, f64) {
+    if skin == CursorSkin::Touch {
+        return art::touch_cursor();
+    }
+    let kind = cursor.and_then(|c| c.system.as_deref());
+    // Keep the recorded pointer for shapes without a vector equivalent.
+    if (skin == CursorSkin::System || !matches!(kind, Some("arrow" | "ibeam")))
+        && let Some(c) = cursor
+        && let Some((file, dir)) = c.file.as_ref().zip(package)
+        && let Ok(img) = Image::from_png(&dir.join("recording/cursors").join(file))
+    {
+        return (img, v2(c.hotspot.0, c.hotspot.1), c.size.1 / 23.0);
+    }
+    art::vector_cursor(kind)
+}
 
 /// Format of the final frame (matches CoreVideo BGRA buffers).
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -137,6 +153,7 @@ pub struct Renderer {
     textures: HashMap<TexId, Tex>,
     layer_view: Option<(wgpu::TextureView, (u32, u32))>,
     cursor_art: HashMap<u32, (Vec2, f64)>,
+    cursor_skin: Option<CursorSkin>,
     background: Option<Background>,
     background_size: Vec2,
     text: text::TextCache,
@@ -235,6 +252,7 @@ impl Renderer {
             textures: HashMap::new(),
             layer_view: None,
             cursor_art: HashMap::new(),
+            cursor_skin: None,
             background: None,
             background_size: Vec2::ZERO,
             text: text::TextCache::new(),
@@ -407,12 +425,8 @@ impl Renderer {
                 self.textures.remove(&TexId::Background);
             }
         }
-        let skin_key = match style.cursor.skin {
-            CursorSkin::System => 0,
-            CursorSkin::Vector => 1,
-            CursorSkin::Touch => 2,
-        };
-        if self.cursor_art.get(&u32::MAX).map(|v| v.1) != Some(skin_key as f64) {
+        if self.cursor_skin != Some(style.cursor.skin) {
+            self.cursor_skin = Some(style.cursor.skin);
             self.cursor_art.clear();
             for k in self.textures.keys().copied().collect::<Vec<_>>() {
                 if matches!(k, TexId::Cursor(_)) {
@@ -420,34 +434,15 @@ impl Renderer {
                 }
             }
             for c in &rec.cursors {
-                let (img, hotspot, scale) = match style.cursor.skin {
-                    CursorSkin::System => {
-                        let loaded =
-                            c.file.as_ref().zip(package_dir).and_then(|(f, dir)| Image::from_png(&dir.join("recording/cursors").join(f)).ok());
-                        match loaded {
-                            Some(img) => {
-                                // Height relative to a standard 23 pt arrow.
-                                let scale = c.size.1 / 23.0;
-                                (img, v2(c.hotspot.0, c.hotspot.1), scale)
-                            }
-                            None => art::vector_cursor(c.system.as_deref()),
-                        }
-                    }
-                    CursorSkin::Vector => art::vector_cursor(c.system.as_deref()),
-                    CursorSkin::Touch => art::touch_cursor(),
-                };
+                let (img, hotspot, scale) = cursor_artwork(style.cursor.skin, Some(c), package_dir);
                 self.upload(TexId::Cursor(c.id), &img, true);
                 self.cursor_art.insert(c.id, (hotspot, scale));
             }
             if rec.cursors.is_empty() {
-                let (img, hotspot, scale) = match style.cursor.skin {
-                    CursorSkin::Touch => art::touch_cursor(),
-                    _ => art::vector_cursor(Some("arrow")),
-                };
+                let (img, hotspot, scale) = cursor_artwork(style.cursor.skin, None, package_dir);
                 self.upload(TexId::Cursor(0), &img, true);
                 self.cursor_art.insert(0, (hotspot, scale));
             }
-            self.cursor_art.insert(u32::MAX, (Vec2::ZERO, skin_key as f64));
         }
     }
 
@@ -765,4 +760,37 @@ fn mip_chain(img: &Image) -> Vec<Image> {
         }
     }
     levels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_cursor_skin_replaces_cached_cursor_art() {
+        let dir = std::env::temp_dir().join(format!("glide-render-cursor-skin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Cursor.glide");
+        crate::synth::write_package(&path, 1.0, 640, 400).unwrap();
+        let package = crate::project::Package::new(&path);
+        let (mut project, rec) = package.load().unwrap();
+        let mut renderer = Renderer::new(Gpu::headless().unwrap());
+        renderer.prepare(&project.style, &rec, Some(&path));
+        let vector_size = renderer.textures[&TexId::Cursor(0)].size;
+        let vector_art = renderer.cursor_art[&0];
+
+        project.style.cursor.skin = CursorSkin::Touch;
+        renderer.prepare(&project.style, &rec, Some(&path));
+        assert_eq!(renderer.cursor_skin, Some(CursorSkin::Touch));
+        assert_ne!(renderer.textures[&TexId::Cursor(0)].size, vector_size);
+        assert_ne!(renderer.cursor_art[&0], vector_art);
+
+        project.style.cursor.skin = CursorSkin::Vector;
+        renderer.prepare(&project.style, &rec, Some(&path));
+        assert_eq!(renderer.cursor_skin, Some(CursorSkin::Vector));
+        assert_eq!(renderer.textures[&TexId::Cursor(0)].size, vector_size);
+        assert_eq!(renderer.cursor_art[&0], vector_art);
+        drop(renderer);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

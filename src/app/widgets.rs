@@ -5,15 +5,21 @@ use egui::{Color32, CornerRadius, Response, RichText, Sense, Stroke, Ui, vec2};
 use super::theme::{self, pal};
 pub use super::icons::Icon;
 
-/// Allocate room for a scrollbar only while one is needed. Unlike a floating
-/// bar, this never covers content; unlike a permanent gutter, short panels
-/// keep their original width and padding.
+pub const SCROLL_GUTTER: i8 = 12;
+
+/// Keep a fixed gap inside the scroll area so the handle stays draggable.
+pub fn inspector_content(ui: &mut Ui) {
+    ui.set_max_width((ui.available_width() - f32::from(SCROLL_GUTTER)).max(0.0));
+}
+
 pub fn inspector_scroll_style(ui: &mut Ui) {
     ui.spacing_mut().scroll = egui::style::ScrollStyle {
         bar_width: 7.0,
         handle_min_length: 24.0,
         bar_inner_margin: 4.0,
-        ..egui::style::ScrollStyle::solid()
+        bar_outer_margin: 0.0,
+        floating_allocated_width: 0.0,
+        ..egui::style::ScrollStyle::floating()
     };
 }
 
@@ -556,7 +562,7 @@ pub fn repaint_compact_slider(
     let position_rx = response.rect.height() / 2.5 * theme::SLIDER_KNOB_ASPECT;
     let usable = (track.width() - 2.0 * position_rx).max(0.0);
     let x = track.left() + position_rx + usable * fraction;
-    if x > track.left() {
+    if fraction > 0.0 && min != max {
         let active = egui::Rect::from_min_max(
             egui::pos2(track.left(), rail.top()),
             egui::pos2((x + 6.0).min(track.right()), rail.bottom()),
@@ -707,6 +713,7 @@ mod tests {
                 let response = ui.add(
                     egui::Slider::new(value, 0.0..=1.0)
                         .show_value(false)
+                        .trailing_fill(false)
                         .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: theme::SLIDER_KNOB_ASPECT }),
                 );
                 *track_rect = response.rect;
@@ -714,6 +721,20 @@ mod tests {
                 assert!(response.interact_rect.height() >= theme::CONTROL_H);
             },
         )
+    }
+
+    #[test]
+    fn inspector_scrollbars_float_without_allocating_width() {
+        let ctx = egui::Context::default();
+        let _ = crate::app::test_frame(&ctx, Default::default(), |ui| {
+            inspector_scroll_style(ui);
+            let scroll = ui.spacing().scroll;
+            assert!(scroll.floating);
+            assert_eq!(scroll.allocated_width(), 0.0);
+            assert_eq!(scroll.bar_width, 7.0);
+            assert_eq!(scroll.handle_min_length, 24.0);
+            assert_eq!(scroll.bar_inner_margin, 4.0);
+        });
     }
 
     #[test]
@@ -767,10 +788,10 @@ mod tests {
                 egui::Shape::Text(text) if text.galley.text() == label)));
         }
         let pad = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if (rect.rect.size() - vec2(88.0, 88.0)).length() < 0.01 => Some(rect.rect),
+            egui::Shape::Rect(rect) if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01 => Some(rect.rect),
             _ => None,
         }).expect("position pad");
-        let bounds = pad.shrink(12.0);
+        let bounds = pad.shrink(18.0);
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -791,6 +812,99 @@ mod tests {
     }
 
     #[test]
+    fn position_widgets_share_surface_and_knob_geometry() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let p = theme::palette(false);
+        let mut point = (0.4, 0.6);
+        let picker = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 120.))),
+            ..Default::default()
+        }, |ui| {
+            position_picker(ui, "Position", &mut point.0, &mut point.1, (0.8, 0.6));
+        });
+        let pad = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
+            ..Default::default()
+        }, |ui| position_editor(ui, "Position", &mut point.0, &mut point.1, (1.0, 1.0)));
+        let surface = |output: &egui::FullOutput, size: egui::Vec2| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if (rect.rect.size() - size).length() < 0.01 && rect.stroke.width == 1.0 => {
+                Some((rect.corner_radius, rect.stroke))
+            }
+            _ => None,
+        });
+        let picker_surface = surface(&picker, vec2(172., 96.)).expect("position grid surface");
+        let pad_surface = surface(&pad, vec2(96., 96.)).expect("position pad surface");
+        for (radius, stroke) in [picker_surface, pad_surface] {
+            assert_eq!(radius, CornerRadius::same(8));
+            assert_eq!(stroke.color, p.control_border);
+        }
+        assert!(picker.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if rect.rect.size() == vec2(172., 96.) && rect.fill == p.field)));
+        let pad_rect = pad.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.rect.size() == vec2(96., 96.) && rect.fill == p.field => Some(rect.rect),
+            _ => None,
+        }).expect("position pad fill");
+        let guide_under_knob = pad_rect.shrink(18.0).center();
+        assert!(!pad.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle)
+            if (circle.center - guide_under_knob).length() < 0.01 && circle.radius == 9.0)), "guide dot shows through the drag handle");
+        for output in [&picker, &pad] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle)
+                if circle.radius == 9.0 && circle.fill == theme::accent())));
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle)
+                if circle.radius == 2.5 && circle.fill == theme::ON_YELLOW)));
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle)
+                if circle.radius == 9.0 && circle.fill == p.pressed)));
+        }
+    }
+
+    #[test]
+    fn position_pad_hover_and_focus_use_shared_rings_and_keyboard_nudging() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let p = theme::palette(false);
+        let mut point = (0.5, 0.5);
+        fn render(ctx: &egui::Context, point: &mut (f64, f64), events: Vec<egui::Event>) -> egui::FullOutput {
+            crate::app::test_frame(ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
+                events,
+                ..Default::default()
+            }, |ui| position_editor(ui, "Position", &mut point.0, &mut point.1, (1.0, 1.0)))
+        }
+        let idle = render(&ctx, &mut point, vec![]);
+        let pad = idle.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01 => Some(rect.rect),
+            _ => None,
+        }).expect("position pad");
+        let hovered = render(&ctx, &mut point, vec![egui::Event::PointerMoved(pad.center())]);
+        assert!(hovered.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle)
+            if circle.radius == 11.0 && circle.stroke.width == 1.5 && circle.stroke.color == p.text)));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: pad.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = render(&ctx, &mut point, vec![button(true)]);
+        let _ = render(&ctx, &mut point, vec![button(false)]);
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let before = point.0;
+        let held = render(&ctx, &mut point, vec![key(true)]);
+        let _ = render(&ctx, &mut point, vec![key(false)]);
+        assert!(point.0 < before, "left arrow did not nudge the position");
+        assert!(held.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if (rect.rect.size() - vec2(100.0, 100.0)).length() < 0.01
+                && rect.stroke.width == 1.5
+                && rect.stroke.color == p.accent_line)));
+    }
+
+    #[test]
     fn camera_shapes_fit_without_changing_project_values() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
@@ -803,51 +917,6 @@ mod tests {
                 assert!(!camera_look(ui, &mut c));
                 assert!(ui.min_rect().width() <= 281.);
             });
-        }
-    }
-
-    #[test]
-    fn camera_aspect_choices_have_labels_and_change_the_selected_ratio() {
-        use crate::project::model::{CameraAspect, CameraStyle};
-        let ctx = egui::Context::default();
-        theme::apply(&ctx);
-        let mut c = CameraStyle::default();
-        let mut render = |events| {
-            let output = crate::app::test_frame(&ctx, egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 200.))),
-                events,
-                ..Default::default()
-            }, |ui| {
-                aspect_picker(ui, &mut c, 1.6);
-                assert!(ui.min_rect().width() <= 281.);
-            });
-            (output, c.aspect)
-        };
-        let (output, _) = render(vec![]);
-        for label in ["Original", "16:9", "9:16", "1:1"] {
-            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if text.galley.text() == label)), "missing {label}");
-        }
-        for (label, expected) in [
-            ("16:9", CameraAspect::Horizontal),
-            ("9:16", CameraAspect::Vertical),
-            ("1:1", CameraAspect::Square),
-            ("Original", CameraAspect::Original),
-        ] {
-            let (output, _) = render(vec![]);
-            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.size() * 0.5),
-                _ => None,
-            }).unwrap();
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            let _ = render(vec![egui::Event::PointerMoved(pos), button(true)]);
-            let (_, selected) = render(vec![button(false)]);
-            assert_eq!(selected, expected, "clicking {label}");
         }
     }
 
@@ -1048,6 +1117,26 @@ mod tests {
         render_compact_slider(&ctx, &mut value, &mut track_rect, vec![egui::Event::PointerMoved(pos), button(true)]);
         render_compact_slider(&ctx, &mut value, &mut track_rect, vec![button(false)]);
         assert!(value > 0.9, "slider drag no longer updates the value: {value}");
+    }
+
+    #[test]
+    fn compact_slider_paints_no_active_fill_at_zero() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut value = 0.0;
+        let mut track_rect = egui::Rect::NOTHING;
+        let has_active_fill = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.fill == theme::YELLOW && rect.rect.height() == theme::SLIDER_RAIL_H
+            ))
+        };
+
+        let output = render_compact_slider(&ctx, &mut value, &mut track_rect, vec![]);
+        assert!(!has_active_fill(&output), "zero-valued slider painted an active fill");
+
+        value = 0.5;
+        let output = render_compact_slider(&ctx, &mut value, &mut track_rect, vec![]);
+        assert!(has_active_fill(&output), "positive-valued slider lost its active fill");
     }
 
     #[test]
@@ -1530,16 +1619,126 @@ pub fn percent(ui: &mut Ui, label: &str, value: &mut f64, limits: std::ops::Rang
     false
 }
 
-/// Radio affordance shared by position grids and the shadow stage.
-pub fn radio_dot(ui: &Ui, response: &Response, center: egui::Pos2, selected: bool, scale: f32) {
-    let p = pal(ui);
-    let painter = ui.painter();
-    let fill = if selected { theme::accent() } else if ui.visuals().dark_mode { p.control } else { p.pressed };
-    painter.circle_filled(center, 9.0 * scale, fill);
-    if response.hovered() || response.has_focus() {
-        painter.circle_stroke(center, 11.0 * scale, Stroke::new(1.5, p.text));
+/// Shared surface for the inspector's direct-manipulation canvases: the
+/// shadow stage, crop box, position grid and position pad.
+#[derive(Clone, Copy)]
+pub struct ControlCanvas {
+    pub rect: egui::Rect,
+}
+
+impl ControlCanvas {
+    pub const RADIUS: u8 = 8;
+    pub const INSET: f32 = 18.0;
+
+    pub fn new(rect: egui::Rect) -> Self {
+        Self { rect }
     }
-    painter.circle_filled(center, 2.5 * scale, if selected { theme::ON_YELLOW } else { p.secondary });
+
+    pub fn interior(&self) -> egui::Rect {
+        self.rect.shrink(Self::INSET)
+    }
+
+    pub fn fill(&self, painter: &egui::Painter, p: theme::Palette) {
+        painter.rect_filled(self.rect, CornerRadius::same(Self::RADIUS), p.field);
+    }
+
+    pub fn outline(&self, painter: &egui::Painter, p: theme::Palette) {
+        painter.rect_stroke(
+            self.rect,
+            CornerRadius::same(Self::RADIUS),
+            Stroke::new(1.0, p.control_border),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    pub fn surface(&self, painter: &egui::Painter, p: theme::Palette) {
+        self.fill(painter, p);
+        self.outline(painter, p);
+    }
+
+    pub fn focus_ring(&self, painter: &egui::Painter, p: theme::Palette) {
+        painter.rect_stroke(
+            self.rect.expand(2.0),
+            CornerRadius::same(Self::RADIUS + 2),
+            Stroke::new(Knob::RING_WIDTH, p.accent_line),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    /// Paint the outline and focus ring above canvas contents.
+    pub fn chrome(&self, painter: &egui::Painter, p: theme::Palette, focused: bool) {
+        self.outline(painter, p);
+        if focused {
+            self.focus_ring(painter, p);
+        }
+    }
+}
+
+/// One circular anchor or drag handle. Selected anchors and handles use the
+/// accent fill; idle anchors stay neutral. Hover and press add a text ring,
+/// while keyboard focus uses the accent focus ring.
+#[derive(Clone, Copy)]
+pub struct Knob {
+    pub center: egui::Pos2,
+    pub selected: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+}
+
+impl Knob {
+    pub const RADIUS: f32 = 9.0;
+    pub const CENTER_RADIUS: f32 = 2.5;
+    pub const RING_RADIUS: f32 = 11.0;
+    pub const RING_WIDTH: f32 = 1.5;
+
+    pub fn new(center: egui::Pos2, selected: bool) -> Self {
+        Self { center, selected, hovered: false, pressed: false, focused: false }
+    }
+
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
+        self
+    }
+
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = pressed;
+        self
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn interactive(mut self, response: &Response) -> Self {
+        self.hovered = response.hovered();
+        self.pressed = response.is_pointer_button_down_on();
+        self.focused = response.has_focus();
+        self
+    }
+
+    pub fn paint(&self, painter: &egui::Painter, p: theme::Palette, dark: bool) {
+        let fill = if self.selected { theme::accent() } else if dark { p.control } else { p.pressed };
+        painter.circle_filled(self.center, Self::RADIUS, fill);
+        if self.focused {
+            painter.circle_stroke(self.center, Self::RING_RADIUS, Stroke::new(Self::RING_WIDTH, p.accent_line));
+        } else if self.hovered || self.pressed {
+            painter.circle_stroke(self.center, Self::RING_RADIUS, Stroke::new(Self::RING_WIDTH, p.text));
+        }
+        painter.circle_filled(
+            self.center,
+            Self::CENTER_RADIUS,
+            if self.selected { theme::ON_YELLOW } else { p.secondary },
+        );
+    }
+}
+
+/// Radio affordance shared by position grids and the shadow stage.
+pub fn radio_dot(ui: &Ui, response: &Response, center: egui::Pos2, selected: bool) {
+    Knob::new(center, selected)
+        .interactive(response)
+        .paint(ui.painter(), pal(ui), ui.visuals().dark_mode);
 }
 
 /// Row-major anchors, with the origin in the upper left. Custom values leave all dots unselected.
@@ -1553,16 +1752,19 @@ pub fn position_grid(ui: &mut Ui, label: &str, selected: Option<usize>) -> Optio
     control_row(ui, label, 96., |ui| {
         let p = pal(ui);
         let (rect, _) = ui.allocate_exact_size(vec2(theme::PROPERTY_W.min(ui.available_width()), 96.), Sense::hover());
-        ui.painter().rect_filled(rect, 8, p.field);
-        ui.painter().rect_stroke(rect, 8, Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
-        let bounds = rect.shrink(18.);
+        let canvas = ControlCanvas::new(rect);
+        canvas.surface(ui.painter(), p);
+        let bounds = canvas.interior();
         for (i, name) in NAMES.iter().enumerate() {
             let center = bounds.lerp_inside(vec2((i % 3) as f32 / 2., (i / 3) as f32 / 2.));
             let hit = egui::Rect::from_center_size(center, vec2(32., 30.));
             let response = ui.interact(hit, ui.next_auto_id().with(i), Sense::click());
+            if ui.input(|input| input.pointer.any_pressed()) && response.is_pointer_button_down_on() {
+                response.request_focus();
+            }
             let active = selected == Some(i);
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), active, format!("{label}: {name}")));
-            radio_dot(ui, &response, center, active, 1.0);
+            radio_dot(ui, &response, center, active);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*name).clicked() {
                 choice = Some(i);
             }
@@ -1585,13 +1787,40 @@ pub fn position_picker(ui: &mut Ui, label: &str, x: &mut f64, y: &mut f64, room:
 /// Continuous position editor with a draggable pad and attached X/Y controls.
 /// `room` is the normalized distance available to the positioned element.
 pub fn position_editor(ui: &mut Ui, label: &str, x: &mut f64, y: &mut f64, room: (f64, f64)) {
-    const PAD: f32 = 88.0;
+    position_controls(ui, label, x, y, room, true);
+}
+
+/// Continuous position-and-size editor for a normalized rectangle. Size changes
+/// clamp the position so the rectangle stays inside the unit frame.
+pub fn position_and_size_editor(
+    ui: &mut Ui,
+    label: &str,
+    x: &mut f64,
+    y: &mut f64,
+    width: &mut f64,
+    height: &mut f64,
+    min_size: f64,
+) {
+    let room = ((1.0 - *width).max(0.0), (1.0 - *height).max(0.0));
+    position_editor(ui, label, x, y, room);
+    let mut resized = percent(ui, "Width", width, min_size..=1.0);
+    resized |= percent(ui, "Height", height, min_size..=1.0);
+    if resized {
+        *x = (*x).clamp(0.0, (1.0 - *width).max(0.0));
+        *y = (*y).clamp(0.0, (1.0 - *height).max(0.0));
+    }
+}
+
+fn position_controls(ui: &mut Ui, label: &str, x: &mut f64, y: &mut f64, room: (f64, f64), show_label: bool) {
+    const PAD: f32 = 96.0;
     const GAP: f32 = 12.0;
     let p = pal(ui);
     let controls_width = (ui.available_width() - PAD - GAP).max(140.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
-        ui.label(RichText::new(label).font(theme::semibold(theme::CAPTION)).color(p.secondary));
+        if show_label {
+            ui.label(RichText::new(label).font(theme::semibold(theme::CAPTION)).color(p.secondary));
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             let (rect, _) = ui.allocate_exact_size(vec2(PAD, PAD), Sense::hover());
@@ -1617,18 +1846,12 @@ fn draggable_position_pad(ui: &mut Ui, rect: egui::Rect, label: &str, x: &mut f6
         ui.next_auto_id().with("continuous-position"),
         if enabled { Sense::click_and_drag() } else { Sense::hover() },
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, enabled, label));
-    let p = pal(ui);
-    let painter = ui.painter();
-    painter.rect_filled(rect, 8, p.field);
-    painter.rect_stroke(rect, 8, Stroke::new(1.0, p.control_border), egui::StrokeKind::Inside);
-    let bounds = rect.shrink(12.0);
-    for row in 0..3 {
-        for col in 0..3 {
-            let center = bounds.lerp_inside(vec2(col as f32 / 2.0, row as f32 / 2.0));
-            painter.circle_filled(center, 2.0, p.tertiary);
-        }
+    if ui.input(|input| input.pointer.any_pressed()) && response.is_pointer_button_down_on() {
+        response.request_focus();
     }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, enabled, label));
+    let canvas = ControlCanvas::new(rect);
+    let bounds = canvas.interior();
 
     let pointer = ui.input(|i| i.pointer.interact_pos());
     if (response.clicked() || response.dragged()) && let Some(pos) = pointer {
@@ -1640,84 +1863,65 @@ fn draggable_position_pad(ui: &mut Ui, rect: egui::Rect, label: &str, x: &mut f6
             response.mark_changed();
         }
     }
+    if response.has_focus() {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let (left, right, up, down) = ui.input(|input| {
+            (
+                input.num_presses(egui::Key::ArrowLeft),
+                input.num_presses(egui::Key::ArrowRight),
+                input.num_presses(egui::Key::ArrowUp),
+                input.num_presses(egui::Key::ArrowDown),
+            )
+        });
+        if left + right + up + down > 0 {
+            let dx = (right as i32 - left as i32) as f64 * room.0.max(0.0) * 0.01;
+            let dy = (down as i32 - up as i32) as f64 * room.1.max(0.0) * 0.01;
+            *x = (*x + dx).clamp(0.0, room.0.max(0.0));
+            *y = (*y + dy).clamp(0.0, room.1.max(0.0));
+            response.mark_changed();
+        }
+    }
 
+    let p = pal(ui);
+    let dark = ui.visuals().dark_mode;
+    let painter = ui.painter();
+    canvas.surface(painter, p);
     let normalized = |value: f64, room: f64| {
         if room > 0.0 { (value / room).clamp(0.0, 1.0) as f32 } else { 0.0 }
     };
     let center = bounds.lerp_inside(vec2(normalized(*x, room.0), normalized(*y, room.1)));
-    if response.hovered() || response.has_focus() {
-        painter.circle_stroke(center, 11.0, Stroke::new(1.0, p.text));
+    for row in 0..3 {
+        for col in 0..3 {
+            let guide = bounds.lerp_inside(vec2(col as f32 / 2.0, row as f32 / 2.0));
+            if (guide - center).length() < Knob::RADIUS * 2.0 {
+                continue;
+            }
+            Knob::new(guide, false).paint(painter, p, dark);
+        }
     }
-    painter.circle_filled(center, 8.0, theme::accent());
-    painter.circle_filled(center, 2.5, theme::ON_YELLOW);
+    Knob::new(center, true)
+        .hovered(response.hovered())
+        .pressed(response.is_pointer_button_down_on())
+        .paint(painter, p, dark);
+    if response.has_focus() {
+        canvas.focus_ring(painter, p);
+    }
     let cursor = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
     let _ = response
         .on_hover_cursor(cursor)
         .on_hover_text(format!("{label} · drag anywhere to position"));
 }
 
-fn aspect_preview_size(aspect: crate::project::model::CameraAspect, original: f64) -> egui::Vec2 {
-    use crate::project::model::CameraAspect;
-    let ratio = match aspect {
-        CameraAspect::Original => original,
-        CameraAspect::Square => 1.0,
-        CameraAspect::Vertical => 9.0 / 16.0,
-        CameraAspect::Horizontal => 16.0 / 9.0,
-    };
-    let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 16.0 / 9.0 };
-    let ratio = ratio.clamp(0.25, 4.0) as f32;
-    if ratio >= 1.0 { vec2(24.0, 24.0 / ratio) } else { vec2(18.0 * ratio, 18.0) }
-}
-
-fn aspect_icon(ui: &Ui, rect: egui::Rect, aspect: crate::project::model::CameraAspect, original: f64, color: Color32) {
-    let size = aspect_preview_size(aspect, original);
-    let rect = egui::Rect::from_center_size(rect.center(), size);
-    ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, color), egui::StrokeKind::Inside);
-}
-
-fn aspect_picker(ui: &mut Ui, c: &mut crate::project::model::CameraStyle, original: f64) {
-    use crate::project::model::CameraAspect;
-    heading_text(ui, "Aspect ratio");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
-        let bw = (ui.available_width() - 3.0 * theme::DETAIL_GAP) / 4.0;
-        let p = pal(ui);
-        for (aspect, label) in [
-            (CameraAspect::Original, "Original"),
-            (CameraAspect::Horizontal, "16:9"),
-            (CameraAspect::Vertical, "9:16"),
-            (CameraAspect::Square, "1:1"),
-        ] {
-            let selected = c.aspect == aspect;
-            let (rect, response) = ui.allocate_exact_size(vec2(bw, 48.0), Sense::click());
-            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label));
-            let fill = if selected { theme::accent() } else if response.hovered() { p.hover } else { p.control };
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-            let ink = if selected { theme::ON_YELLOW } else { p.text };
-            let preview = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top() + 3.0), vec2(rect.width(), 24.0));
-            aspect_icon(ui, preview, aspect, original, ink);
-            ui.painter().text(
-                egui::pos2(rect.center().x, rect.bottom() - 5.0),
-                egui::Align2::CENTER_BOTTOM,
-                label,
-                theme::semibold(theme::CAPTION),
-                ink,
-            );
-            if response.has_focus() {
-                ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
-            }
-            if response.clicked() {
-                c.aspect = aspect;
-            }
-        }
-    });
-}
-
 pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) -> bool {
-    camera_look_with_original(ui, c, 16.0 / 9.0)
-}
-
-pub fn camera_look_with_original(ui: &mut Ui, c: &mut crate::project::model::CameraStyle, original: f64) -> bool {
     use crate::project::model::{CameraShape, CameraStyle};
     let before = *c;
     let p = pal(ui);
@@ -1741,8 +1945,9 @@ pub fn camera_look_with_original(ui: &mut Ui, c: &mut crate::project::model::Cam
             }
         }
     });
-    if !c.shape.is_square() {
-        aspect_picker(ui, c, original);
+    if c.shape == CameraShape::Rounded {
+        percent(ui, "Width", &mut c.width, 0.25..=2.0);
+        percent(ui, "Height", &mut c.height, 0.25..=2.0);
     }
     if c.shape.uses_roundness() {
         let mut radius = c.roundness * 2.;
@@ -1750,10 +1955,12 @@ pub fn camera_look_with_original(ui: &mut Ui, c: &mut crate::project::model::Cam
             c.roundness = radius / 2.;
         }
     }
-    divided_section(ui, "Size and position", |ui| {
+    divided_section(ui, "Size", |ui| {
         percent(ui, "Size", &mut c.size, 0.1..=0.8);
         percent(ui, "During zoom", &mut c.zoom_scale, 0.3..=1.0);
-        position_editor(ui, "Position", &mut c.position.x, &mut c.position.y, (1., 1.));
+    });
+    divided_section(ui, "Position", |ui| {
+        position_controls(ui, "Position", &mut c.position.x, &mut c.position.y, (1., 1.), false);
     });
     divided_section(ui, "Effects", |ui| {
         stepped_slider(ui, "Border width", &mut c.border, 0.0..=20.0, " px", 1.);

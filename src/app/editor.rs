@@ -27,6 +27,7 @@ pub enum Selection {
     Zoom(u64),
     Layout(u64),
     Mask(u64),
+    VoiceOver(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -280,6 +281,7 @@ impl Editor {
             Selection::Zoom(id) => tl.zooms.iter().any(|z| z.id == id),
             Selection::Layout(id) => tl.layouts.iter().any(|l| l.id == id),
             Selection::Mask(id) => tl.masks.iter().any(|m| m.id == id),
+            Selection::VoiceOver(id) => tl.voiceovers.iter().any(|v| v.id == id),
         };
         if !exists {
             self.selection = Selection::None;
@@ -406,6 +408,7 @@ impl Editor {
             Selection::Zoom(id) => p.timeline.zooms.retain(|z| z.id != id),
             Selection::Layout(id) => p.timeline.layouts.retain(|l| l.id != id),
             Selection::Mask(id) => p.timeline.masks.retain(|m| m.id != id),
+            Selection::VoiceOver(id) => p.timeline.voiceovers.retain(|v| v.id != id),
             Selection::None => {}
         });
         self.selection = Selection::None;
@@ -901,12 +904,18 @@ impl Editor {
         egui::Panel::right("inspector")
             .exact_size(theme::PANEL_W)
             .resizable(false)
-            .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin::same(theme::PANEL_INSET)))
+            .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin {
+                right: theme::PANEL_INSET - widgets::SCROLL_GUTTER,
+                ..egui::Margin::same(theme::PANEL_INSET)
+            }))
             .show(ui, |ui| {
                 widgets::set_slider_background(ui, p.inspector);
                 widgets::inspector_scroll_style(ui);
                 if self.selection == Selection::None && self.tab == Tab::Teleprompter {
-                    egui::ScrollArea::vertical().id_salt("editor-script").show(ui, |ui| chrome.script_panel(ui));
+                    egui::ScrollArea::vertical().id_salt("editor-script").show(ui, |ui| {
+                        widgets::inspector_content(ui);
+                        chrome.script_panel(ui);
+                    });
                 } else {
                     inspector::ui(ui, self);
                 }

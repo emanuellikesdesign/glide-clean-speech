@@ -53,22 +53,27 @@
 	const x = (ms: number) => (clamp(ms, 0, duration) / duration) * width;
 	let ticks = $derived(Array.from({ length: Math.floor(duration / step) + 1 }, (_, i) => i * step));
 	let rows = $derived([
-		{ name: 'Clips', segments: clips, kind: 'clip' },
+		{ name: 'Clip', segments: clips, kind: 'clip' },
 		{ name: 'Zoom', segments: zooms, kind: 'zoom' },
-		{ name: 'Masks', segments: masks, kind: 'mask' }
+		{ name: 'Mask', segments: masks, kind: 'mask' },
+		...(voiceovers.length ? [{
+			name: 'Voice-over',
+			segments: voiceovers.map((v): Segment => ({ ...v, label: 'Voice-over' })),
+			kind: 'voice'
+		}] : [])
 	]);
 </script>
 
 {#snippet additions()}
 	<span class="button" data-target="zoom" title="Add a zoom effect at the playhead (Z)">
-		<Icon name="zoom-in" size={16} />Add zoom effect
+		<Icon name="zoom-in" size={16} />Add zoom
 	</span>
 	<span class="button" data-target="mask" title="Blur, pixelate or highlight a region (M)">
 		<Icon name="eye-slash" size={16} />Add mask
 	</span>
 	{#if camera}
 		<span class="button" data-target="camera" title="Add a camera layout at the playhead">
-			<Icon name="video-camera" size={16} />Add camera layout
+			<Icon name="video-camera" size={16} />Add camera
 		</span>
 	{/if}
 {/snippet}
@@ -78,6 +83,9 @@
 		<div class="edits">
 			<span class="button play" class:pressed={playPressed} data-target="play">
 				<Icon name={playing ? 'pause' : 'play'} size={16} />{playing ? 'Pause' : 'Play'}
+			</span>
+			<span class="button icon" title="From the beginning">
+				<Icon name="skip-backward" size={16} />
 			</span>
 			<span class="button" data-target="split" title="Split at playhead (S)">
 				<Icon name="scissors" size={16} />Split
@@ -125,8 +133,10 @@
 			{/if}
 		{/each}
 		{#each rows as row, i (row.name)}
-			<div class="track" style:top="{20 + i * 48}px">
-				<span class="name">{row.name}</span>
+			<div class="track" style:top="{20 + i * (voiceovers.length ? 37 : 48)}px" style:height={voiceovers.length ? '31px' : '40px'}>
+				{#if row.kind !== 'voice'}
+					<span class="name">{row.name}</span>
+				{/if}
 				{#each row.segments as s (s.start)}
 					{@const shown = s.shown ?? 1}
 					{#if shown > 0}
@@ -137,15 +147,10 @@
 							style:opacity={Math.min(1, shown * 1.5)}
 							style:transform="scale({0.7 + 0.3 * shown})"
 						>
-							{#if x(s.end) - x(s.start) > 40}{s.label}{/if}
+							{#if x(s.end) - x(s.start) > 40 || (s.selected && x(s.end) - x(s.start) >= 32)}{s.label}{/if}
 						</span>
 					{/if}
 				{/each}
-				{#if i === 0}
-					{#each voiceovers as v (v.start)}
-						<span class="voice" style:left="{x(v.start) + 2}px" style:width="{x(v.end) - x(v.start) - 4}px"></span>
-					{/each}
-				{/if}
 			</div>
 		{/each}
 		<span class="playhead" style:left="{x(playhead)}px">
@@ -320,14 +325,14 @@
 		position: absolute;
 		left: 0;
 		right: 0;
-		height: 40px;
 		border-radius: 6px;
 		background: var(--track);
 	}
 
 	.name {
 		position: absolute;
-		top: 13px;
+		top: 50%;
+		transform: translateY(-50%);
 		right: 8px;
 		color: var(--tertiary);
 		font-size: var(--caption-size, 11px);
@@ -371,12 +376,7 @@
 	}
 
 	.voice {
-		position: absolute;
-		bottom: 3px;
-		height: 4px;
-		border-radius: 2px;
-		background: var(--accent);
-		box-shadow: 0 0 0 1px var(--on-accent);
+		background: #3476bc;
 	}
 
 	.playhead {

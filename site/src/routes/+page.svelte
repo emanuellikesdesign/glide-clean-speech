@@ -22,7 +22,7 @@
 	const url = `${origin}/`;
 	const image = `${origin}/og.jpg`;
 	const imageAlt =
-		'Glide Clean Speech by Emanuel Serbanoiu, with the current editor and dotted voice pitch slider.';
+		'Glide Clean Speech by Emanuel Serbanoiu, with voice presets and controls for pitch and warmth.';
 	const app = JSON.stringify({
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
@@ -74,7 +74,7 @@
 		},
 		{
 			title: 'Edit speech and voice',
-			body: 'Split, trim or speed up a clip. Remove fillers with Mistral, restore words in the transcript, and shape microphone or voice-over pitch with the dotted masculine-to-feminine slider.',
+			body: 'Split, trim or speed up a clip. Remove fillers with Mistral and restore words in the transcript. Choose a voice preset or adjust pitch and warmth for your microphone or voice-over.',
 			Visual: TimelineCard
 		},
 		{

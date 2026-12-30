@@ -10,7 +10,13 @@ use super::theme::{self, pal};
 use crate::project::model::{LayoutKind, Mask, MaskKind, Zoom, ZoomMode};
 
 const LABEL_H: f32 = theme::CAPTION_LINE_H;
+// Use the ruler's existing bottom padding so the track rows stay put.
+const RULER_TOP_INSET: f32 = theme::DETAIL_GAP;
 const RULER_H: f32 = LABEL_H + 18.0;
+const RULER_MAJOR_TICK_TOP: f32 = RULER_TOP_INSET + LABEL_H + 2.0;
+const RULER_MINOR_TICK_TOP: f32 = RULER_TOP_INSET + LABEL_H + 5.0;
+const RULER_TICK_BOTTOM: f32 = RULER_TOP_INSET + LABEL_H + 9.0;
+const PLAYHEAD_TOP: f32 = RULER_TOP_INSET + LABEL_H + 1.0;
 const TRACK_H: f32 = 36.0;
 const GUTTER: f32 = 94.0;
 const END_PAD: f32 = 6.0;
@@ -18,7 +24,7 @@ const GAP: f32 = theme::ROW_GAP;
 const EDGE: f32 = 7.0;
 /// Row of "data may be visible" warnings above the masks (only when any).
 const WARN_H: f32 = 20.0;
-const SPEECH_H: f32 = 24.0;
+const SPEECH_H: f32 = TRACK_H;
 const HANDLE_HALF_W: f32 = 7.0;
 
 const TRACKS: [(Icon, &str); 4] = [
@@ -39,10 +45,23 @@ fn track_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { pal(ui).field } else { Color32::from_rgb(230, 230, 233) }
 }
 
+fn ruler_tick_range(ruler: Rect, major: bool) -> std::ops::RangeInclusive<f32> {
+    let top = ruler.top() + if major { RULER_MAJOR_TICK_TOP } else { RULER_MINOR_TICK_TOP };
+    top..=ruler.top() + RULER_TICK_BOTTOM
+}
+
+fn playhead_top(tracks: Rect) -> f32 {
+    tracks.top() + PLAYHEAD_TOP
+}
+
+fn playhead_handle(tracks: Rect, x: f32, active: bool) -> Rect {
+    Rect::from_center_size(pos2(x, playhead_top(tracks) + 6.0), vec2(if active { 14. } else { 12. }, 10.))
+}
+
 fn paint_playhead(painter: &egui::Painter, tracks: Rect, x: f32, active: bool, color: Color32) {
-    let top = tracks.top() + LABEL_H + 1.0;
+    let top = playhead_top(tracks);
     painter.vline(x, top + 6.0..=tracks.bottom() - 1.0, Stroke::new(2., color));
-    painter.rect_filled(Rect::from_center_size(pos2(x, top + 6.), vec2(if active { 14. } else { 12. }, 10.)), 3, color);
+    painter.rect_filled(playhead_handle(tracks, x, active), 3, color);
 }
 
 /// Ranges where content under a mask moved, in playback ms (cut parts
@@ -60,7 +79,11 @@ fn warnings(ed: &Editor) -> Vec<(crate::exposure::Exposure, f64, f64)> {
 /// Extra height the timeline needs right now.
 pub fn extra_height(ed: &Editor) -> f32 {
     let warnings = if warnings(ed).is_empty() { 0.0 } else { WARN_H + GAP };
-    warnings + speech_height(ed)
+    warnings + speech_height(ed) + voice_height(ed)
+}
+
+fn voice_height(ed: &Editor) -> f32 {
+    if ed.project.timeline.voiceovers.is_empty() { 0.0 } else { TRACK_H + GAP }
 }
 
 fn speech_height(ed: &Editor) -> f32 {
@@ -73,6 +96,7 @@ enum Drag {
     Zoom { id: u64, part: Part, grab_src: f64, orig: (f64, f64) },
     Layout { id: u64, part: Part, grab_src: f64, orig: (f64, f64) },
     Mask { id: u64, part: Part, grab_src: f64, orig: (f64, f64) },
+    VoiceOver { id: u64, grab_src: f64, orig_start: f64 },
     Playhead,
 }
 
@@ -83,10 +107,13 @@ enum Part {
     Right,
 }
 
+fn speech_chip_rect(row: Rect, left: f32, width: f32) -> Rect {
+    Rect::from_min_size(pos2(left, row.top() + 1.0), vec2(width, SPEECH_H - 2.0))
+}
+
 fn block(ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str) {
     if !r.is_positive() || !ui.is_rect_visible(r) { return; }
-    let p = pal(ui);
-    let (fill, stripe, ink) = match (kind, ui.visuals().dark_mode) {
+    let colors = match (kind, ui.visuals().dark_mode) {
         (Selection::Slice(_), true) => (0x594526, 0xf1bb56, 0xfde4ac),
         (Selection::Slice(_), false) => (0xfff0cb, 0xa76b10, 0x65440e),
         (Selection::Zoom(_), true) => (0x453560, 0xb793ff, 0xe7daff),
@@ -95,8 +122,15 @@ fn block(ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, labe
         (Selection::Mask(_), false) => (0xfce0ed, 0xaf356f, 0x702346),
         (Selection::Layout(_), true) => (0x244b41, 0x76d9b5, 0xd2ffec),
         (Selection::Layout(_), false) => (0xd6f4e8, 0x238261, 0x19513d),
+        (Selection::VoiceOver(_), true) => (0x263e60, 0x85baff, 0xd2e7ff),
+        (Selection::VoiceOver(_), false) => (0xdbeafe, 0x3476bc, 0x204875),
         (Selection::None, _) => return,
     };
+    paint_block(ui, r, colors, selected, disabled, label);
+}
+
+fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected: bool, disabled: bool, label: &str) {
+    let p = pal(ui);
     let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     let painter = ui.painter();
     painter.rect_filled(r, 6, if disabled { p.control } else { rgb(fill) });
@@ -165,7 +199,8 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let warns = warnings(ed);
     let extra = if warns.is_empty() { 0.0 } else { WARN_H + GAP };
     let speech_h = speech_height(ed);
-    let height = RULER_H + tracks as f32 * (TRACK_H + GAP) + 4.0 + extra + speech_h;
+    let voice_h = voice_height(ed);
+    let height = RULER_H + tracks as f32 * (TRACK_H + GAP) + 4.0 + extra + speech_h + voice_h;
     let dur = ed.duration().max(1.0);
     let mut area = ui.available_rect_before_wrap();
     let left = area.left();
@@ -187,6 +222,9 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     }
     if speech_h > 0. {
         track_label(ui, left, top + RULER_H + 2. + SPEECH_H / 2., Icon::Waveform, "Speech");
+    }
+    if voice_h > 0. {
+        track_label(ui, left, top + height - 2. - GAP - TRACK_H / 2., Icon::VolumeHigh, "Voice-over");
     }
     let panel_clip = ui.clip_rect();
     let mut tracks_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -212,13 +250,13 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             if t > dur + 0.01 { break; }
             let x = x_of(t);
             let major = i % 5 == 0;
-            painter.vline(x, ruler.top()+if major { 18. } else { 21. }..=ruler.top()+25., Stroke::new(1., p.tertiary));
+            painter.vline(x, ruler_tick_range(ruler, major), Stroke::new(1., p.tertiary));
             if !major { continue; }
             let label = painter.layout_no_wrap(super::widgets::fmt_time(t), egui::FontId::proportional(theme::CAPTION), p.secondary);
             let lx = (x-label.size().x/2.).min(ruler.right()-label.size().x).max(ruler.left());
             if lx >= label_end {
                 label_end = lx + label.size().x + GAP;
-                painter.galley(pos2(lx, ruler.top()+1.), label, p.secondary);
+                painter.galley(pos2(lx, ruler.top()+RULER_TOP_INSET), label, p.secondary);
             }
         }
 
@@ -253,7 +291,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 let next = marks.get(k+1).map_or(rect.right(), |m| m.2);
                 let w = (next - x - 5.).clamp(21., 116.);
                 let left = (x-1.).clamp(rect.left(), (rect.right()-w).max(rect.left()));
-                let r = Rect::from_min_size(pos2(left,row.top()+1.),vec2(w,22.));
+                let r = speech_chip_rect(row, left, w);
                 let resp = ui.interact(r,ui.id().with(("speech-cut",i)),Sense::click())
                     .on_hover_text(format!("{} · {:.2} s\nClick to listen · Right-click to restore",mark.words,mark.saved_ms(tl)/1000.));
                 let active = ed.speech.focus == Some(i) || resp.hovered();
@@ -301,14 +339,32 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             }
         }
 
-        // Voice-overs: thin bars along the bottom of the clip track.
-        for vo in &ed.project.timeline.voiceovers {
-            let a = map.to_playback_nearest(vo.start);
-            let b = (a + vo.playback_ms()).min(map.duration());
-            if b > a {
-                let r = Rect::from_min_max(pos2(x_of(a) + 2.0, clip_row.bottom() - 7.0), pos2(x_of(b) - 2.0, clip_row.bottom() - 3.0));
-                painter.rect_filled(r.expand(1.), 3, theme::ON_YELLOW);
-                painter.rect_filled(r, CornerRadius::same(2), theme::YELLOW);
+        if voice_h > 0. {
+            let row = track(tracks);
+            painter.rect_filled(row, 6, track_bg);
+            let voiceovers = ed.project.timeline.voiceovers.clone();
+            let ranges: Vec<_> = voiceovers.iter().map(|vo| {
+                let start = map.to_playback_nearest(vo.start);
+                (start, (start + vo.playback_ms()).min(map.duration()))
+            }).collect();
+            let slots = lanes(&ranges);
+            let lane_h = row.height() / (slots.iter().max().copied().unwrap_or(0) + 1) as f32;
+            for (vo, ((a, b), lane)) in voiceovers.iter().zip(ranges.into_iter().zip(slots)) {
+                if b <= a { continue; }
+                let top = row.top() + lane as f32 * lane_h;
+                let r = Rect::from_min_max(pos2(x_of(a) + 1., top), pos2(x_of(b) - 1., top + lane_h));
+                let selected = ed.selection == Selection::VoiceOver(vo.id);
+                let label = format!("Voice-over  ·  {:.1} s", (b - a) / 1000.);
+                block(ui, r, Selection::VoiceOver(vo.id), selected, false, &label);
+                if let Some(pos) = hit_pos
+                    && r.expand2(vec2(2., 0.5)).contains(pos)
+                {
+                    hit = Some((Selection::VoiceOver(vo.id), Some(Drag::VoiceOver {
+                        id: vo.id,
+                        grab_src: map.to_source(pb_of(pos.x)),
+                        orig_start: vo.start,
+                    })));
+                }
             }
         }
 
@@ -324,7 +380,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             let mode = match z.mode {
                 ZoomMode::Auto => "Auto",
                 ZoomMode::Manual { .. } => "Manual",
-                ZoomMode::FollowMouse => "Follow",
+                ZoomMode::FollowMouse => "Cursor",
             };
             let scale = format!("{:.2}", z.scale);
             let scale = scale.trim_end_matches('0').trim_end_matches('.');
@@ -595,6 +651,15 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                     }
                     ed.commit(draft);
                 }
+                Drag::VoiceOver { id, grab_src, orig_start } => {
+                    let delta = src - grab_src;
+                    let mut draft = ed.project.clone();
+                    if let Some(v) = draft.timeline.voiceovers.iter_mut().find(|v| v.id == id) {
+                        let len = v.playback_ms();
+                        v.start = (orig_start + delta).clamp(0.0, (dur_src - len).max(0.0));
+                    }
+                    ed.commit(draft);
+                }
             }
         }
         if bg.drag_stopped() {
@@ -665,6 +730,11 @@ mod tests {
         let first_layout = ed.selection;
         ed.add_camera_layout();
         let second_layout = ed.selection;
+        let voice_id = ed.project.timeline.new_id();
+        ed.project.timeline.voiceovers.push(crate::project::model::VoiceOver {
+            id: voice_id, file: "test.wav".into(), start: 0.0, duration: 1500.0, ..Default::default()
+        });
+        let voiceover = Selection::VoiceOver(voice_id);
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let frame = |ed: &mut Editor, events| crate::app::test_frame(&ctx, RawInput {
@@ -682,14 +752,17 @@ mod tests {
             let output = frame(&mut ed, vec![]);
             for label in ["0:00.0", "0:01.0"] {
                 assert!(output.shapes.iter().any(|s| matches!(&s.shape,
-                    egui::Shape::Text(t) if t.galley.text() == label && t.pos.y + t.galley.size().y <= LABEL_H
-                )), "ruler label {label} missing or overlapping the handle at {ms} ms");
+                    egui::Shape::Text(t) if t.galley.text() == label
+                        && t.pos.y >= RULER_TOP_INSET
+                        && t.pos.y + t.galley.size().y <= RULER_TOP_INSET + LABEL_H
+                )), "ruler label {label} missing, outside its inset, or overlapping the handle at {ms} ms");
             }
         }
         ed.seek(0.);
         for (row, lane, expected, label) in [
             (2, 0, first_mask, "Delete mask"), (2, 1, second_mask, "Delete mask"),
             (3, 0, first_layout, "Delete camera layout"), (3, 1, second_layout, "Delete camera layout"),
+            (4, 0, voiceover, "Delete voice-over"),
         ] {
             let y = RULER_H + 2. + row as f32 * (TRACK_H + GAP) + (lane as f32 + 0.5) * TRACK_H / 2.;
             let pos = pos2(GUTTER + 90., y);
@@ -713,8 +786,58 @@ mod tests {
             assert_eq!(ed.project.timeline, before);
             frame(&mut ed, vec![]);
         }
+        let center = pos2(GUTTER + 90., RULER_H + 2. + 4.0 * (TRACK_H + GAP) + TRACK_H / 2.);
+        let press = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        ed.selection = Selection::None;
+        frame(&mut ed, vec![Event::PointerMoved(center)]);
+        frame(&mut ed, vec![Event::PointerMoved(center), press(true, center)]);
+        frame(&mut ed, vec![Event::PointerMoved(pos2(center.x + 20., center.y))]);
+        frame(&mut ed, vec![Event::PointerMoved(pos2(center.x + 50., center.y))]);
+        frame(&mut ed, vec![Event::PointerMoved(pos2(center.x + 50., center.y)), press(false, pos2(center.x + 50., center.y))]);
+        assert_eq!(ed.selection, voiceover);
+        assert_eq!(ed.project.timeline.voiceovers[0].start, 500.0);
+        assert_eq!(ed.project.timeline.voiceovers[0].duration, 1500.0);
+        ed.selection = Selection::None;
+        ed.project.timeline.voiceovers.clear();
+        let baseline = extra_height(&ed);
+        ed.project.timeline.voiceovers.push(crate::project::model::VoiceOver { duration: 2000., ..Default::default() });
+        assert_eq!(extra_height(&ed), baseline + TRACK_H + GAP);
+        ed.selection = Selection::Slice(ed.project.timeline.slices[0].id);
+        let output = frame(&mut ed, vec![]);
+        let label_y = |prefix: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t.pos.y),
+            _ => None,
+        }).unwrap();
+        assert!(label_y("Voice-over  ·") > label_y("Screen  ·") + TRACK_H);
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn speech_chips_match_the_standard_track_row() {
+        let row = Rect::from_min_size(pos2(20., 40.), vec2(200., SPEECH_H));
+        let chip = speech_chip_rect(row, 24., 80.);
+        assert_eq!(SPEECH_H, TRACK_H);
+        assert_eq!(chip.height(), TRACK_H - 2.);
+        assert_eq!(chip.top(), row.top() + 1.);
+        assert_eq!(chip.bottom(), row.bottom() - 1.);
+    }
+
+    #[test]
+    fn ruler_inset_leaves_clearance() {
+        let ruler = Rect::from_min_size(pos2(0., 10.), vec2(200., RULER_H));
+        let label_bottom = ruler.top() + RULER_TOP_INSET + LABEL_H;
+        let major = ruler_tick_range(ruler, true);
+        let minor = ruler_tick_range(ruler, false);
+        let handle = playhead_handle(ruler, 50., false);
+        let first_track_top = ruler.bottom() + 2.;
+        assert!(RULER_TOP_INSET > 0.);
+        assert!(label_bottom <= *major.start());
+        assert!(*major.start() < *minor.start());
+        assert!(*minor.start() < *minor.end());
+        assert!(*major.end() <= first_track_top);
+        assert!(handle.top() >= label_bottom);
+        assert!(handle.bottom() <= first_track_top);
     }
 
     #[test]

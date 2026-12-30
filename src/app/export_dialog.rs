@@ -70,6 +70,12 @@ enum Field {
     FrameRate,
     Quality,
     TargetSize,
+    KeyframeInterval,
+    AudioBitrate,
+}
+
+fn shows_encoder_controls(s: &ExportSettings) -> bool {
+    s.format == ExportFormat::Mp4 && matches!(s.codec, Codec::H264 | Codec::Hevc)
 }
 
 fn settings(ui: &mut Ui, ed: &mut Editor) {
@@ -93,6 +99,9 @@ fn settings(ui: &mut Ui, ed: &mut Editor) {
             if widgets::toggle_row(ui, "Fit to file size", &mut fit) {
                 s.target_mb = fit.then_some(10);
             }
+        }
+        if shows_encoder_controls(&s) {
+            field_pair(ui, &mut s, Field::KeyframeInterval, Field::AudioBitrate);
         }
     } else {
         field_pair(ui, &mut s, Field::Quality, Field::Loop);
@@ -128,6 +137,8 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
             Field::FrameRate => "Frame rate",
             Field::Quality => "Quality",
             Field::TargetSize => "Target size",
+            Field::KeyframeInterval => "Keyframe interval",
+            Field::AudioBitrate => "Audio bitrate",
         };
         ui.label(
             RichText::new(label)
@@ -187,6 +198,24 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
                     ui.add_sized([width, theme::CONTROL_H], egui::DragValue::new(mb).range(1..=4000).suffix(" MB"));
                 }
             }
+            Field::KeyframeInterval => {
+                let width = ui.available_width();
+                ui.add_sized(
+                    [width, theme::CONTROL_H],
+                    egui::DragValue::new(&mut s.keyframe_interval_secs).range(1..=60).suffix(" s"),
+                );
+            }
+            Field::AudioBitrate => {
+                let mut kbps = s.encoder_audio_bitrate() / 1000;
+                let width = ui.available_width();
+                let response = ui.add_sized(
+                    [width, theme::CONTROL_H],
+                    egui::DragValue::new(&mut kbps).range(ExportSettings::AAC_KBPS).suffix(" kbps"),
+                );
+                if response.changed() {
+                    s.audio_bitrate = kbps * 1000;
+                }
+            }
         }
     });
 }
@@ -223,6 +252,9 @@ fn summary(ui: &mut Ui, ed: &Editor, s: &ExportSettings) {
         details.push_str(&format!("  ·  {count} speech cut{}", if count == 1 { "" } else { "s" }));
     }
     file_details(ui, &path, &size, &details);
+    if s.fits_size() && s.target_mb.is_some_and(|target| mb > target as f64) {
+        note(ui, "The estimated size exceeds your target. Raise the target or lower the audio bitrate.");
+    }
     if (w, h) != (rw, rh) {
         note(ui, &format!("This Mac’s encoder reduces {rw} × {rh} to {w} × {h}."));
     }
@@ -365,6 +397,18 @@ fn format_name(s: &ExportSettings) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_controls_are_only_shown_for_h264_and_hevc_mp4() {
+        let mut settings = ExportSettings::default();
+        assert!(shows_encoder_controls(&settings));
+        settings.codec = Codec::Hevc;
+        assert!(shows_encoder_controls(&settings));
+        settings.codec = Codec::Prores;
+        assert!(!shows_encoder_controls(&settings));
+        settings = ExportSettings::gif_default();
+        assert!(!shows_encoder_controls(&settings));
+    }
 
     #[test]
     fn field_pairs_keep_their_ratio_and_alignment() {

@@ -245,7 +245,7 @@ pub enum CameraShape {
 }
 
 impl CameraShape {
-    pub const ALL: [CameraShape; 5] = [CameraShape::Circle, CameraShape::Rounded, CameraShape::Square, CameraShape::Pill, CameraShape::Squircle];
+    pub const ALL: [CameraShape; 5] = [CameraShape::Circle, CameraShape::Square, CameraShape::Pill, CameraShape::Squircle, CameraShape::Rounded];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -282,6 +282,10 @@ pub struct CameraStyle {
     pub shadow_settings: Shadow,
     /// Fraction of the safe frame the bubble may occupy.
     pub size: f64,
+    /// Independent horizontal multiplier for rounded-rectangle bubbles.
+    pub width: f64,
+    /// Independent vertical multiplier for rounded-rectangle bubbles.
+    pub height: f64,
     /// Corner radius as a fraction of the bubble's short side (0.5 = round).
     pub roundness: f64,
     /// Position inside the safe frame, (0,0) top-left to (1,1) bottom-right.
@@ -312,9 +316,9 @@ impl CameraStyle {
         2.0 + 8.0 * (1.0 - r).powi(2)
     }
 
-    /// Border width in pixels for an output `out_h` pixels tall.
-    pub fn border_px(&self, out_h: f64) -> f64 {
-        (self.border.max(0.0) * out_h / 1080.0).round()
+    /// Keep at least half the short side visible inside the border.
+    pub fn border_px(&self, out_h: f64, short_side: f64) -> f64 {
+        (self.border.max(0.0) * out_h / 1080.0).round().min(short_side.max(0.0) * 0.25)
     }
 }
 
@@ -329,6 +333,8 @@ impl Default for CameraStyle {
             shadow: true,
             shadow_settings: Shadow::default(),
             size: 0.35,
+            width: 1.0,
+            height: 1.0,
             roundness: 0.25,
             position: v2(1.0, 1.0),
             aspect: CameraAspect::Original,
@@ -374,6 +380,8 @@ pub struct AudioStyle {
     pub enhance_mic: bool,
     /// Pitch for microphone and voice-over tracks, in semitones (-3..3).
     pub voice_pitch: f64,
+    /// Gentle low-pass warmth for microphone and voice-over tracks (0..1).
+    pub voice_warmth: f64,
     pub music: Option<String>,
     pub music_volume: f64,
     pub click_sounds: bool,
@@ -392,6 +400,7 @@ impl Default for AudioStyle {
             mute_system: false,
             enhance_mic: true,
             voice_pitch: 0.0,
+            voice_warmth: 0.0,
             music: None,
             music_volume: 0.05,
             click_sounds: false,
@@ -814,6 +823,10 @@ pub struct ExportSettings {
     pub quality: Quality,
     pub codec: Codec,
     pub gif_loop: bool,
+    /// MP4 H.264/HEVC only: seconds between keyframes.
+    pub keyframe_interval_secs: u32,
+    /// MP4 only: AAC stereo bitrate in bits per second.
+    pub audio_bitrate: u32,
     /// MP4 only: pick the bitrate so the file comes out at about this many MB.
     pub target_mb: Option<u32>,
 }
@@ -828,6 +841,8 @@ impl Default for ExportSettings {
             quality: Quality::Social,
             codec: Codec::H264,
             gif_loop: true,
+            keyframe_interval_secs: 2,
+            audio_bitrate: 192_000,
             target_mb: None,
         }
     }
@@ -857,8 +872,21 @@ impl ExportSettings {
         if self.codec == Codec::H264 && (long > 4096 || short > 2304) { Codec::Hevc } else { self.codec }
     }
 
-    /// Audio bitrate assumed for size estimates (AAC stereo).
+    /// Default audio bitrate assumed for size estimates (AAC stereo).
     pub const AUDIO_BPS: f64 = 192_000.0;
+    pub const AAC_KBPS: std::ops::RangeInclusive<u32> = 64..=320;
+
+    pub fn encoder_audio_bitrate(&self) -> u32 {
+        if !self.fits_size() {
+            return Self::AUDIO_BPS as u32;
+        }
+        self.audio_bitrate.clamp(Self::AAC_KBPS.start() * 1000, Self::AAC_KBPS.end() * 1000)
+    }
+
+    /// Audio bitrate used by the encoder and size estimates.
+    pub fn audio_bps(&self) -> f64 {
+        f64::from(self.encoder_audio_bitrate())
+    }
 
     /// Target video bitrate (bits/s) for an output size and duration. With a
     /// target size the bitrate fills that size (minus audio and container
@@ -868,7 +896,7 @@ impl ExportSettings {
             && secs > 0.0
         {
             let total = mb as f64 * 8e6 * 0.96 / secs;
-            return (total - Self::AUDIO_BPS).max(250_000.0) as u64;
+            return (total - self.audio_bps()).max(250_000.0) as u64;
         }
         // ProRes 4444 is fixed-quality intra-frame (~2-3 bits/pixel on screens).
         let bpp = if self.codec == Codec::Prores { 2.5 } else { self.quality.bits_per_pixel() };
@@ -881,7 +909,7 @@ impl ExportSettings {
     /// Rough output size in MB.
     pub fn estimate_mb(&self, width: u32, height: u32, secs: f64) -> f64 {
         match self.format {
-            ExportFormat::Mp4 => (self.bitrate(width, height, secs) as f64 + Self::AUDIO_BPS) * secs / 8e6,
+            ExportFormat::Mp4 => (self.bitrate(width, height, secs) as f64 + self.audio_bps()) * secs / 8e6,
             // Delta-frame GIFs of screen content average ~0.035 bytes per pixel per frame.
             ExportFormat::Gif => (width * height) as f64 * secs * self.fps as f64 * 0.035 / 1e6,
         }
@@ -953,6 +981,11 @@ mod tests {
         p.style.background = Background::Gradient { angle: 135.0, stops: vec![(Color::BLACK, 0.0), (Color::WHITE, 1.0)] };
         p.timeline.zooms.push(Zoom { mode: ZoomMode::Manual { target: v2(0.2, 0.3) }, ..Default::default() });
         p.style.audio.voice_pitch = -1.25;
+        p.style.audio.voice_warmth = 0.65;
+        p.style.camera.width = 1.4;
+        p.style.camera.height = 0.8;
+        p.export.keyframe_interval_secs = 4;
+        p.export.audio_bitrate = 96_000;
         let s = serde_json::to_string(&p).unwrap();
         let q: Project = serde_json::from_str(&s).unwrap();
         assert_eq!(p, q);
@@ -966,6 +999,16 @@ mod tests {
         assert_eq!(p.export.fps, ExportSettings::default().fps);
         assert_eq!(p.export.height, ExportSettings::NATIVE);
         assert_eq!(p.style.audio.voice_pitch, 0.0);
+        assert_eq!(p.style.audio.voice_warmth, 0.0);
+        assert_eq!(p.style.camera.width, 1.0);
+        assert_eq!(p.style.camera.height, 1.0);
+        assert_eq!(p.export.keyframe_interval_secs, 2);
+        assert_eq!(p.export.audio_bitrate, 192_000);
+    }
+
+    #[test]
+    fn rounded_camera_shape_is_rightmost() {
+        assert_eq!(CameraShape::ALL.last(), Some(&CameraShape::Rounded));
     }
 
     #[test]
@@ -976,6 +1019,17 @@ mod tests {
         let t = ExportSettings { target_mb: Some(10), ..e };
         assert_eq!(t.bitrate(1920, 1080, 20.0), (10.0 * 8e6 * 0.96 / 20.0 - ExportSettings::AUDIO_BPS) as u64);
         assert!((t.estimate_mb(1920, 1080, 20.0) - 9.6).abs() < 0.01);
+
+        let custom = ExportSettings { audio_bitrate: 96_000, ..t };
+        let prores = ExportSettings { codec: Codec::Prores, ..custom };
+        assert_eq!(prores.audio_bps(), ExportSettings::AUDIO_BPS);
+        assert_eq!(custom.bitrate(1920, 1080, 20.0), (10.0 * 8e6 * 0.96 / 20.0 - 96_000.0) as u64);
+        let high = ExportSettings { audio_bitrate: 384_000, ..e };
+        let low = ExportSettings { audio_bitrate: 32_000, ..e };
+        assert_eq!(high.encoder_audio_bitrate(), 320_000);
+        assert_eq!(low.encoder_audio_bitrate(), 64_000);
+        let difference = high.estimate_mb(1920, 1080, 10.0) - low.estimate_mb(1920, 1080, 10.0);
+        assert!((difference - 0.32).abs() < 1e-9);
     }
 
     #[test]

@@ -140,8 +140,8 @@ enum Cmd {
         project: Option<PathBuf>,
         #[arg(long)]
         tab: Option<String>,
-        /// Select the first zoom, mask, slice or speech cut.
-        #[arg(long, value_parser = ["zoom", "mask", "slice", "cut"])]
+        /// Select the first zoom, mask, slice, voice-over or speech cut.
+        #[arg(long, value_parser = ["zoom", "mask", "slice", "voiceover", "cut"])]
         select: Option<String>,
         #[arg(long)]
         export_sheet: bool,
