@@ -910,14 +910,14 @@ pub fn recents(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
         let size = vec2((ui.available_width() - theme::ROW_GAP) / 2.0, theme::CONTROL_H);
-        let open = ui.add_sized(size, egui::Button::new("Open recording…"));
+        let open = ui.add_sized(size, egui::Button::new("Open recording…").stroke(Stroke::NONE));
         if open.on_hover_text("Choose a recording on disk").clicked() {
             ui.close();
             if let Some(f) = rfd::FileDialog::new().set_directory(dir).pick_folder() {
                 action = Action::Open(f);
             }
         }
-        if ui.add_sized(size, egui::Button::new("Show in Finder")).on_hover_text("Show the recordings folder").clicked() {
+        if ui.add_sized(size, egui::Button::new("Show in Finder").stroke(Stroke::NONE)).on_hover_text("Show the recordings folder").clicked() {
             super::macos::open_folder(dir);
             ui.close();
         }
@@ -1041,7 +1041,10 @@ impl Chrome<'_> {
             if back.clicked() {
                 self.set(Action::Back);
             }
-            widgets::gap_x(ui, theme::DETAIL_GAP);
+            widgets::gap_x(ui, theme::SECTION_GAP);
+            let divider = back.rect.right() + theme::SECTION_GAP / 2.0;
+            let y = back.rect.center().y;
+            ui.painter().vline(divider, y - 8.0..=y + 8.0, Stroke::new(1.0, pal(ui).control_border));
         }
         let recordings_open = egui::Popup::is_id_open(ui.ctx(), recordings_menu_id());
         let (r, elided) = widgets::tool_menu_button(ui, title, right - ui.cursor().left(), recordings_open);
@@ -2118,7 +2121,7 @@ mod tests {
                 let title_chevron = icon_rect(widgets::Icon::AngleDown);
                 let title_right = title_chevron.center().x + 14.0;
                 assert_eq!(back, egui::pos2(f32::from(theme::toolbar_left()) + half, 24.));
-                assert!((title_left - back_right - theme::DETAIL_GAP).abs() < 0.01);
+                assert!((title_left - back_right - theme::SECTION_GAP).abs() < 0.01);
                 assert!(title.3 && title.4 == Some('…'), "title was not elided: {title:?}");
                 assert!(title.1.x + title.2.x + theme::ROW_GAP <= title_chevron.left() + 0.01);
                 assert!((title_right + theme::GROUP_GAP - (undo - half)).abs() < 0.01);
@@ -2196,6 +2199,17 @@ mod tests {
         };
         let back = egui::pos2(16., 16.);
         let title = center("Product tour");
+        let title_left = texts.iter().find(|text| text.0 == "Product tour").unwrap().1.x - 8.0;
+        let back_right = back.x + theme::TOOLBAR_BUTTON / 2.0;
+        let divider_x = (back_right + title_left) / 2.0;
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::LineSegment { points, stroke }
+                if (points[0].x - divider_x).abs() < 0.01
+                    && (points[1].x - divider_x).abs() < 0.01
+                    && (points[0].y - (back.y - 8.0)).abs() < 0.01
+                    && (points[1].y - (back.y + 8.0)).abs() < 0.01
+                    && *stroke == Stroke::new(1.0, theme::palette(false).control_border))),
+            "Back and recent recordings need a vertical divider");
         let mut click = |pos| {
             let button = |pressed| egui::Event::PointerButton {
                 pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
@@ -2372,6 +2386,18 @@ mod tests {
         let right = find("Show in Finder");
         assert_eq!(left.1.y, right.1.y);
         assert!((left.1.x + left.2.x / 2.0 + right.1.x + right.2.x / 2.0 - RECENTS_W).abs() < 1.0);
+        for label in ["Open recording…", "Show in Finder"] {
+            let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                _ => None,
+            }).unwrap();
+            let center = text.pos + text.galley.size() / 2.0;
+            let button = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.height() == theme::CONTROL_H && rect.rect.contains(center) => Some(rect),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label} button"));
+            assert_eq!(button.stroke, Stroke::NONE, "{label} should be borderless");
+        }
         let mut click = |pos| {
             let button = |pressed| egui::Event::PointerButton {
                 pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
