@@ -946,8 +946,9 @@ impl Editor {
         // Timeline.
         const SEPARATOR_GAP: f32 = 12.0;
         const TOOL_INSET: i8 = SEPARATOR_GAP as i8;
+        let (warns, speech, voice) = timeline::animated_extra(ui, &self);
         egui::Panel::bottom("timeline")
-            .exact_size(timeline::panel_height(self, SEPARATOR_GAP))
+            .exact_size(timeline::panel_height(self, SEPARATOR_GAP, warns + speech + voice))
             .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin {
                 top: TOOL_INSET, bottom: theme::DETAIL_GAP as i8,
                 left: theme::GROUP_GAP as i8, right: theme::GROUP_GAP as i8,

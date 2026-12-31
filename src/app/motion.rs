@@ -258,13 +258,22 @@ pub fn tab_content(ui: &mut Ui, tab: Id) {
     ui.multiply_opacity(0.2 + 0.8 * progress);
 }
 
+/// Start a control that appears for the first time from closed, so it unfolds
+/// instead of arriving fully drawn.
+pub fn insert(ui: &Ui, id: impl egui::AsId) {
+    toggle(ui, id, false);
+}
+
 /// Keep a copy of the last settings for the closing frames. The disabled
-/// controls paint that copy without writing back to the project.
+/// controls paint that copy without writing back to the project. `lead` is a
+/// gap above the controls that grows and shrinks with them. Returns the
+/// amount still visible, so callers can drop a removed item once it reaches zero.
 pub fn settings<T: Clone + Send + Sync + 'static>(
-    ui: &mut Ui, id: Id, current: Option<&mut T>, draw: impl FnOnce(&mut Ui, &mut T),
-) {
+    ui: &mut Ui, id: Id, current: Option<&mut T>, lead: f32, draw: impl FnOnce(&mut Ui, &mut T),
+) -> f32 {
     let key = id.with("closing-settings");
-    collapse_inner(ui, id, current.is_some(), true, |ui| {
+    let removed = current.is_none();
+    let amount = collapse_inner(ui, id, !removed, lead, true, |ui| {
         if let Some(current) = current {
             if ui.is_enabled() {
                 draw(ui, current);
@@ -276,15 +285,19 @@ pub fn settings<T: Clone + Send + Sync + 'static>(
             draw(ui, &mut last);
         }
     });
+    if removed && amount <= 0.0 {
+        ui.data_mut(|d| d.remove::<T>(key));
+    }
+    amount
 }
 
 /// Reveal optional controls and reserve their height while they open.
 /// Hidden closures are not run, so they cannot retain focus or mutate state.
 pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui)) {
-    collapse_inner(ui, id, visible, false, content);
+    collapse_inner(ui, id, visible, 0., false, content);
 }
 
-fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, paint_closing: bool, content: impl FnOnce(&mut Ui)) {
+fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, lead: f32, paint_closing: bool, content: impl FnOnce(&mut Ui)) -> f32 {
     let ctx = ui.ctx().clone();
     let seen_id = id.with("seen");
     let seen = ctx.data(|data| data.get_temp::<bool>(seen_id).unwrap_or(false));
@@ -295,11 +308,14 @@ fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, paint_closing: bool, conte
     if !visible {
         surrender_focus(&ctx, id);
     }
+    if lead > 0. {
+        ui.add_space(lead * amount);
+    }
     if amount <= 0.0 {
         // Match the two parent IDs used by the visible path without allocating space.
         ui.skip_ahead_auto_ids(2);
         ctx.data_mut(|data| data.insert_temp(seen_id, true));
-        return;
+        return amount;
     }
 
     let spacing = ui.spacing().item_spacing.y;
@@ -312,7 +328,7 @@ fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, paint_closing: bool, conte
         // The blank allocation uses one ID; keep the visible path's total at two.
         ui.skip_ahead_auto_ids(1);
         ctx.data_mut(|data| data.insert_temp(seen_id, true));
-        return;
+        return amount;
     }
 
     let top = ui.next_widget_position();
@@ -354,6 +370,7 @@ fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, paint_closing: bool, conte
     if visible && amount >= 1.0 {
         store_focus(&ctx, id, content_rect);
     }
+    amount
 }
 
 #[cfg(test)]

@@ -101,17 +101,29 @@ fn warnings(ed: &Editor) -> Vec<(crate::exposure::Exposure, f64, f64)> {
         .collect()
 }
 
-pub(super) fn panel_height(ed: &Editor, inset: f32) -> f32 {
+pub(super) fn panel_height(ed: &Editor, inset: f32, extra: f32) -> f32 {
     let tools = theme::CONTROL_H + 2. * inset + RULER_GAP;
     let tracks = if ed.rec.meta.camera.is_some() { 4. } else { 3. };
     let scrollbar = 6.;
-    tools + RULER_H + tracks * (TRACK_H + GAP) + 4. + theme::DETAIL_GAP + extra_height(ed) + scrollbar
+    tools + RULER_H + tracks * (TRACK_H + GAP) + 4. + theme::DETAIL_GAP + extra + scrollbar
 }
 
 /// Extra height the timeline needs right now.
 pub fn extra_height(ed: &Editor) -> f32 {
     let warnings = if warnings(ed).is_empty() { 0.0 } else { WARN_H + GAP };
     warnings + speech_height(ed) + voice_height(ed)
+}
+
+/// Warnings, speech row and voice-over row heights. The two rows fold in when
+/// the first item arrives and fold out when the last one goes.
+/// `panel_height` must receive their sum so the panel grows with them.
+pub(super) fn animated_extra(ui: &Ui, ed: &Editor) -> (f32, f32, f32) {
+    let tl = &ed.project.timeline;
+    let row = |name: &'static str| egui::Id::new(("timeline-row", &ed.package.root, name));
+    let speech = super::motion::toggle(ui, row("speech"), !tl.speech.is_empty()) * (SPEECH_H + GAP);
+    let voice = super::motion::toggle(ui, row("voice"), !tl.voiceovers.is_empty()) * (TRACK_H + GAP);
+    let warns = if warnings(ed).is_empty() { 0.0 } else { WARN_H + GAP };
+    (warns, speech, voice)
 }
 
 fn voice_height(ed: &Editor) -> f32 {
@@ -140,12 +152,11 @@ enum Part {
 }
 
 fn speech_chip_rect(row: Rect, left: f32, width: f32) -> Rect {
-    Rect::from_min_size(pos2(left, row.top() + 1.0), vec2(width, SPEECH_H - 2.0))
+    Rect::from_min_size(pos2(left, row.top() + 1.0), vec2(width, row.height() - 2.0))
 }
 
-fn block(ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str) {
-    if !r.is_positive() || !ui.is_rect_visible(r) { return; }
-    let colors = match (kind, ui.visuals().dark_mode) {
+fn colors(kind: Selection, dark: bool) -> Option<(u32, u32, u32)> {
+    Some(match (kind, dark) {
         (Selection::Slice(_), true) => (0x594526, 0xf1bb56, 0xfde4ac),
         (Selection::Slice(_), false) => (0xfff0cb, 0xa76b10, 0x65440e),
         (Selection::Zoom(_), true) => (0x453560, 0xb793ff, 0xe7daff),
@@ -156,15 +167,95 @@ fn block(ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, labe
         (Selection::Layout(_), false) => (0xd6f4e8, 0x238261, 0x19513d),
         (Selection::VoiceOver(_), true) => (0x263e60, 0x85baff, 0xd2e7ff),
         (Selection::VoiceOver(_), false) => (0xdbeafe, 0x3476bc, 0x204875),
-        (Selection::None, _) => return,
-    };
-    paint_block(ui, r, colors, selected, disabled, label);
+        (Selection::None, _) => return None,
+    })
 }
 
-fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected: bool, disabled: bool, label: &str) {
+/// A block as last painted, kept so a removed item can fold away in place.
+#[derive(Clone)]
+struct Painted {
+    kind: Selection,
+    rect: Rect,
+    label: String,
+    disabled: bool,
+}
+
+fn block_key(root: &std::path::Path, kind: Selection) -> egui::Id {
+    let (track, id) = match kind {
+        Selection::Slice(id) => ("slice", id),
+        Selection::Zoom(id) => ("zoom", id),
+        Selection::Mask(id) => ("mask", id),
+        Selection::Layout(id) => ("layout", id),
+        Selection::VoiceOver(id) => ("voice", id),
+        Selection::None => ("none", 0),
+    };
+    egui::Id::new(("timeline-block", root, track, id))
+}
+
+/// Fold a block toward its track's center line.
+fn fold(r: Rect, amount: f32) -> Rect {
+    Rect::from_center_size(r.center(), vec2(r.width(), r.height() * amount))
+}
+
+/// Blocks painted this frame. New blocks unfold and removed ones fold away.
+struct Blocks {
+    root: std::path::PathBuf,
+    /// The previous frame's blocks in this project, or none on the first frame.
+    known: Option<Vec<Painted>>,
+    list: egui::Id,
+}
+
+impl Blocks {
+    fn begin(ui: &Ui, root: std::path::PathBuf) -> Self {
+        let list = ui.id().with("timeline-blocks");
+        let (previous_root, previous) = ui.ctx().data_mut(|d| d.remove_temp::<(std::path::PathBuf, Vec<Painted>)>(list))
+            .unwrap_or_default();
+        Self { known: (previous_root == root).then_some(previous), root, list }
+    }
+
+    fn paint(&self, ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str) {
+        let id = block_key(&self.root, kind);
+        if self.known.as_deref().is_some_and(|known| !known.iter().any(|p| p.kind == kind)) {
+            super::motion::insert(ui, id);
+        }
+        let amount = super::motion::toggle(ui, id, true);
+        ui.ctx().data_mut(|d| d.get_temp_mut_or_insert_with(self.list, Vec::new).push(Painted {
+            kind, rect: r, label: label.to_owned(), disabled,
+        }));
+        let Some(colors) = colors(kind, ui.visuals().dark_mode) else { return };
+        let r = fold(r, amount);
+        if !r.is_positive() || !ui.is_rect_visible(r) { return; }
+        paint_block(ui, r, colors, selected, disabled, label, amount);
+    }
+
+    /// Fold away the blocks that left the timeline since the previous frame.
+    fn finish(&self, ui: &Ui) {
+        let current: Vec<Painted> = ui.ctx().data_mut(|d| d.remove_temp::<Vec<Painted>>(self.list)).unwrap_or_default();
+        let mut next = current.clone();
+        if let Some(known) = &self.known {
+            for old in known {
+                if current.iter().any(|p| p.kind == old.kind) { continue; }
+                let amount = super::motion::toggle(ui, block_key(&self.root, old.kind), false);
+                if amount <= 0.0 { continue; }
+                let r = fold(old.rect, amount);
+                if r.is_positive() && ui.is_rect_visible(r)
+                    && let Some(colors) = colors(old.kind, ui.visuals().dark_mode)
+                {
+                    paint_block(ui, r, colors, false, old.disabled, &old.label, amount);
+                }
+                next.push(old.clone());
+            }
+        }
+        let root = self.root.clone();
+        ui.ctx().data_mut(|d| d.insert_temp(self.list, (root, next)));
+    }
+}
+
+fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected: bool, disabled: bool, label: &str, amount: f32) {
     let p = pal(ui);
     let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-    let painter = ui.painter();
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(amount);
     let background = if disabled { p.control } else { rgb(fill) };
     painter.rect_filled(r, 6, background);
     if selected {
@@ -182,7 +273,7 @@ fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected:
         if text.right() > clip.right() {
             let mut fade = clip.shrink2(vec2(0., 2.));
             fade.min.x = fade.right() - ((fade.right() - text.left()) * 0.6).min(16.);
-            super::widgets::gradient_polygon(painter,
+            super::widgets::gradient_polygon(&painter,
                 [fade.left_top(), fade.right_top(), fade.right_bottom(), fade.left_bottom()],
                 Color32::TRANSPARENT, background);
         }
@@ -253,9 +344,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let has_cam = ed.rec.meta.camera.is_some();
     let tracks = if has_cam { 4 } else { 3 };
     let warns = warnings(ed);
-    let extra = if warns.is_empty() { 0.0 } else { WARN_H + GAP };
-    let speech_h = speech_height(ed);
-    let voice_h = voice_height(ed);
+    let (extra, speech_h, voice_h) = animated_extra(ui, ed);
     let height = RULER_H + tracks as f32 * (TRACK_H + GAP) + 4.0 + extra + speech_h + voice_h;
     let dur = ed.duration().max(1.0);
     let mut area = ui.available_rect_before_wrap();
@@ -278,15 +367,16 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         track_icon(ui, left, top + track_top(i) + TRACK_H / 2., icon, name);
     }
     if speech_h > 0. {
-        track_icon(ui, left, top + RULER_H + 2. + SPEECH_H / 2., rail::icon(Some(Tab::Transcript)), "Speech");
+        track_icon(ui, left, top + RULER_H + 2. + (speech_h - GAP).max(0.) / 2., rail::icon(Some(Tab::Transcript)), "Speech");
     }
     if voice_h > 0. {
-        track_icon(ui, left, top + track_top(tracks) + TRACK_H / 2., rail::icon(Some(Tab::Audio)), "Voice-over");
+        track_icon(ui, left, top + track_top(tracks) + (voice_h - GAP).max(0.) / 2., rail::icon(Some(Tab::Audio)), "Voice-over");
     }
     let panel_clip = ui.clip_rect();
     let mut tracks_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
     tracks_ui.set_clip_rect(area.intersect(panel_clip));
     egui::ScrollArea::horizontal().id_salt("timeline-scroll").auto_shrink(false).show_viewport(&mut tracks_ui, |ui, view| {
+        let blocks = Blocks::begin(ui, ed.package.root.clone());
         let (rect, bg) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
         let px_per_ms = scale / 1000.0;
         let x_of = |pb: f64| rect.left() + pb as f32 * px_per_ms;
@@ -362,7 +452,9 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         let mut speech_action = None;
         if speech_h > 0.0 {
             use super::speech::Action;
-            let row = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width,SPEECH_H));
+            // The row reveals top-down; chip hit targets keep their settled size.
+            let settled = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width, SPEECH_H));
+            let row = Rect::from_min_size(settled.min, vec2(width,(speech_h - GAP).max(0.)));
             painter.rect_filled(row, CornerRadius::same(6), track_bg);
             let tl = &ed.project.timeline;
             let mut marks: Vec<_> = tl.speech.iter().enumerate().map(|(i,m)|
@@ -373,19 +465,21 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 let next = marks.get(k+1).map_or(rect.right(), |m| m.2);
                 let w = (next - x - 5.).clamp(21., 116.);
                 let left = (x-1.).clamp(rect.left(), (rect.right()-w).max(rect.left()));
-                let r = speech_chip_rect(row, left, w);
+                let r = speech_chip_rect(settled, left, w);
                 let resp = ui.interact(r,ui.id().with(("speech-cut",i)),Sense::click())
                     .on_hover_text(format!("{} · {:.2} s\nClick to restore · Right-click to listen",mark.words,mark.saved_ms(tl)/1000.));
                 let active = ed.speech.focus == Some(i) || resp.hovered();
                 let color = theme::accent();
-                painter.line_segment([pos2(x,row.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
-                painter.rect_filled(r,CornerRadius::same(5),if active {color} else {color.gamma_multiply(0.25)});
+                // The guide reaches the clip track; chips reveal top-down with the row.
+                painter.line_segment([pos2(x,settled.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
+                let chips = painter.with_clip_rect(row);
+                chips.rect_filled(r,CornerRadius::same(5),if active {color} else {color.gamma_multiply(0.25)});
                 let ink = if active {theme::ON_YELLOW} else {p.text};
-                painter.text(pos2(r.left()+10.,r.center().y),egui::Align2::CENTER_CENTER,format!("{}",i+1),theme::TypeRole::Caption.font(),ink);
+                chips.text(pos2(r.left()+10.,r.center().y),egui::Align2::CENTER_CENTER,format!("{}",i+1),theme::TypeRole::Caption.font(),ink);
                 if w >= 45. {
                     let label = mark.words.split_whitespace().next().unwrap_or("");
                     let suffix = if mark.words.contains(' ') { "…" } else { "" };
-                    painter.with_clip_rect(r.shrink(3.)).text(pos2(r.left()+22.,r.center().y), egui::Align2::LEFT_CENTER,
+                    chips.with_clip_rect(r.shrink(3.)).text(pos2(r.left()+22.,r.center().y), egui::Align2::LEFT_CENTER,
                         format!("{label}{suffix}  −{:.1}s",mark.saved_ms(tl)/1000.),theme::TypeRole::Caption.font(),ink);
                 }
                 if resp.hovered() { hover_cursor = Some(egui::CursorIcon::PointingHand); }
@@ -407,7 +501,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             if slice.is_some_and(|s| s.hide_cursor) {
                 label.push_str(" · cursor hidden");
             }
-            block(ui, r, Selection::Slice(id), selected, false, &label);
+            blocks.paint(ui, r, Selection::Slice(id), selected, false, &label);
             if let Some(pos) = hit_pos
                 && r.expand(2.0).contains(pos)
                 && slice.is_some()
@@ -422,7 +516,10 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         }
 
         if voice_h > 0. {
-            let row = track(tracks);
+            let row = Rect::from_min_size(
+                pos2(rect.left(), rect.top() + track_top(tracks)),
+                vec2(width, (voice_h - GAP).max(0.)),
+            );
             painter.rect_filled(row, 6, track_bg);
             let voiceovers = ed.project.timeline.voiceovers.clone();
             let ranges: Vec<_> = voiceovers.iter().map(|vo| {
@@ -437,7 +534,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 let r = Rect::from_min_max(pos2(x_of(a) + 1., top), pos2(x_of(b) - 1., top + lane_h));
                 let selected = ed.selection == Selection::VoiceOver(vo.id);
                 let label = format!("Take {}  ·  {:.1} s", index + 1, (b - a) / 1000.);
-                block(ui, r, Selection::VoiceOver(vo.id), selected, false, &label);
+                blocks.paint(ui, r, Selection::VoiceOver(vo.id), selected, false, &label);
                 if let Some(pos) = hit_pos
                     && r.expand2(vec2(2., 0.5)).contains(pos)
                 {
@@ -467,7 +564,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             let scale = format!("{:.2}", z.scale);
             let scale = scale.trim_end_matches('0').trim_end_matches('.');
             let label = if r.width() < 150. { format!("{scale}× {mode}") } else { format!("{mode} zoom  ·  {scale}×") };
-            block(ui, r, Selection::Zoom(z.id), selected, z.disabled, &label);
+            blocks.paint(ui, r, Selection::Zoom(z.id), selected, z.disabled, &label);
             if let Some(pos) = hit_pos
                 && r.expand(2.0).contains(pos)
             {
@@ -522,7 +619,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 MaskKind::Pixelate => "Pixelate",
                 MaskKind::Highlight => "Highlight",
             };
-            block(ui, r, Selection::Mask(m.id), selected, false, label);
+            blocks.paint(ui, r, Selection::Mask(m.id), selected, false, label);
             if let Some(pos) = hit_pos
                 && r.expand2(vec2(2., 0.5)).contains(pos)
             {
@@ -602,7 +699,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                     LayoutKind::ScreenOnly => "Screen only",
                     LayoutKind::CameraOnly => "Camera only",
                 };
-                block(ui, r, Selection::Layout(l.id), selected, false, label);
+                blocks.paint(ui, r, Selection::Layout(l.id), selected, false, label);
                 if let Some(pos) = hit_pos
                     && r.expand2(vec2(2., 0.5)).contains(pos)
                 {
@@ -620,6 +717,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 }
             }
         }
+        blocks.finish(ui);
 
         // Seek immediately on press, before egui's drag threshold is reached.
         // Effect bodies and trim handles own their drags.
@@ -971,6 +1069,79 @@ mod tests {
     }
 
     #[test]
+    fn blocks_unfold_when_added_and_fold_away_when_removed() {
+        use egui::RawInput;
+        let dir = std::env::temp_dir().join(format!("glide-block-fold-{}", std::process::id()));
+        let path = dir.join("Fold.glide");
+        crate::synth::write_package(&path, 2., 640, 400).unwrap();
+        let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        let render = |ed: &mut Editor, time: f64| {
+            let mut extra = (0., 0., 0.);
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(720., 360.))),
+                time: Some(time),
+                ..Default::default()
+            }, |panel| {
+                ui(panel, ed);
+                extra = animated_extra(panel, ed);
+            });
+            (output, extra)
+        };
+        // Mask blocks: filled, shorter than the track background and below the clip and zoom rows.
+        let masks = |output: &egui::FullOutput| -> Vec<Rect> {
+            output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.height() < TRACK_H && r.rect.width() > 20.
+                    && r.rect.top() >= RULER_H + 2. * (TRACK_H + GAP)
+                    && r.rect.bottom() <= RULER_H + 3. * (TRACK_H + GAP) => Some(r.rect),
+                _ => None,
+            }).collect()
+        };
+        ed.project.timeline.masks.clear();
+        ed.project.timeline.voiceovers.clear();
+        ed.project.timeline.speech.clear();
+        assert_eq!(render(&mut ed, 0.).1, (0., 0., 0.), "an empty timeline starts settled");
+
+        let (output, _) = render(&mut ed, 0.);
+        assert!(masks(&output).is_empty());
+        ed.add_mask();
+        assert!(masks(&render(&mut ed, 0.01).0).is_empty(), "a new block starts closed");
+        let (opening, _) = render(&mut ed, 0.09);
+        let full = masks(&render(&mut ed, 0.3).0)[0];
+        assert_eq!(full.height(), TRACK_H - 1.);
+        assert!(masks(&opening)[0].height() < full.height(), "a new block unfolds instead of arriving full size");
+        // The voice-over row grows with its first take.
+        ed.project.timeline.voiceovers.push(crate::project::model::VoiceOver { duration: 1500., ..Default::default() });
+        render(&mut ed, 0.31);
+        let (_, growing) = render(&mut ed, 0.38);
+        let (_, grown) = render(&mut ed, 0.6);
+        assert!(growing.2 > 0. && growing.2 < TRACK_H + GAP, "voice row {}", growing.2);
+        assert_eq!(grown.2, TRACK_H + GAP);
+
+        // A project opened with items shows them settled on the first frame.
+        let mut opened = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        opened.project.timeline.masks = ed.project.timeline.masks.clone();
+        opened.project.timeline.voiceovers.clear();
+        assert_eq!(masks(&render(&mut opened, 5.).0)[0].height(), TRACK_H - 1.);
+
+        ed.selection = Selection::Mask(ed.project.timeline.masks[0].id);
+        ed.delete_selection();
+        ed.project.timeline.voiceovers.clear();
+        render(&mut ed, 0.61);
+        let (closing, _) = render(&mut ed, 0.68);
+        let (gone, shrunk) = render(&mut ed, 0.9);
+        assert_eq!(masks(&closing).len(), 1, "a removed block folds away before it disappears: {:?}", masks(&closing));
+        assert!(masks(&closing)[0].height() < full.height());
+        assert!(masks(&gone).is_empty());
+        assert_eq!(shrunk.2, 0., "the last voice-over takes its row with it");
+        drop(ed);
+        drop(opened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn overlapping_blocks_select_without_seeking_and_delete_from_the_timeline() {
         use egui::{Event, PointerButton, RawInput};
         let dir = std::env::temp_dir().join(format!("glide-track-click-{}", std::process::id()));
@@ -1077,6 +1248,8 @@ mod tests {
         ed.mask_watch.found.push(crate::exposure::Exposure { mask: 1, start: 100., end: 700. });
         assert_eq!(extra_height(&ed), baseline + TRACK_H + GAP + WARN_H + GAP);
         ed.selection = Selection::Slice(ed.project.timeline.slices[0].id);
+        // The new take's row finishes unfolding before its label can be measured.
+        for _ in 0..12 { frame(&mut ed, vec![]); }
         let output = frame(&mut ed, vec![]);
         let text_center_y = |prefix: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t.pos.y + t.galley.size().y / 2.),
@@ -1111,7 +1284,7 @@ mod tests {
         for (width, truncated) in [(50., true), (220., false)] {
             let output = crate::app::test_frame(&ctx, Default::default(), |ui| {
                 let rect = Rect::from_min_size(pos2(10., 10.), vec2(width, TRACK_H));
-                block(ui, rect, Selection::Layout(1), true, false, "Camera only");
+                paint_block(ui, rect, colors(Selection::Layout(1), true).unwrap(), true, false, "Camera only", 1.);
             });
             let faded = output.shapes.iter().any(|s| matches!(&s.shape,
                 egui::Shape::Mesh(m) if m.vertices.len() == 4

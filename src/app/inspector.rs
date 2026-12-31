@@ -406,6 +406,57 @@ mod tests {
     }
 
     #[test]
+    fn voice_over_takes_unfold_when_added_and_fold_away_when_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Takes.glide");
+        crate::synth::write_package(&path, 2.0, 640, 400).unwrap();
+        let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        ed.tab = Tab::Audio;
+        ed.rec.meta.mic = Some(crate::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
+        let ids: Vec<u64> = (0..3).map(|_| ed.project.timeline.new_id()).collect();
+        let take = |id| VoiceOver { id, file: "take.wav".into(), duration: 1000., ..Default::default() };
+        ed.project.timeline.voiceovers = vec![take(ids[0]), take(ids[1])];
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        // Each take paints one timing row. The record action sits below them all.
+        let render = |ed: &mut Editor, time: f64| {
+            let mut draft = ed.project.clone();
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 1000.0))),
+                time: Some(time),
+                ..Default::default()
+            }, |panel| audio(panel, ed, &mut draft));
+            ed.commit(draft);
+            let text = |label: &str| output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(label) => Some(t.pos.y),
+                _ => None,
+            }).collect::<Vec<_>>();
+            (text(" – ").len(), text("Record from playhead")[0])
+        };
+        // The caption under the takes depends on the system's microphone, which
+        // can take a frame to report. Measure only after the panel has settled.
+        for _ in 0..3 { render(&mut ed, 0.); }
+        let (rows, two) = render(&mut ed, 0.);
+        assert_eq!(rows, 2, "two takes paint two timing rows");
+        assert_eq!(render(&mut ed, 0.), (2, two), "a settled panel does not move between frames");
+        ed.project.timeline.voiceovers.pop();
+        let (rows, start) = render(&mut ed, 0.01);
+        assert_eq!(rows, 2);
+        assert!((start - two).abs() < 0.1, "the fold starts from the settled position: {start} {two}");
+        let (rows, closing) = render(&mut ed, 0.09);
+        let one = render(&mut ed, 0.3).1;
+        assert_eq!(rows, 2, "a deleted take folds away before it disappears");
+        assert!(one < closing && closing < two, "rows below a deleted take move up as it folds: {one} {closing} {two}");
+        ed.project.timeline.voiceovers.push(take(ids[2]));
+        render(&mut ed, 0.31);
+        let (_, opening) = render(&mut ed, 0.38);
+        assert!(one < opening && opening < two);
+        assert_eq!(render(&mut ed, 0.6), (2, two));
+        assert_eq!(ed.project.timeline.voiceovers.len(), 2);
+    }
+
+    #[test]
     fn smoothing_folds_away_and_reopens_with_the_selected_preset() {
         let ctx = Context::default();
         theme::apply(&ctx);
@@ -1029,7 +1080,7 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         // Blurring a flat colour or a gradient changes nothing.
         let blur = matches!(s.background, Background::Wallpaper { .. } | Background::Image { .. });
-        super::motion::settings(ui, ui.id().with("background-blur"), blur.then_some(&mut s.background_blur), |ui, blur| {
+        super::motion::settings(ui, ui.id().with("background-blur"), blur.then_some(&mut s.background_blur), 0., |ui, blur| {
             panel::slider(ui, "Blur", blur, 0.0..=60.0, 1., "px");
         });
     }
@@ -1290,14 +1341,14 @@ fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
 }
 
 fn smoothing(ui: &mut Ui, c: &mut CursorStyle) {
-    super::motion::settings(ui, ui.id().with("cursor-tilt"), c.smoothing.is_some().then_some(&mut c.tilt), |ui, tilt| {
+    super::motion::settings(ui, ui.id().with("cursor-tilt"), c.smoothing.is_some().then_some(&mut c.tilt), 0., |ui, tilt| {
         percentage(ui, "Tilt", tilt, 0., 100.);
     });
     let mut options = vec![(None, "Off"), (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
         (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"), (Some(SpringConfig::CURSOR_MEDIUM), "Gentle")];
     if !options.iter().any(|(v,_)| *v == c.smoothing) { options.push((c.smoothing, "Custom")); }
     panel::dropdown(ui, "Smoothing", &mut c.smoothing, &options);
-    super::motion::settings(ui, ui.id().with("cursor-spring"), c.smoothing.as_mut(), spring_controls);
+    super::motion::settings(ui, ui.id().with("cursor-spring"), c.smoothing.as_mut(), 0., spring_controls);
 }
 
 fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
@@ -1307,18 +1358,18 @@ fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
     panel::size_menu(ui, "Size", &mut c.size, 4.);
     let mut idle = c.hide_idle_ms.is_some();
     if panel::toggle_row(ui, "Hide when idle", &mut idle) { c.hide_idle_ms = idle.then_some(2000.); }
-    super::motion::settings(ui, ui.id().with("cursor-hide-idle-slider"), c.hide_idle_ms.as_mut(), |ui, idle_ms| {
+    super::motion::settings(ui, ui.id().with("cursor-hide-idle-slider"), c.hide_idle_ms.as_mut(), 0., |ui, idle_ms| {
         panel::slider(ui, "Hide after", idle_ms, 500.0..=10_000., 1., "ms");
     });
     let mut looping = c.loop_ms.is_some();
     if panel::toggle_row(ui, "Loop position at end", &mut looping) { c.loop_ms = looping.then_some(1000.); }
-    super::motion::settings(ui, ui.id().with("cursor-loop-slider"), c.loop_ms.as_mut(), |ui, loop_ms| {
+    super::motion::settings(ui, ui.id().with("cursor-loop-slider"), c.loop_ms.as_mut(), 0., |ui, loop_ms| {
         panel::slider(ui, "Loop over", loop_ms, 300.0..=5000., 1., "ms");
     });
     let mut freeze = c.freeze_ms > 0.;
     if panel::toggle_row(ui, "Freeze at end", &mut freeze) { c.freeze_ms = if freeze { 1000. } else { 0. }; }
     let freeze_visible = c.freeze_ms > 0.;
-    super::motion::settings(ui, ui.id().with("cursor-freeze-slider"), freeze_visible.then_some(&mut c.freeze_ms), |ui, freeze_ms| {
+    super::motion::settings(ui, ui.id().with("cursor-freeze-slider"), freeze_visible.then_some(&mut c.freeze_ms), 0., |ui, freeze_ms| {
         panel::slider(ui, "Freeze for", freeze_ms, 200.0..=5000., 1., "ms");
     });
     panel::section(ui, "Click effects");
@@ -1327,7 +1378,7 @@ fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
         ClickEffect::Ripple { strength } => Some(strength),
         _ => None,
     };
-    super::motion::settings(ui, ui.id().with("click-ripple-strength"), ripple, |ui, strength| {
+    super::motion::settings(ui, ui.id().with("click-ripple-strength"), ripple, 0., |ui, strength| {
         panel::slider(ui, "Strength", strength, 0.5..=5., 0.01, "");
     });
 }
@@ -1507,18 +1558,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.);
         });
     });
-    let mut remove = None;
-    for vo in &mut d.timeline.voiceovers {
-        ui.add_space(8.);
-        ui.push_id(vo.id, |ui| {
-            let at = ed.preview.scene.map.to_playback_nearest(vo.start);
-            if panel::timing(ui, at, at + vo.playback_ms(), "Delete voice-over").clicked() {
-                remove = Some(vo.id);
-            }
-            percentage(ui, "Volume", &mut vo.volume, 0., 200.);
-        });
-    }
-    if let Some(id) = remove { d.timeline.voiceovers.retain(|v| v.id != id); }
+    voice_rows(ui, ed, &mut d.timeline.voiceovers);
     if let Some(voice) = &ed.voice {
         if panel::action(ui, &format!("Stop recording · {}", widgets::fmt_time(voice.elapsed() * 1000.))).clicked() {
             ed.deferred = Some(Deferred::StopVoice);
@@ -1553,12 +1593,55 @@ pub(super) fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {
     let s = &mut d.style.shortcuts;
     panel::begin(ui);
     panel::switch(ui, "Keystrokes", &mut s.show, true);
-    super::motion::settings(ui, ui.id().with("keystroke-options"), s.show.then_some(s), |ui, s| {
+    super::motion::settings(ui, ui.id().with("keystroke-options"), s.show.then_some(s), 0., |ui, s| {
         panel::dropdown(ui, "Show", &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
         panel::key_size(ui, &mut s.size);
         if keys == 0 {
             caption(ui, "No keystrokes were recorded. For your next recording, enable Record keystrokes and allow Input Monitoring in System Settings.");
         }
+    });
+}
+
+/// Narration takes. A new take unfolds and a deleted one folds away while
+/// the rows below it move up.
+fn voice_rows(ui: &mut Ui, ed: &Editor, voiceovers: &mut Vec<VoiceOver>) {
+    let rows_id = ui.id().with("voiceover-rows");
+    let seen_id = rows_id.with("seen");
+    let seen = ui.ctx().data(|data| data.get_temp::<bool>(seen_id)).unwrap_or(false);
+    let previous: Vec<u64> = ui.ctx().data(|data| data.get_temp(rows_id)).unwrap_or_default();
+    let map = &ed.preview.scene.map;
+    let mut remove = None;
+    let mut rows: Vec<u64> = Vec::new();
+    // Returns how visible the row is once this frame is drawn.
+    let mut draw = |ui: &mut Ui, id: u64, take: Option<&mut VoiceOver>| {
+        // The gap above a row grows and shrinks with the row.
+        ui.push_id(id, |ui| {
+            let row = ui.id().with("voiceover-row");
+            if seen && !previous.contains(&id) {
+                super::motion::insert(ui, row);
+            }
+            super::motion::settings(ui, row, take, 8., |ui, take| {
+                let at = map.to_playback_nearest(take.start);
+                if panel::timing(ui, at, at + take.playback_ms(), "Delete voice-over").clicked() {
+                    remove = Some(take.id);
+                }
+                percentage(ui, "Volume", &mut take.volume, 0., 200.);
+            })
+        }).inner
+    };
+    for vo in voiceovers.iter_mut() {
+        let id = vo.id;
+        draw(ui, id, Some(vo));
+        rows.push(id);
+    }
+    // A take that left the timeline keeps folding until it is gone.
+    for id in previous.iter().copied().filter(|id| !rows.contains(id)).collect::<Vec<_>>() {
+        if draw(ui, id, None) > 0. { rows.push(id); }
+    }
+    if let Some(id) = remove { voiceovers.retain(|v| v.id != id); }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(rows_id, rows);
+        data.insert_temp(seen_id, true);
     });
 }
 
@@ -1633,7 +1716,7 @@ fn zoom_panel(ui: &mut Ui, ed: &Editor, d: &mut Project, id: u64) {
         }
         panel::toggle_row(ui, "Instant zoom", &mut z.instant);
         let snapping = !matches!(z.mode, ZoomMode::Manual { .. });
-        super::motion::settings(ui, ui.id().with(("zoom-edge-snapping", id)), snapping.then_some(&mut z.snap_edges), |ui, edges| {
+        super::motion::settings(ui, ui.id().with(("zoom-edge-snapping", id)), snapping.then_some(&mut z.snap_edges), 0., |ui, edges| {
             percentage(ui, "Edge snapping", edges, 0., 50.);
         });
     });
@@ -1671,7 +1754,7 @@ fn layout_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     panel::title(ui, "Camera layout");
     panel::segments(ui, "", &mut l.kind, &[(LayoutKind::Both, "Both"), (LayoutKind::ScreenOnly, "Screen"), (LayoutKind::CameraOnly, "Camera")]);
     let both = l.kind == LayoutKind::Both;
-    super::motion::settings(ui, ui.id().with(("camera-size", id)), both.then_some(&mut l.camera_size), |ui, camera_size| {
+    super::motion::settings(ui, ui.id().with(("camera-size", id)), both.then_some(&mut l.camera_size), 0., |ui, camera_size| {
         let mut size = camera_size.unwrap_or(d.style.camera.size);
         if percentage(ui, "Camera size", &mut size, 10., 80.) { *camera_size = Some(size); }
     });
