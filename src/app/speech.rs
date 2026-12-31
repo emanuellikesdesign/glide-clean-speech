@@ -275,21 +275,31 @@ fn review_timeline(mut base: Timeline, analysed: Timeline, load: bool, duration:
     Ok(base)
 }
 
-const RESTORE_W: f32 = 88.;
-const CUT_INSET: i8 = theme::ROW_GAP as i8;
+const ACTION_SIZE: f32 = theme::TOOLBAR_BUTTON;
+const CUT_PAD_X: i8 = 12;
+const CUT_PAD_Y: i8 = 8;
+const CUT_GAP: f32 = 12.;
 
-fn detail_row(ui: &mut Ui, number: usize, title: egui::WidgetText, wrap: bool, detail: &str, controls: impl FnOnce(&mut Ui, egui::Response)) -> egui::Rect {
-    let detail = format!("{number} · {detail}");
-    let width = (ui.available_width() - RESTORE_W - theme::ROW_GAP).max(0.0);
+fn cut_margin() -> egui::Margin {
+    egui::Margin {
+        left: CUT_PAD_X,
+        right: CUT_PAD_X,
+        top: CUT_PAD_Y,
+        bottom: CUT_PAD_Y,
+    }
+}
+
+fn detail_row(ui: &mut Ui, title: egui::WidgetText, wrap: bool, detail: &str, controls: impl FnOnce(&mut Ui, egui::Response)) -> egui::Rect {
+    let width = (ui.available_width() - ACTION_SIZE - CUT_GAP).max(0.0);
     let wrap_mode = if wrap { egui::TextWrapMode::Wrap } else { egui::TextWrapMode::Truncate };
     // Use the same galleys for measurement and painting so their leading stays identical.
     let title = title.into_galley(ui, Some(wrap_mode), width, egui::FontSelection::Default);
-    let detail_text = theme::text(theme::TypeRole::Caption, detail.as_str(), pal(ui).secondary);
+    let detail_text = theme::text(theme::TypeRole::Caption, detail, pal(ui).secondary);
     let detail = egui::WidgetText::from(detail_text)
         .into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::FontSelection::Default);
     let height = title.size().y + theme::DETAIL_GAP + detail.size().y;
     let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), height), egui::Layout::left_to_right(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+        ui.spacing_mut().item_spacing.x = CUT_GAP;
         let full_rect = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(width, height));
         let details = ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
@@ -313,7 +323,7 @@ fn detail_row(ui: &mut Ui, number: usize, title: egui::WidgetText, wrap: bool, d
 
 fn cut_separator(ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
-    let inset = CUT_INSET as f32;
+    let inset = CUT_PAD_X as f32;
     ui.painter().hline((rect.left() + inset)..=(rect.right() - inset), rect.top(), egui::Stroke::new(1., pal(ui).separator));
     ui.add_space(1.);
 }
@@ -457,11 +467,11 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                     let timing = format!("{} · {sign}{:.1} s", fmt_time(at), mark.saved_ms(tl) / 1000.);
                     let words = if mark.words == "(hesitation)" { "Hesitation" } else { &mark.words };
                     let mut frame = egui::Frame::new()
-                        .inner_margin(CUT_INSET)
+                        .inner_margin(cut_margin())
                         .corner_radius(8.)
                         .begin(ui);
                     frame.content_ui.add_enabled_ui(enabled, |ui| {
-                        if let Some(edit) = cut_row(ui, i, words, &timing, selected, playing, command) {
+                        if let Some(edit) = cut_row(ui, words, &timing, selected, playing, command) {
                             action = Some(edit);
                         }
                     });
@@ -485,7 +495,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     }
 }
 
-fn cut_row(ui: &mut Ui, i: usize, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
+fn cut_row(ui: &mut Ui, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
     let (label, icon, listen) = match command {
         Action::Restore(index) => ("Restore", widgets::Icon::ArrowRotateLeft, Action::Listen(index)),
         Action::Remove(t, p) => ("Remove", widgets::Icon::Scissors, Action::Preview(t, p)),
@@ -494,24 +504,30 @@ fn cut_row(ui: &mut Ui, i: usize, words: &str, timing: &str, selected: bool, pla
     let mut action = None;
     detail_row(
         ui,
-        i + 1,
         theme::text(theme::TypeRole::Body, words, if playing { pal(ui).accent_text } else { pal(ui).text }).into(),
         selected,
         timing,
         |ui, details| {
         let preview = details.interact(Sense::click());
         let verb = if playing { "Pause" } else { "Preview" };
-        preview.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("{verb} cut {}", i+1)));
+        preview.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("{verb} cut: {words}")));
         if preview.has_focus() {
             ui.painter().rect_stroke(preview.rect, 5, egui::Stroke::new(1.5, pal(ui).text), egui::StrokeKind::Inside);
         }
         if preview.hovered() && !preview.is_pointer_button_down_on() {
-            widgets::left_tooltip(ui, &preview, CUT_INSET as f32 + theme::ROW_GAP, &format!("{verb} cut: {words}"));
+            widgets::left_tooltip(ui, &preview, theme::GROUP_GAP, &format!("{verb} cut: {words}"));
         }
         if preview.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             action = Some(listen);
         }
-        if widgets::flat_button_sized(ui, label, Some(icon), false, vec2(RESTORE_W, theme::CONTROL_H)).clicked() {
+        let accessible = format!("{label} cut: {words}");
+        let button = widgets::symbol_button(ui, &accessible, true, egui::Vec2::splat(ACTION_SIZE), true, |ui, center, color| {
+            icon.paint(ui, center, 16., color);
+        });
+        if button.hovered() {
+            widgets::left_tooltip(ui, &button, theme::ROW_GAP, label);
+        }
+        if button.clicked() {
             action = Some(command);
         }
     });
@@ -540,27 +556,37 @@ mod tests {
             egui::Shape::LineSegment { points, .. } => Some(points),
             _ => None,
         }).expect("missing cut separator");
-        assert_eq!(line, &[Pos2::new(8., 0.), Pos2::new(272., 0.)]);
+        assert_eq!(line, &[Pos2::new(12., 0.), Pos2::new(268., 0.)]);
         assert_eq!(bottom, 1.);
+        let margin = cut_margin();
+        assert_eq!((margin.left, margin.right, margin.top, margin.bottom), (12, 12, 8, 8));
+        assert_eq!(CUT_GAP, margin.left as f32);
+        assert_eq!(ACTION_SIZE, 32.);
+        for inset in [margin.left, margin.right, margin.top, margin.bottom] {
+            assert_eq!(inset % theme::GRID as i8, 0);
+        }
     }
 
     #[test]
-    fn cut_title_and_numbered_metadata_share_the_same_edge() {
+    fn cut_title_and_metadata_share_the_same_edge_without_order_numbers() {
         let ctx = Context::default();
         theme::apply(&ctx);
         let output = crate::app::test_frame(&ctx, RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
+            cut_row(ui, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
         });
         let position = |label: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
             _ => None,
         }).unwrap_or_else(|| panic!("missing {label}"));
         let title = position("uh");
-        let metadata = position("1 · 0:01.0 · −0.1 s");
+        let metadata = position("0:01.0 · −0.1 s");
         assert_eq!(title.x, metadata.x);
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Restore" || text.galley.text().starts_with("1 ·")
+        )), "rows should not show order numbers or action labels");
     }
 
     #[test]
@@ -571,7 +597,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
+            cut_row(ui, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
         });
         let has_icon = |slug| ctx.data(|data| {
             data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", slug))).is_some()
@@ -587,7 +613,7 @@ mod tests {
         let width = theme::PANEL_W - 2. * f32::from(theme::PANEL_INSET);
         let words = "a long repeated phrase ".repeat(6);
         let timing = "12:30.0 · −2.3 s · wrapped metadata ".repeat(3);
-        let metadata = format!("12 · {timing}");
+        let metadata = timing.clone();
         let render = |events: Vec<Event>, selected| {
             let mut action = None;
             let mut row = Rect::NOTHING;
@@ -597,10 +623,20 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::app::test_frame(&ctx, input, |ui| {
-                action = cut_row(ui, 11, &words, &timing, selected, false, Action::Restore(11));
+                action = cut_row(ui, &words, &timing, selected, false, Action::Restore(11));
                 assert!(ui.min_rect().width() <= width + 0.5);
                 row = ui.min_rect();
             });
+            let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(
+                egui::Id::new(("chunk-icon", widgets::Icon::ArrowRotateLeft.slug())),
+            )).unwrap().id();
+            let icon = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).expect("missing restore icon");
+            assert!((icon.center().x - (width - ACTION_SIZE / 2.)).abs() < 0.01);
+            assert!((icon.center().y - row.center().y).abs() < 0.01,
+                "action icon should be vertically centered: {icon:?} in {row:?}");
             let mut title_rows = None;
             let mut metadata_rows = None;
             let mut title_height = 0.;
@@ -657,7 +693,7 @@ mod tests {
             let (_, row) = render(vec![], selected);
             for (x, expected) in [
                 (13., Action::Listen(11)),
-                (width - RESTORE_W / 2., Action::Restore(11)),
+                (width - ACTION_SIZE / 2., Action::Restore(11)),
             ] {
                 let pos = egui::pos2(x, row.center().y);
                 render(vec![], selected);

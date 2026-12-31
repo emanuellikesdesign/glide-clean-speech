@@ -158,9 +158,7 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
             _ => None,
         })
     };
-    let click = |ed: &mut Editor, text: &str| {
-        let out = frame(ed, vec![]);
-        let pos = find(&out, text).unwrap_or_else(|| panic!("Missing {text}"));
+    let click_at = |ed: &mut Editor, pos: Pos2| {
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -170,10 +168,26 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
         frame(ed, vec![Event::PointerMoved(pos), button(true)]);
         frame(ed, vec![button(false)])
     };
+    let click = |ed: &mut Editor, text: &str| {
+        let out = frame(ed, vec![]);
+        let pos = find(&out, text).unwrap_or_else(|| panic!("Missing {text}"));
+        click_at(ed, pos)
+    };
+    let click_icon = |ed: &mut Editor, slug: &str| {
+        let out = frame(ed, vec![]);
+        let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(
+            egui::Id::new(("chunk-icon", slug)),
+        )).unwrap_or_else(|| panic!("Missing {slug} texture")).id();
+        let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds().center()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Missing {slug} icon"));
+        click_at(ed, pos)
+    };
     ed.tab = Tab::Fillers;
     ed.rec.meta.mic = Some(glide::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
     frame(&mut ed, vec![]);
-    click(&mut ed, "Restore");
+    click_icon(&mut ed, "arrow-rotate-left");
     assert_eq!(ed.project.timeline.speech.len(), 1);
     click(&mut ed, "Remove all");
     assert_eq!(ed.project.timeline.speech.len(), 2);
@@ -183,7 +197,7 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
     assert_eq!(ed.project.timeline.speech.len(), 2);
     click(&mut ed, "Restore all");
     assert!(ed.project.timeline.speech.is_empty());
-    click(&mut ed, "Remove");
+    click_icon(&mut ed, "scissors");
     assert_eq!(ed.project.timeline.speech.len(), 1);
     click(&mut ed, "Remove all");
     assert_eq!(ed.project.timeline.speech.len(), 2);
