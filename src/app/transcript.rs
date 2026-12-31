@@ -8,26 +8,6 @@ use super::{
 use crate::engine::cleanup::transcript;
 use egui::{Align, Color32, Sense, Ui, vec2};
 
-fn key_banner(ui: &mut Ui, enabled: bool) {
-    let p = pal(ui);
-    egui::Frame::new()
-        .fill(theme::YELLOW.gamma_multiply(0.10))
-        .corner_radius(8)
-        .inner_margin(theme::GROUP_GAP as i8)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
-            ui.label(theme::text(theme::TypeRole::Heading, "Mistral API key required", p.accent_text));
-            widgets::caption(ui, "Add a key to transcribe new audio and remove filler words.");
-            widgets::gap(ui, theme::ROW_GAP);
-            if !enabled {
-                ui.disable();
-            }
-            if ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new("Add API key")).clicked() {
-                super::key_settings::request(ui.ctx());
-            }
-        });
-}
-
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     let scroll_width = ui.available_width();
     widgets::inspector_content(ui);
@@ -50,19 +30,19 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             if let Some(note) = &ed.speech.notice {
                 widgets::caption(ui, note);
             }
+        } else if ed.speech.busy() {
+            widgets::description(ui, "Analysing speech…");
+            if super::panel::action(ui, "Cancel").clicked() {
+                speech::perform(ed, Action::Cancel);
+            }
         } else {
             widgets::description(
                 ui,
-                "Remove fillers to review the full transcript and copy the cleaned text.",
+                "Analyse speech in Filler words to generate a transcript.",
             );
             widgets::gap(ui, theme::GROUP_GAP);
-            if !ed.speech.busy() && ed.speech.key_missing() {
-                key_banner(ui, ed.voice.is_none());
-                widgets::gap(ui, theme::GROUP_GAP);
-            }
-            speech::panel(ui, ed);
-            if let Some(super::editor::Deferred::Speech(action)) = ed.deferred.take() {
-                speech::perform(ed, action);
+            if super::panel::action(ui, "Open filler words").clicked() {
+                ed.tab = super::editor::Tab::Fillers;
             }
         }
         return;
@@ -92,7 +72,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     if !transcript::covers_narration(tl) {
         widgets::description(
             ui,
-            "To include new voice-overs, select Analyse in Audio.",
+            "To include new voice-overs, select Re-analyse in Filler words.",
         );
     }
     if let Some(note) = &ed.speech.notice {

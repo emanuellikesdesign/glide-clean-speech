@@ -50,6 +50,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                     Tab::Cursor => cursor(ui, ed, &mut draft),
                     Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
                     Tab::Audio => audio(ui, ed, &mut draft),
+                    Tab::Fillers => super::speech::panel(ui, ed),
                     Tab::Transcript | Tab::Teleprompter => (),
                     Tab::Shortcuts => shortcuts(ui, &mut draft, ed.rec.keys.len()),
                     Tab::Animation => animation(ui, ed, &mut draft),
@@ -368,7 +369,7 @@ mod tests {
         theme::apply(&ctx);
         assert_eq!(Tab::ALL.map(|(_, label)| label), [
             "Canvas", "Camera", "Audio", "Teleprompter", "Transcript",
-            "Cursor", "Motion", "Keystrokes",
+            "Filler words", "Cursor", "Motion", "Keystrokes",
         ]);
         let width = super::super::rail::WIDTH;
         let render = |tab: &mut Tab, events| {
@@ -1377,10 +1378,6 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             system_on = on;
         }
         if system_on && silent(peaks.and_then(|p| p.system)) { caption(ui, "The system audio track is silent."); }
-    }
-    if mic || narration || !d.timeline.speech.is_empty() || ed.speech.busy() || ed.speech.notice.is_some() {
-        panel::divider(ui);
-        super::speech::panel(ui, ed);
     }
     if mic_on || narration {
         panel::section(ui, "Voice modulation");
