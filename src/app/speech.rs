@@ -471,7 +471,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                         .corner_radius(8.)
                         .begin(ui);
                     frame.content_ui.add_enabled_ui(enabled, |ui| {
-                        if let Some(edit) = cut_row(ui, words, &timing, selected, playing, command) {
+                        if let Some(edit) = cut_row(ui, i, words, &timing, selected, playing, command) {
                             action = Some(edit);
                         }
                     });
@@ -495,7 +495,11 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     }
 }
 
-fn cut_row(ui: &mut Ui, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
+fn cut_accessible_name(action: &str, row: usize, words: &str, timing: &str) -> String {
+    format!("{action} cut {}: {words} at {timing}", row + 1)
+}
+
+fn cut_row(ui: &mut Ui, row: usize, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
     let (label, icon, listen) = match command {
         Action::Restore(index) => ("Restore", widgets::Icon::ArrowRotateLeft, Action::Listen(index)),
         Action::Remove(t, p) => ("Remove", widgets::Icon::Scissors, Action::Preview(t, p)),
@@ -510,7 +514,7 @@ fn cut_row(ui: &mut Ui, words: &str, timing: &str, selected: bool, playing: bool
         |ui, details| {
         let preview = details.interact(Sense::click());
         let verb = if playing { "Pause" } else { "Preview" };
-        preview.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("{verb} cut: {words}")));
+        preview.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), cut_accessible_name(verb, row, words, timing)));
         if preview.has_focus() {
             ui.painter().rect_stroke(preview.rect, 5, egui::Stroke::new(1.5, pal(ui).text), egui::StrokeKind::Inside);
         }
@@ -520,7 +524,7 @@ fn cut_row(ui: &mut Ui, words: &str, timing: &str, selected: bool, playing: bool
         if preview.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             action = Some(listen);
         }
-        let accessible = format!("{label} cut: {words}");
+        let accessible = cut_accessible_name(label, row, words, timing);
         let button = widgets::symbol_button(ui, &accessible, true, egui::Vec2::splat(ACTION_SIZE), true, |ui, center, color| {
             icon.paint(ui, center, 16., color);
         });
@@ -575,7 +579,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
+            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
         });
         let position = |label: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
@@ -597,7 +601,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
+            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
         });
         let has_icon = |slug| ctx.data(|data| {
             data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", slug))).is_some()
@@ -623,7 +627,7 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::app::test_frame(&ctx, input, |ui| {
-                action = cut_row(ui, &words, &timing, selected, false, Action::Restore(11));
+                action = cut_row(ui, 11, &words, &timing, selected, false, Action::Restore(11));
                 assert!(ui.min_rect().width() <= width + 0.5);
                 row = ui.min_rect();
             });
@@ -705,6 +709,33 @@ mod tests {
         let pos = egui::pos2(13., row.bottom() - 2.);
         render(vec![Event::PointerMoved(pos), click(pos, true)], true);
         assert_eq!(render(vec![click(pos, false)], true).0, Some(Action::Listen(11)));
+    }
+
+    #[test]
+    fn accessible_names_distinguish_identical_rows_in_the_accesskit_tree() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let output = crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 160.))),
+            ..Default::default()
+        }, |ui| {
+            for row in 0..2 {
+                cut_row(ui, row, "um", "0:01.0 · 0.2 s", false, false, Action::Remove(0, row));
+            }
+        });
+        let update = output.platform_output.accesskit_update.expect("AccessKit tree");
+        let mut labels: Vec<_> = update.nodes.iter()
+            .filter_map(|(_, node)| node.label())
+            .filter(|label| label.contains("cut"))
+            .collect();
+        labels.sort_unstable();
+        assert_eq!(labels, [
+            "Preview cut 1: um at 0:01.0 · 0.2 s",
+            "Preview cut 2: um at 0:01.0 · 0.2 s",
+            "Remove cut 1: um at 0:01.0 · 0.2 s",
+            "Remove cut 2: um at 0:01.0 · 0.2 s",
+        ]);
     }
 
     #[test]
