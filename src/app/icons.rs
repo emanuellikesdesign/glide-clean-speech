@@ -12,6 +12,8 @@ pub enum Icon {
     Bolt,
     Camera,
     CardStack,
+    Command,
+    CommentsSlash,
     CursorClick,
     Palette,
     GaugeHigh,
@@ -46,6 +48,7 @@ pub enum Icon {
     Hand,
     Image,
     Images,
+    Indent,
     Keyboard,
     Mobile,
     Moon,
@@ -82,6 +85,8 @@ impl Icon {
             Self::Bolt => "bolt",
             Self::Camera => "camera",
             Self::CardStack => "card-stack",
+            Self::Command => "command",
+            Self::CommentsSlash => "comments-slash",
             Self::CursorClick => "cursor-click",
             Self::Palette => "palette",
             Self::GaugeHigh => "gauge-high",
@@ -115,6 +120,7 @@ impl Icon {
             Self::Hand => "hand",
             Self::Image => "image",
             Self::Images => "images",
+            Self::Indent => "indent",
             Self::Keyboard => "keyboard",
             Self::Mobile => "mobile",
             Self::Moon => "moon",
@@ -159,6 +165,8 @@ impl Icon {
             Bolt => "bolt",
             Camera => "camera",
             CardStack => "card-stack",
+            Command => "command",
+            CommentsSlash => "comments-slash",
             CursorClick => "cursor-click",
             Palette => "palette",
             GaugeHigh => "gauge-high",
@@ -192,6 +200,7 @@ impl Icon {
             Hand => "hand",
             Image => "image",
             Images => "images",
+            Indent => "indent",
             Keyboard => "keyboard",
             Mobile => "mobile",
             Moon => "moon",
@@ -309,7 +318,9 @@ mod tests {
         assert_eq!(fnv1a_rgba(Icon::Camera), 0xc2c6396999875fe5, "https://www.svgrepo.com/show/535246/camera.svg");
         assert_eq!(fnv1a_rgba(Icon::Cursor), 0xdaa555030d6384dc, "https://www.svgrepo.com/show/535338/cursor.svg");
         assert_eq!(fnv1a_rgba(Icon::Bolt), 0xe12c8629dc452205, "https://www.svgrepo.com/show/535218/bolt.svg");
-        assert_eq!(fnv1a_rgba(Icon::CardStack), 0x5028ca88c790d6a5, "https://www.svgrepo.com/show/535248/card-stack.svg");
+        assert_eq!(fnv1a_rgba(Icon::Command), 0x0709696e5bc8f685, "https://www.svgrepo.com/svg/535321/command");
+        assert_eq!(fnv1a_rgba(Icon::CommentsSlash), 0xb94cdd46c29c94d5, "https://www.svgrepo.com/svg/535322/comments-slash");
+        assert_eq!(fnv1a_rgba(Icon::Indent), 0xc1d563da552a94a5, "https://www.svgrepo.com/svg/535450/indent");
     }
 
     #[test]
@@ -322,12 +333,12 @@ mod tests {
     #[test]
     fn every_icon_decodes_to_a_64_pixel_mask() {
         for icon in [
-            Icon::Ban, Icon::Bolt, Icon::Camera, Icon::CardStack, Icon::CursorClick, Icon::Palette, Icon::GaugeHigh,
+            Icon::Ban, Icon::Bolt, Icon::Camera, Icon::CardStack, Icon::Command, Icon::CommentsSlash, Icon::CursorClick, Icon::Palette, Icon::GaugeHigh,
             Icon::Activity, Icon::AlignTextLeft, Icon::AlignTextJustify, Icon::AngleDown, Icon::AngleLeft, Icon::AngleRight,
             Icon::ArrowDownLeft, Icon::ArrowDownRight, Icon::ArrowRotateLeft, Icon::ArrowRotateRight,
             Icon::ArrowsRepeat, Icon::ArrowsRotateClockwise, Icon::ArrowULeftUp, Icon::ArrowURightUp, Icon::ArrowUpLeft, Icon::ArrowUpRight, Icon::Checkmark,
             Icon::Circle, Icon::CirclePause, Icon::CircleStop, Icon::ClosedCaptioning, Icon::Cog, Icon::Crop,
-            Icon::Layers, Icon::Cursor, Icon::Desktop, Icon::EyeSlash, Icon::Flashlight, Icon::Hand, Icon::Image, Icon::Images,
+            Icon::Layers, Icon::Cursor, Icon::Desktop, Icon::EyeSlash, Icon::Flashlight, Icon::Hand, Icon::Image, Icon::Images, Icon::Indent,
             Icon::Keyboard, Icon::Mobile, Icon::Moon, Icon::Pause, Icon::Play, Icon::Robot, Icon::Scissors, Icon::Screencast,
             Icon::SkipBackward, Icon::SquarePlus, Icon::Stop, Icon::Stopwatch, Icon::Sun, Icon::Text,
             Icon::TriangleExclamation, Icon::Trash, Icon::VectorSquare, Icon::Video, Icon::VideoCamera, Icon::VolumeHigh,
