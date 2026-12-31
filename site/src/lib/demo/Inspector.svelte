@@ -1,30 +1,30 @@
 <script lang="ts" module>
 	export type Tab = 'background' | 'cursor';
-	export type Smoothing = 'Smooth' | 'Off';
+	export type Smoothing = 'Balanced' | 'Off';
 </script>
 
 <script lang="ts">
-	import Chips from '#lib/ui/Chips.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
+	import Icon from '#lib/ui/Icon.svelte';
+	import Rail from './Rail.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
-	import Swatches from '#lib/ui/Swatches.svelte';
-	import type { WallpaperId } from '#lib/ui/wallpaper.js';
+	import GradientSwatches from '#lib/ui/GradientSwatches.svelte';
+	import ColorWell from '#lib/ui/ColorWell.svelte';
+	import { GRADIENTS, type GradientId } from '#lib/ui/gradient.js';
 
 	type Props = {
 		tab: Tab;
 		smoothing: Smoothing;
-		wallpaper: WallpaperId;
+		gradient: GradientId;
 		padding: number;
 		roundness: number;
 		/** The control under the pointer's button, if any. */
 		pressed?: string | null;
 	};
 
-	/** The editor's inspector (`inspector.rs`) with the Background and Cursor tabs. */
-	let { tab, smoothing, wallpaper, padding, roundness, pressed = null }: Props = $props();
+	/** The editor's inspector (`inspector.rs`) with the Canvas and Cursor tabs. */
+	let { tab, smoothing, gradient, padding, roundness, pressed = null }: Props = $props();
 
-	const TABS = ['Background', 'Cursor', 'Camera', 'Captions', 'Audio', 'Keys', 'Motion'];
-	const SMOOTHING = ['Smooth', 'Medium', 'Rapid', 'Off'];
 </script>
 
 {#snippet toggle(label: string, on: boolean)}
@@ -34,28 +34,39 @@
 	</div>
 {/snippet}
 
+<Rail {tab} {pressed} />
 <div class="inspector">
-	<div class="tabs">
-		<Chips items={TABS} selected={tab === 'cursor' ? 'Cursor' : 'Background'} pressed={TABS.find((l) => l.toLowerCase() === pressed)} />
-	</div>
 
 	{#if tab === 'background'}
 		<section>
 			<h5>Background</h5>
-			<Segmented items={['Wallpaper', 'Gradient', 'Color', 'Image']} selected={0} />
-			<div class="swatches">
-				<Swatches selected={wallpaper} pressed={pressed?.startsWith('wp:') ? (pressed.slice(3) as WallpaperId) : null} />
+			<Segmented items={['Gradient', 'Color', 'Image']} selected={0} stretch />
+			<GradientSwatches selected={gradient} pressed={pressed?.startsWith('gradient:') ? (pressed.slice(9) as GradientId) : null} />
+			<Slider label="Angle" value={0.25} text="90°" />
+			<div class="row color-row">
+				<span>From</span>
+				<ColorWell color={GRADIENTS[gradient].from} />
 			</div>
-			<Slider label="Blur" value={0} text="0.0 px" />
+			{#if gradient === 'candy'}
+				<div class="row color-row"><span>Middle</span><ColorWell color={GRADIENTS.candy.middle} /></div>
+			{/if}
+			<div class="row color-row">
+				<span>To</span>
+				<ColorWell color={GRADIENTS[gradient].to} />
+			</div>
 		</section>
 		<section>
 			<h5>Frame</h5>
-			<div data-target="padding">
-				<Slider label="Padding" value={padding / 40} text="{padding.toFixed(1)}%" active={pressed === 'padding'} />
+			<div class="row">
+				<span>Aspect ratio</span>
+				<span class="combo">Auto <Icon name="angle-down" size={12} class="chevron" /></span>
 			</div>
 			<div class="row">
 				<span>Device</span>
-				<Segmented items={['None', 'Laptop', 'Phone', 'Tablet']} selected={0} />
+				<span class="combo">None <Icon name="angle-down" size={12} class="chevron" /></span>
+			</div>
+			<div data-target="padding">
+				<Slider label="Padding" value={padding / 40} text="{Number(padding.toFixed(1))}%" active={pressed === 'padding'} />
 			</div>
 			<div data-target="roundness">
 				<Slider
@@ -65,15 +76,11 @@
 					active={pressed === 'roundness'}
 				/>
 			</div>
-			<Slider label="Inset" value={0} text="0.0 px" />
-			<div class="row">
-				<span>Aspect ratio</span>
-				<span class="combo">Auto <svg viewBox="0 0 8 5"><path d="M0 0h8L4 5z" /></svg></span>
-			</div>
+			<Slider label="Inset" value={0} text="0 px" />
 		</section>
 		<section>
 			<h5>Shadow</h5>
-			<Slider label="Intensity" value={0.75} text="0.75" />
+			<Slider label="Intensity" value={0.75} text="75%" />
 			<Slider label="Angle" value={0.25} text="90°" />
 			<Slider label="Distance" value={0.25} text="25 px" />
 			<Slider label="Blur" value={0.2} text="20 px" />
@@ -81,27 +88,33 @@
 	{:else}
 		<section>
 			<h5>Cursor</h5>
-			{@render toggle('Hide cursor', false)}
+			{@render toggle('Show cursor', true)}
 			<Slider label="Size" value={(1.5 - 0.5) / 3.5} text="1.5×" />
 			<div class="row">
 				<span>Style</span>
-				<Segmented items={['Touch', 'Vector', 'System']} selected={2} />
+				<span class="combo">Original cursor <Icon name="angle-down" size={12} /></span>
 			</div>
 		</section>
 		<section>
 			<h5>Movement</h5>
-			<span class="label">Smoothing</span>
-			<div class="chips">
-				<Chips items={SMOOTHING} selected={smoothing} pressed={SMOOTHING.find((l) => l.toLowerCase() === pressed)} />
+			<div class="row">
+				<span>Smoothing</span>
+				<span class="combo" class:pressed={pressed === 'smoothing'} data-target="smoothing">
+					{smoothing} <Icon name="angle-down" size={12} />
+				</span>
 			</div>
-			<Slider label="Tilt" value={0.5} text="0.5" />
+			{#if smoothing !== 'Off'}<span class="label"><Icon name="angle-right" size={12} class="chevron" />Adjust smoothing</span>{/if}
+			<Slider label="Tilt" value={0.5} text="50%" />
+		</section>
+		<section>
+			<h5>Visibility and looping</h5>
 			{@render toggle('Hide when idle', false)}
 			{@render toggle('Loop position at end', false)}
 			{@render toggle('Freeze at end', false)}
 		</section>
 		<section>
 			<h5>Clicks</h5>
-			<Segmented items={['None', 'Circle', 'Ripple']} selected={1} />
+			<Segmented items={['None', 'Circle', 'Ripple']} selected={1} stretch />
 			{@render toggle('Click sounds', false)}
 		</section>
 	{/if}
@@ -115,62 +128,61 @@
 		bottom: 0;
 		width: 320px;
 		overflow: hidden;
-		padding: 10px 14px;
+		padding: var(--panel-inset, 20px);
 		background: var(--inspector);
 		color: var(--text);
-		font-size: 13px;
-	}
-
-	.tabs {
-		padding-bottom: 8px;
-		border-bottom: 1px solid var(--separator);
+		font-size: var(--body-size, 13px);
 	}
 
 	section {
 		display: flex;
 		flex-direction: column;
 		align-items: stretch;
-		gap: 4px;
-		padding: 6px 0 9px;
-		border-bottom: 1px solid var(--separator);
+		gap: var(--gap-sibling, 8px);
 	}
 
-	section > :global(.segmented) {
-		align-self: flex-start;
+	section + section {
+		margin-top: var(--gap-subgroup, 16px);
+		box-shadow: inset 0 1px var(--separator);
+		padding-top: var(--gap-subgroup, 16px);
 	}
+
+	section :global(.segmented span) {
+		line-height: 16px;
+		padding-inline: 5px;
+	}
+
+	section > :global(.segmented span) { flex-basis: auto; }
+	.combo.pressed { background: var(--separator); }
+	section :global(.field) { width: 68px; line-height: 16px; }
+	section :global(.row:has(.slider)) { height: var(--control-height, 30px); }
 
 	h5 {
-		margin: 0 0 1px;
-		color: var(--secondary);
-		font-size: 12px;
+		margin: 0;
+		font-size: var(--body-size, 13px);
 		font-weight: 600;
-		line-height: 18px;
-	}
-
-	.swatches {
-		margin: 4px 0 6px;
+		line-height: 16px;
 	}
 
 	.row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		min-height: 22px;
+		min-height: var(--control-height, 30px);
 	}
 
 	.label {
-		line-height: 20px;
-	}
-
-	.chips {
-		margin-bottom: 2px;
+		display: flex;
+		align-items: center;
+		gap: var(--gap-detail, 4px);
+		min-height: var(--control-height, 30px);
 	}
 
 	.switch {
 		position: relative;
-		width: 30px;
-		height: 18px;
-		border-radius: 9px;
+		width: 34px;
+		height: 20px;
+		border-radius: 10px;
 		background: var(--separator);
 	}
 
@@ -178,8 +190,8 @@
 		position: absolute;
 		top: 2px;
 		left: 2px;
-		width: 14px;
-		height: 14px;
+		width: 16px;
+		height: 16px;
 		border-radius: 50%;
 		background: #fff;
 		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
@@ -187,28 +199,28 @@
 
 	.switch.on {
 		background: var(--accent);
+		box-shadow: inset 0 0 0 1px var(--accent-line);
 	}
 
 	.switch.on span {
-		left: 14px;
+		left: 16px;
+		background: var(--on-accent);
+	}
+
+	.color-row {
+		min-height: var(--color-tile-size, 40px);
 	}
 
 	.combo {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		width: 76px;
-		height: 22px;
+		width: 172px;
+		height: 30px;
 		padding: 0 8px;
 		border-radius: 6px;
 		background: var(--control);
 		box-shadow: inset 0 0 0 0.5px var(--control-edge);
-		font-size: 12px;
-	}
-
-	.combo svg {
-		width: 8px;
-		height: 5px;
-		fill: var(--text);
+		font-size: var(--body-size, 13px);
 	}
 </style>

@@ -3,23 +3,43 @@
 //! shortcuts (default ⌥⇧⌘R). egui on wgpu with a transparent titlebar and
 //! Inter, sharing one GPU device with the editor's renderer.
 
+mod appkit_font;
+mod appkit_icons;
 pub mod editor;
+mod export_dialog;
 pub mod maskwatch;
 pub mod home;
 pub mod hotkey;
+pub mod icons;
 pub mod inspector;
 pub mod macos;
 pub mod menubar;
 pub mod player;
 pub mod preview;
+pub mod prompter;
+mod rail;
 pub mod snapshot;
+mod shadow;
+mod key_settings;
+pub mod speech;
 pub mod theme;
 pub mod timeline;
+mod transcript;
+mod transport;
 pub mod updater;
 pub mod voiceover;
 pub mod recbar;
 pub mod widgets;
+mod panel;
 pub mod winpick;
+
+/// Headless tests inspect shapes and events without a renderer.
+#[cfg(test)]
+fn test_frame(ctx: &egui::Context, input: egui::RawInput, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    let mut out = ctx.run_ui(input, draw);
+    out.textures_delta.clear();
+    out
+}
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +65,13 @@ pub enum Cmd {
     TogglePause,
     Restart,
     Cancel,
+    TogglePrompter,
+    ClosePrompterPreview,
+    PrompterOptions,
+    CyclePrompterPlacement,
+    PrompterToggleAutoScroll,
+    PrompterStepWord(isize),
+    PrompterReset,
     ShowWindow,
     OpenFolder,
     /// Close the open recording and show recording setup.
@@ -77,9 +104,21 @@ pub fn push(c: Cmd) {
     wake();
 }
 
+fn title_bar(ui: &egui::Ui, id: &'static str) -> egui::Panel {
+    egui::Panel::top(id)
+        .exact_size(theme::TOOLBAR_H)
+        // Draw the separator inside the bar so both vertical insets stay at 8 pt.
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(theme::pal(ui).window).inner_margin(egui::Margin {
+            left: theme::toolbar_left(), right: theme::TOOLBAR_INSET, top: 0, bottom: 0,
+        }))
+}
+
 /// Empty toolbar space drags the window (the titlebar is transparent).
-pub fn toolbar_drag(ui: &mut egui::Ui) {
+fn toolbar_background(ui: &mut egui::Ui) {
     let rect = ui.max_rect();
+    let bottom = rect.bottom();
+    ui.painter().hline(ui.clip_rect().x_range(), bottom - 0.5, egui::Stroke::new(1., theme::pal(ui).separator));
     let bg = ui.interact(rect, ui.id().with("drag"), Sense::click_and_drag());
     if bg.drag_started() {
         DRAG.store(true, Ordering::Relaxed);
@@ -300,11 +339,19 @@ struct App {
     bar: Option<recbar::RecordBar>,
     /// Where the user last left the bar (screen points, bottom-left).
     bar_origin: Option<objc2_core_foundation::CGPoint>,
+    /// Floating teleprompter during rehearsal or recording.
+    prompter: Option<prompter::Prompter>,
+    /// Live microphone meter feeding voice-activity detection to the prompter.
+    prompter_mic: Option<crate::capture::meter::MicMeter>,
+    /// Last timestamp fed into the teleprompter tracker.
+    prompter_tick: Instant,
     /// Picker overlays, one per display.
     overlays: Vec<Win>,
     area: AreaPick,
     view: View,
     settings: Settings,
+    show_script: bool,
+    key_settings: Option<key_settings::Dialog>,
     devices: Devices,
     projects: Vec<home::ProjectEntry>,
     thumbs: Thumbs,
@@ -365,11 +412,16 @@ impl App {
             main: None,
             bar: None,
             bar_origin: None,
+            prompter: None,
+            prompter_mic: None,
+            prompter_tick: Instant::now(),
             overlays: vec![],
             area: AreaPick::default(),
             view: View::Start,
             devices: Devices::load(),
             settings,
+            show_script: false,
+            key_settings: None,
             projects,
             thumbs: Thumbs::default(),
             recording: None,
@@ -527,6 +579,7 @@ impl App {
     }
 
     fn open_project(&mut self, el: &ActiveEventLoop, path: PathBuf) {
+        self.close_preview();
         self.show_main(el);
         let Some(gpu) = self.gpu.clone() else { return };
         match Editor::open(&path, gpu) {
@@ -609,6 +662,7 @@ impl App {
         if self.recording.is_some() || self.finishing {
             return;
         }
+        self.close_preview();
         self.error = None;
         if !self.scripted() {
             self.settings.save();
@@ -623,13 +677,16 @@ impl App {
         if let Some(w) = &self.main {
             w.window.set_visible(false);
         }
-        if self.bar.is_none()
-            && let Some(mtm) = objc2::MainThreadMarker::new()
-        {
-            let hk = &self.settings.hotkeys;
-            let display = if matches!(self.settings.source, SourceKind::Display | SourceKind::Area) { self.settings.display } else { 0 };
-            let pause = hk.pause.map(|c| c.label()).unwrap_or_default();
-            self.bar = Some(recbar::RecordBar::new(mtm, display, self.bar_origin, &hk.record_label(), &pause));
+        if self.settings.teleprompter.enabled && !self.scripted() {
+            if self.prompter.is_none() {
+                self.open_prompter();
+            } else if let Some(p) = &mut self.prompter {
+                p.reset_script();
+                p.set_visible(true);
+            }
+            self.close_bar();
+        } else if self.bar.is_none() {
+            self.open_bar();
         }
         if countdown.is_none() {
             self.begin_capture();
@@ -649,6 +706,7 @@ impl App {
                 self.recording = None;
                 self.error = Some(format!("Couldn't start recording: {e:#}"));
                 self.close_bar();
+                self.close_prompter();
                 self.permission_note = permission_note();
                 push(Cmd::ShowWindow);
             }
@@ -658,6 +716,7 @@ impl App {
     fn stop_recording(&mut self) {
         let Some(rec) = self.recording.take() else { return };
         self.close_bar();
+        self.close_prompter();
         let Some(r) = rec.rec else {
             push(Cmd::ShowWindow);
             return;
@@ -686,10 +745,22 @@ impl App {
                 std::thread::spawn(move || objc2::rc::autoreleasepool(|_| r.cancel()));
             }
         }
-        // Restarting keeps the recording bar up for the new take.
+        // Restarting keeps the recording bar / prompter up for the new take.
         if !restarting {
             self.close_bar();
+            self.close_prompter();
             push(Cmd::ShowWindow);
+        }
+    }
+
+    fn open_bar(&mut self) {
+        if self.bar.is_none()
+            && let Some(mtm) = objc2::MainThreadMarker::new()
+        {
+            let hk = &self.settings.hotkeys;
+            let display = if matches!(self.settings.source, SourceKind::Display | SourceKind::Area) { self.settings.display } else { 0 };
+            let pause = hk.pause.map(|c| c.label()).unwrap_or_default();
+            self.bar = Some(recbar::RecordBar::new(mtm, display, self.bar_origin, &hk.record_label(), &pause));
         }
     }
 
@@ -700,8 +771,103 @@ impl App {
         }
     }
 
+    fn open_prompter(&mut self) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let hk = &self.settings.hotkeys;
+        let display = if matches!(self.settings.source, SourceKind::Display | SourceKind::Area) { self.settings.display } else { 0 };
+        let pause = hk.pause.map(|c| c.label()).unwrap_or_default();
+        self.prompter = Some(prompter::Prompter::new(mtm, display, &self.settings.teleprompter, &hk.record_label(), &pause, self.recording.is_none()));
+        self.prompter_tick = Instant::now();
+        self.set_prompter_meter(self.settings.teleprompter.auto_scroll);
+    }
+
+    fn set_prompter_meter(&mut self, enabled: bool) {
+        if !enabled {
+            self.prompter_mic = None;
+        } else if self.prompter_mic.is_none() {
+            let mic_name = self.settings.mic_id.as_ref()
+                .and_then(|id| self.devices.mics.iter().find(|m| &m.id == id))
+                .map(|m| m.name.as_str());
+            match crate::capture::meter::MicMeter::start(mic_name) {
+                Ok(m) => self.prompter_mic = Some(m),
+                Err(e) => eprintln!("glide: teleprompter mic: {e:#}"),
+            }
+        }
+    }
+
+    fn close_preview(&mut self) {
+        if self.prompter.as_ref().is_some_and(|p| p.is_preview()) {
+            self.close_prompter();
+            if let Some(w) = &self.main {
+                w.window.request_redraw();
+            }
+        }
+    }
+
+    fn close_prompter(&mut self) {
+        if let Some(p) = self.prompter.take() {
+            if p.placement() == crate::engine::prompter::Placement::Floating {
+                self.settings.teleprompter.custom_origin = Some(p.origin());
+                if !self.scripted() {
+                    self.settings.save();
+                }
+            }
+        }
+        self.prompter_mic = None;
+    }
+
     fn handle(&mut self, el: &ActiveEventLoop, c: Cmd) {
         match c {
+            Cmd::ClosePrompterPreview => self.close_preview(),
+            Cmd::PrompterOptions => {
+                if let Some(p) = &mut self.prompter {
+                    p.toggle_options();
+                }
+            }
+            Cmd::TogglePrompter => {
+                if self.recording.is_none() {
+                    return;
+                }
+                if let Some(p) = self.prompter.as_mut().filter(|p| p.is_visible()) {
+                    p.set_visible(false);
+                    self.open_bar();
+                } else {
+                    if let Some(p) = &mut self.prompter {
+                        p.set_visible(true);
+                    } else {
+                        self.open_prompter();
+                    }
+                    if self.prompter.is_some() {
+                        self.close_bar();
+                    }
+                }
+            }
+            Cmd::CyclePrompterPlacement => {
+                if let Some(p) = &mut self.prompter {
+                    let tp = &mut self.settings.teleprompter;
+                    if p.placement() == crate::engine::prompter::Placement::Floating {
+                        tp.custom_origin = Some(p.origin());
+                    }
+                    tp.set_placement(p.placement().next());
+                    p.set_placement(tp.placement_enum(), tp.custom_origin);
+                }
+            }
+            Cmd::PrompterToggleAutoScroll => {
+                if let Some(p) = &mut self.prompter {
+                    let enabled = p.toggle_auto_scroll();
+                    self.set_prompter_meter(enabled);
+                }
+            }
+            Cmd::PrompterStepWord(delta) => {
+                if let Some(p) = &mut self.prompter {
+                    p.step_word(delta);
+                }
+            }
+            Cmd::PrompterReset => {
+                if let Some(p) = &mut self.prompter {
+                    p.reset_script();
+                }
+            }
             Cmd::ToggleRecording => {
                 if self.recording.is_some() {
                     self.stop_recording();
@@ -740,6 +906,7 @@ impl App {
                 }
             }
             Cmd::SelectArea(record_after) => {
+                self.close_preview();
                 if self.recording.is_some() {
                     return;
                 }
@@ -758,6 +925,7 @@ impl App {
                 self.open_overlays(el, id);
             }
             Cmd::SelectWindow(record_after) => {
+                self.close_preview();
                 if self.recording.is_some() {
                     return;
                 }
@@ -826,15 +994,27 @@ impl App {
             Some(Recording { countdown_until: Some(t), .. }) => format!("{}", t.saturating_duration_since(Instant::now()).as_secs() + 1),
             _ => String::new(),
         };
+        let countdown = match &self.recording {
+            Some(Recording { rec: None, countdown_until: Some(t) }) => Some(t.saturating_duration_since(Instant::now()).as_secs() + 1),
+            _ => None,
+        };
         let paused = matches!(&self.recording, Some(Recording { rec: Some(r), .. }) if r.is_paused());
         if let Some(b) = &mut self.bar {
-            b.update(match &self.recording {
-                Some(Recording { rec: None, countdown_until: Some(t) }) => recbar::State::Countdown(t.saturating_duration_since(Instant::now()).as_secs() + 1),
-                _ => recbar::State::Recording { clock: clock.clone(), paused },
+            b.update(match countdown {
+                Some(n) => recbar::State::Countdown(n),
+                None => recbar::State::Recording { clock: clock.clone(), paused },
             });
         }
+        let rms = self.prompter_mic.as_ref().map_or(0.0, |m| m.take_rms());
+        if let Some(p) = &mut self.prompter {
+            let dt = self.prompter_tick.elapsed().as_secs_f64().min(0.25);
+            p.set_mic_available(self.prompter_mic.is_some());
+            self.prompter_tick = Instant::now();
+            p.tick(dt, rms, &clock, paused, countdown);
+        }
+        let prompter_visible = self.prompter.as_ref().is_some_and(|p| p.is_visible());
         if let Some(m) = &mut self.menubar {
-            m.update(&menubar::View { recording: self.recording.is_some(), paused, finishing: self.finishing, clock: &clock });
+            m.update(&menubar::View { recording: self.recording.is_some(), paused, finishing: self.finishing, prompter_visible, clock: &clock });
         }
     }
 
@@ -1214,17 +1394,19 @@ impl App {
         if self.finishing {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Saving recording…").size(16.0));
+                    ui.label(RichText::new("Saving recording…").size(theme::TITLE));
                 });
             });
             return;
         }
         let was = home::CAPTURING_SHORTCUT.swap(false, Ordering::Relaxed);
         let note = self.permission_note.clone();
+        let preview = self.prompter.as_ref().is_some_and(|p| p.is_preview());
+        ui.data_mut(|d| d.insert_temp(home::preview_id(), preview));
         let action = match &mut self.view {
             View::Start => {
                 let live = self.live_view(ui.ctx(), renderer);
-                home::start_view(ui, &mut self.settings, &mut self.devices, &self.projects, &mut self.thumbs, note.as_deref(), &live)
+                home::start_view(ui, &mut self.settings, &mut self.devices, &self.projects, &mut self.thumbs, note.as_deref(), &live, &mut self.show_script)
             }
             View::Editor(ed) => {
                 let mut chrome = home::Chrome {
@@ -1238,7 +1420,15 @@ impl App {
                 chrome.action
             }
         };
+        let available = self.recording.is_none() && !matches!(&self.view, View::Editor(ed) if ed.voice.is_some());
+        if key_settings::show(ui, &mut self.key_settings, available)
+            && let View::Editor(ed) = &mut self.view {
+            ed.speech.key_changed();
+        }
         self.handle_action(action);
+        if preview != self.prompter.as_ref().is_some_and(|p| p.is_preview()) {
+            ui.ctx().request_repaint();
+        }
         let now = home::CAPTURING_SHORTCUT.load(Ordering::Relaxed);
         if now && !was {
             for slot in 1..=3 {
@@ -1252,6 +1442,12 @@ impl App {
     /// Act on a button in the start view or the editor's title bar.
     fn handle_action(&mut self, action: home::Action) {
         match action {
+            home::Action::PreviewPrompter => {
+                if self.recording.is_none() && !self.finishing && self.prompter.is_none() && !self.scripted() {
+                    self.open_prompter();
+                }
+            }
+            home::Action::ClosePreview => self.close_preview(),
             // Area recordings confirm the region first.
             home::Action::Record if self.settings.source == SourceKind::Area => push(Cmd::SelectArea(true)),
             home::Action::Record if self.settings.source == SourceKind::Window && self.settings.window.is_none() => {
@@ -1265,6 +1461,15 @@ impl App {
                 self.bind_hotkeys();
             }
             home::Action::SaveSettings => {
+                if let Some(p) = self.prompter.as_mut().filter(|p| p.is_preview()) {
+                    let tp = &mut self.settings.teleprompter;
+                    if p.placement() == crate::engine::prompter::Placement::Floating && tp.placement_enum() != p.placement() {
+                        tp.custom_origin = Some(p.origin());
+                    }
+                    if p.update_preview(tp) {
+                        self.set_prompter_meter(self.settings.teleprompter.auto_scroll);
+                    }
+                }
                 if !self.scripted() {
                     self.settings.save();
                 }
@@ -1447,6 +1652,7 @@ impl App {
 
     /// Close the open recording (it saves) and show recording setup.
     fn close_project(&mut self) {
+        self.close_preview();
         if let View::Editor(ed) = &mut self.view {
             ed.save();
             // Its thumbnail re-renders if the project changed.
@@ -1483,8 +1689,8 @@ impl App {
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(120));
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             let hint = "Drag to select an area  ·  Esc to cancel";
-            let galley = ui.painter().layout_no_wrap(hint.into(), FontId::proportional(14.0), Color32::WHITE);
-            let bg = Rect::from_center_size(pos2(full.center().x, full.top() + 60.0), galley.size() + vec2(28.0, 14.0));
+            let galley = ui.painter().layout_no_wrap(hint.into(), FontId::proportional(theme::BODY), Color32::WHITE);
+            let bg = Rect::from_center_size(pos2(full.center().x, full.top() + 60.0), galley.size() + vec2(24.0, 16.0));
             ui.painter().rect_filled(bg, egui::CornerRadius::same(10), Color32::from_black_alpha(170));
             ui.painter().galley(bg.center() - galley.size() / 2.0, galley, Color32::WHITE);
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1544,7 +1750,7 @@ impl App {
                 }
                 let label = format!("{:.0} × {:.0}", r.width(), r.height());
                 let at = if r.top() > 30.0 { r.center_top() - vec2(0.0, 10.0) } else { r.center_top() + vec2(0.0, 18.0) };
-                painter.text(at, Align2::CENTER_BOTTOM, label, FontId::proportional(13.0), Color32::WHITE);
+                painter.text(at, Align2::CENTER_BOTTOM, label, FontId::proportional(theme::BODY), Color32::WHITE);
                 let hover = pointer.map(|p| (corners(r).iter().any(|c| c.distance(p) < 12.0), r.contains(p)));
                 ui.ctx().set_cursor_icon(match hover {
                     Some((true, _)) => egui::CursorIcon::ResizeNwSe,
@@ -1559,8 +1765,8 @@ impl App {
         }
         let hint = "Drag to select an area  ·  Return to confirm  ·  Esc to cancel";
         let hint_pos = pos2(full.center().x, full.top() + 60.0);
-        let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(14.0), Color32::WHITE);
-        let bg = Rect::from_center_size(hint_pos, galley.size() + vec2(28.0, 14.0));
+        let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(theme::BODY), Color32::WHITE);
+        let bg = Rect::from_center_size(hint_pos, galley.size() + vec2(24.0, 16.0));
         painter.rect_filled(bg, egui::CornerRadius::same(10), Color32::from_black_alpha(170));
         painter.galley(bg.center() - galley.size() / 2.0, galley, Color32::WHITE);
 
@@ -1646,14 +1852,14 @@ impl App {
             ));
             ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
                 *ui.visuals_mut() = egui::Visuals::dark();
-                egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(14).show(ui, |ui| {
-                    ui.set_width(size.x - 28.0);
-                    ui.label(RichText::new(&f.app).font(theme::semibold(17.0)).color(Color32::WHITE));
+                egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(theme::GROUP_GAP as i8).show(ui, |ui| {
+                    ui.set_width(size.x - 2.0 * theme::GROUP_GAP);
+                    ui.label(RichText::new(&f.app).font(theme::semibold(theme::TITLE)).color(Color32::WHITE));
                     if !f.title.is_empty() {
                         let title: String = f.title.chars().take(48).collect();
-                        ui.label(RichText::new(title).size(12.0).color(Color32::from_white_alpha(170)));
+                        ui.label(RichText::new(title).size(theme::CAPTION).color(Color32::from_white_alpha(170)));
                     }
-                    ui.add_space(4.0);
+                    widgets::gap(ui, theme::ROW_GAP);
                     if let Some((w, h)) = home::window_size_row(ui, &mut self.settings, &f.entry) {
                         let note = match crate::capture::winsize::resize(f.entry.id, w as f64, h as f64) {
                             Ok((gw, gh)) if (gw.round() as u32, gh.round() as u32) != (w, h) => Some(format!("The app limited the window to {gw:.0} × {gh:.0}")),
@@ -1663,7 +1869,7 @@ impl App {
                         home::set_resize_note(note);
                         refresh = true;
                     }
-                    ui.add_space(6.0);
+                    widgets::gap(ui, theme::ROW_GAP);
                     ui.horizontal(|ui| {
                         if widgets::primary(ui, if record_after { "Record window" } else { "Use window" }).clicked() {
                             choose = Some(f.entry.id);
@@ -1675,34 +1881,38 @@ impl App {
                 });
             });
         }
-        resp.context_menu(|ui| {
+        widgets::context_menu_with_id(ui, &resp, egui::Id::new("window-picker-context-menu")).show(|ui| {
+            widgets::menu_contents(ui, widgets::CONTEXT_MENU_W);
             let Some(id) = wm.menu_for else {
                 ui.close();
                 return;
             };
-            if ui.button("Bring to front").clicked() {
+            if widgets::menu_item(ui, "Bring to front", false).clicked() {
                 if let Err(e) = crate::capture::winsize::raise(id) {
                     home::set_resize_note(Some(format!("{e:#}")));
                 }
                 refresh = true;
+                ui.close();
             }
-            if ui.button("Ignore this window").clicked() {
+            if widgets::menu_item(ui, "Ignore this window", false).clicked() {
                 winpick::ignore(id);
                 if wm.selected == Some(id) {
                     wm.selected = None;
                 }
+                ui.close();
             }
-            if ui.button("Reset ignored windows").clicked() {
+            if widgets::menu_item(ui, "Reset ignored windows", false).clicked() {
                 winpick::reset_ignored();
+                ui.close();
             }
         });
         if visible.is_empty() {
             let r = Rect::from_center_size(full.center(), vec2(320.0, 90.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
                 *ui.visuals_mut() = egui::Visuals::dark();
-                egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(14).show(ui, |ui| {
+                egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(theme::GROUP_GAP as i8).show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No windows to select").font(theme::semibold(16.0)).color(Color32::WHITE));
+                        ui.label(RichText::new("No windows to select").font(theme::semibold(theme::TITLE)).color(Color32::WHITE));
                         if ui.button("Record entire display").clicked() {
                             whole_display = true;
                         }
@@ -1711,10 +1921,10 @@ impl App {
             });
         }
         let hint = "Click a window to choose it  ·  Right-click for more  ·  Esc to cancel";
-        let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(14.0), Color32::WHITE);
-        let bg = Rect::from_center_size(pos2(full.center().x, full.top() + 60.0), galley.size() + vec2(28.0, 14.0));
+        let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(theme::BODY), Color32::WHITE);
+        let bg = Rect::from_center_size(pos2(full.center().x, full.top() + 60.0), galley.size() + vec2(24.0, 16.0));
         painter.rect_filled(bg, egui::CornerRadius::same(10), Color32::from_black_alpha(170));
-        painter.text(bg.center(), Align2::CENTER_CENTER, hint, FontId::proportional(14.0), Color32::WHITE);
+        painter.text(bg.center(), Align2::CENTER_CENTER, hint, FontId::proportional(theme::BODY), Color32::WHITE);
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             choose = choose.or(focus.as_ref().map(|f| f.entry.id));
         }
@@ -1835,7 +2045,7 @@ impl App {
         let renderer = &mut win.renderer;
         // The overlay may close itself while drawing; remember that.
         let mut keep = true;
-        let out = ctx.run_ui(input, |ui| match which {
+        let mut out = ctx.run_ui(input, |ui| match which {
             Which::Main => self.draw_main(ui, renderer),
             Which::Overlay(display) => {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -1904,6 +2114,7 @@ impl App {
         for id in &out.textures_delta.free {
             win.renderer.free_texture(id);
         }
+        out.textures_delta.clear();
         if DRAG.swap(false, Ordering::Relaxed) {
             let _ = win.window.drag_window();
         }
@@ -1978,7 +2189,6 @@ impl ApplicationHandler for App {
                 win.window.request_redraw();
             }
             WindowEvent::ThemeChanged(_) => {
-                theme::set_accent(theme::system_accent());
                 theme::apply(&win.ctx);
                 win.window.request_redraw();
             }
@@ -2019,7 +2229,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.last_tick.elapsed() >= Duration::from_millis(100) {
+        let prompter_active = self.prompter.as_ref().is_some_and(|p| p.is_visible());
+        let tick_ms = if prompter_active { 50 } else { 100 };
+        if self.last_tick.elapsed() >= Duration::from_millis(tick_ms) {
             self.last_tick = Instant::now();
             self.tick(el);
         }
@@ -2029,7 +2241,7 @@ impl ApplicationHandler for App {
         };
         let live = self.recording.is_some() || self.finishing;
         let now = Instant::now();
-        let mut next = now + Duration::from_millis(if live { 200 } else { 500 });
+        let mut next = now + Duration::from_millis(if prompter_active { 50 } else if live { 200 } else { 500 });
         // Nothing to show while the window is hidden or covered.
         let shown = self.main.as_ref().is_some_and(|w| w.window.is_visible() != Some(false)) && !self.main_occluded;
         if animating && shown && let Some(w) = &self.main {
@@ -2066,7 +2278,6 @@ impl ApplicationHandler for App {
 
 /// Run the app (blocks until quit). `open` = a project to open at launch.
 pub fn run(open: Option<PathBuf>) -> Result<()> {
-    theme::set_accent(theme::system_accent());
     // Let connected iPhones/iPads appear as recordable devices.
     crate::capture::camera::enable_screen_capture_devices();
     std::thread::spawn(player::sweep_stale);

@@ -4,11 +4,13 @@
 pub mod animator;
 pub mod camera;
 pub mod captions;
+pub mod cleanup;
 pub mod cursor;
 pub mod device;
 pub mod events;
 pub mod geom;
 pub mod keys;
+pub mod prompter;
 pub mod scene;
 pub mod sizes;
 pub mod spring;

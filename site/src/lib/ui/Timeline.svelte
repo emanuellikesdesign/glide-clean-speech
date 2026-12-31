@@ -10,35 +10,44 @@
 
 <script lang="ts">
 	import { clamp } from '#lib/ease.js';
+	import Icon from './Icon.svelte';
 
 	type Props = {
 		duration: number;
 		/** Width of the tracks in pixels. */
 		width: number;
 		playhead: number;
+		playing?: boolean;
+		playPressed?: boolean;
 		step: number;
 		clips?: Segment[];
 		zooms?: Segment[];
 		masks?: Segment[];
 		voiceovers?: { start: number; end: number }[];
-		transport?: boolean;
-		playing?: boolean;
-		/** Leaves out the Delete button, for narrow timelines. */
+		/** Collapses the add commands into an Add menu, for narrow timelines. */
 		compact?: boolean;
+		camera?: boolean;
+		looping?: boolean;
+		loopPressed?: boolean;
+		disabled?: boolean;
 	};
 
 	let {
 		duration,
 		width,
 		playhead,
+		playing = false,
+		playPressed = false,
 		step,
 		clips = [{ start: 0, end: duration, label: 'Clip' }],
 		zooms = [],
 		masks = [],
 		voiceovers = [],
-		transport = true,
-		playing = false,
-		compact = false
+		compact = false,
+		camera = false,
+		looping = false,
+		loopPressed = false,
+		disabled = false
 	}: Props = $props();
 
 	const x = (ms: number) => (clamp(ms, 0, duration) / duration) * width;
@@ -50,25 +59,64 @@
 	]);
 </script>
 
-<div class="timeline" style:width="{width}px">
-	{#if transport}
-		<div class="transport">
-			<span class="button play" data-target="play">
-				{#if playing}
-					<svg viewBox="0 0 10 10"><path d="M2 1.2h2.2v7.6H2zM5.8 1.2H8v7.6H5.8z" /></svg>
-				{:else}
-					<svg viewBox="0 0 10 10"><path d="M2 .8v8.4L9 5z" /></svg>
-				{/if}
-			</span>
-			<span class="clock">{time(playhead)} / {time(duration)}</span>
-			<span class="plain">Loop</span>
-			<span class="divider"></span>
-			<span class="button">✂ Split</span>
-			<span class="button">+ Zoom</span>
-			<span class="button">+ Mask</span>
-			{#if !compact}<span class="button off">Delete</span>{/if}
-		</div>
+{#snippet additions()}
+	<span class="button" data-target="zoom" title="Add a zoom effect at the playhead (Z)">
+		<Icon name="zoom-in" size={16} />Add zoom effect
+	</span>
+	<span class="button" data-target="mask" title="Blur, pixelate or highlight a region (M)">
+		<Icon name="eye-slash" size={16} />Add mask
+	</span>
+	{#if camera}
+		<span class="button" data-target="camera" title="Add a camera layout at the playhead">
+			<Icon name="video-camera" size={16} />Add camera layout
+		</span>
 	{/if}
+{/snippet}
+
+<div class="timeline" style:width="{width}px">
+	<div class="toolbar">
+		<div class="edits">
+			<span class="button play" class:pressed={playPressed} data-target="play">
+				<Icon name={playing ? 'pause' : 'play'} size={16} />{playing ? 'Pause' : 'Play'}
+			</span>
+			<span class="button" data-target="split" title="Split at playhead (S)">
+				<Icon name="scissors" size={16} />Split
+			</span>
+			{#if compact}
+				<details class="add-menu">
+					<summary class="button add" title="Add a timeline effect">
+						Add <Icon name="angle-down" size={12} class="chevron" />
+					</summary>
+					<div class="menu">
+						{@render additions()}
+					</div>
+				</details>
+			{:else}
+				{@render additions()}
+			{/if}
+		</div>
+		<div class="zoom-controls">
+			<button
+				type="button"
+				class={['button', 'icon', 'loop-control', { on: looping, pressed: loopPressed }]}
+				data-target="loop"
+				title={disabled ? 'Record a clip to enable looping' : 'Loop playback (L)'}
+				aria-label="Loop playback"
+				aria-pressed={looping}
+				{disabled}
+			>
+				<Icon name={looping ? 'checkmark' : 'arrows-rotate-clockwise'} size={16} />
+			</button>
+			<span class="zoom-pair">
+				<span class="button icon" data-target="zoom-out" title="Zoom out the timeline view" aria-label="Zoom out timeline view">
+					<Icon name="zoom-out" size={16} />
+				</span>
+				<span class="button icon" data-target="zoom-in" title="Zoom in the timeline view" aria-label="Zoom in timeline view">
+					<Icon name="zoom-in" size={16} />
+				</span>
+			</span>
+		</div>
+	</div>
 	<div class="tracks">
 		{#each ticks as tick (tick)}
 			<span class="tick" style:left="{x(tick)}px"></span>
@@ -77,7 +125,7 @@
 			{/if}
 		{/each}
 		{#each rows as row, i (row.name)}
-			<div class="track" style:top="{20 + i * 46}px">
+			<div class="track" style:top="{20 + i * 48}px">
 				<span class="name">{row.name}</span>
 				{#each row.segments as s (s.start)}
 					{@const shown = s.shown ?? 1}
@@ -100,7 +148,9 @@
 				{/if}
 			</div>
 		{/each}
-		<span class="playhead" style:left="{x(playhead)}px"></span>
+		<span class="playhead" style:left="{x(playhead)}px">
+			<Icon name="angle-down" size={12} class="playhead-cap" />
+		</span>
 	</div>
 </div>
 
@@ -108,67 +158,145 @@
 	.timeline {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: var(--gap-sibling, 8px);
 		color: var(--text);
 	}
 
-	.transport {
+	.toolbar,
+	.edits,
+	.zoom-controls,
+	.zoom-pair {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		height: 24px;
-		font-size: 13px;
+	}
+
+	.toolbar {
+		gap: var(--gap-sibling, 8px);
+		height: var(--control-height, 30px);
+		font-size: var(--body-size, 13px);
+	}
+
+	.play {
+		width: 80px;
+		justify-content: center;
+	}
+
+	.play.pressed { background: var(--separator); }
+
+	.edits {
+		flex-shrink: 0;
+		gap: var(--gap-sibling, 8px);
 	}
 
 	.button {
 		display: flex;
+		flex-shrink: 0;
 		align-items: center;
-		height: 22px;
-		padding: 0 9px;
+		gap: var(--gap-detail, 4px);
+		height: var(--control-height, 30px);
+		padding: 0 8px;
 		border-radius: 6px;
-		background: var(--control);
-		box-shadow: inset 0 0 0 0.5px var(--control-edge);
+		color: var(--secondary);
 		white-space: nowrap;
 	}
 
-	.button.off {
-		color: var(--tertiary);
-	}
-
-	.play {
+	.button.icon {
+		flex: 0 0 var(--control-height, 30px);
 		justify-content: center;
-		width: 32px;
-		height: 24px;
+		width: var(--control-height, 30px);
 		padding: 0;
 	}
 
-	.play svg {
-		width: 10px;
-		height: 10px;
-		fill: var(--text);
+	.zoom-controls {
+		flex-shrink: 0;
+		gap: var(--gap-subgroup, 16px);
+		margin-left: auto;
 	}
 
-	.clock {
-		margin: 0 2px;
-		font: 13px var(--mono);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
+	.zoom-pair {
+		gap: var(--gap-detail, 4px);
 	}
 
-	.plain {
-		padding: 0 4px;
+	.loop-control {
+		border: 1px solid transparent;
+		background: transparent;
+		font: inherit;
+		cursor: pointer;
+		transition:
+			background-color 80ms,
+			color 80ms,
+			box-shadow 80ms;
 	}
 
-	.divider {
-		width: 1px;
-		height: 16px;
-		margin: 0 2px;
-		background: var(--separator);
+	.loop-control:hover {
+		background: color-mix(in srgb, var(--text) 8%, transparent);
+		color: var(--text);
+	}
+
+	.loop-control.on {
+		background: color-mix(in srgb, var(--text) 12%, transparent);
+		color: var(--text);
+	}
+
+	.loop-control.on:hover {
+		background: color-mix(in srgb, var(--text) 16%, transparent);
+	}
+
+	.loop-control:active,
+	.loop-control.pressed {
+		background: var(--accent);
+		color: var(--on-accent);
+	}
+
+	.loop-control:focus-visible {
+		outline: 2px solid var(--accent-line);
+		outline-offset: -2px;
+	}
+
+	.loop-control:disabled {
+		color: var(--tertiary);
+		cursor: default;
+	}
+
+	.add-menu {
+		position: relative;
+		flex-shrink: 0;
+	}
+
+	.add-menu summary {
+		list-style: none;
+		user-select: none;
+	}
+
+	.add-menu summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.add-menu[open] > .add {
+		background: color-mix(in srgb, var(--text) 12%, transparent);
+		color: var(--text);
+	}
+
+	.menu {
+		position: absolute;
+		z-index: 5;
+		top: calc(100% + var(--gap-detail, 4px));
+		left: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--gap-detail, 4px);
+		box-sizing: border-box;
+		width: max-content;
+		min-width: 100%;
+		padding: var(--gap-detail, 4px);
+		border-radius: 8px;
+		background: var(--popover);
+		box-shadow: 0 8px 24px var(--drop), 0 0 0 1px var(--control-edge);
 	}
 
 	.tracks {
 		position: relative;
-		height: 160px;
+		height: 166px;
 	}
 
 	.tick {
@@ -183,7 +311,7 @@
 		position: absolute;
 		top: 1px;
 		color: var(--secondary);
-		font-size: 10px;
+		font-size: var(--caption-size, 11px);
 		line-height: 12px;
 		white-space: nowrap;
 	}
@@ -202,7 +330,7 @@
 		top: 13px;
 		right: 8px;
 		color: var(--tertiary);
-		font-size: 10px;
+		font-size: var(--caption-size, 11px);
 		line-height: 13px;
 	}
 
@@ -216,7 +344,7 @@
 		padding-left: 8px;
 		border-radius: 6px;
 		color: #fff;
-		font-size: 11px;
+		font-size: var(--caption-size, 11px);
 		font-weight: 600;
 		white-space: nowrap;
 		transform-origin: 0 50%;
@@ -247,26 +375,24 @@
 		bottom: 3px;
 		height: 4px;
 		border-radius: 2px;
-		background: #06b6d4;
+		background: var(--accent);
+		box-shadow: 0 0 0 1px var(--on-accent);
 	}
 
 	.playhead {
 		position: absolute;
-		top: 0;
+		top: 16px;
 		bottom: 0;
 		width: 2px;
 		margin-left: -1px;
 		background: var(--accent);
+		box-shadow: 0 0 0 1px var(--on-accent);
 	}
 
-	.playhead::before {
-		content: '';
+	.playhead :global(.playhead-cap) {
 		position: absolute;
 		top: 0;
 		left: -5px;
-		width: 12px;
-		height: 8px;
-		background: var(--accent);
-		clip-path: polygon(0 0, 100% 0, 50% 100%);
+		color: var(--accent);
 	}
 </style>

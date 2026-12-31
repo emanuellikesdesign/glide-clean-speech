@@ -1,7 +1,7 @@
 import { easeInOut, lerp, span } from '#lib/ease.js';
 import { Recording } from '#lib/ui/recording.js';
 import { button, type Point } from '#lib/ui/screen.js';
-import { WALLPAPER_IDS, type WallpaperId } from '#lib/ui/wallpaper.js';
+import { GRADIENT_IDS, type GradientId } from '#lib/ui/gradient.js';
 import type { Sound } from './sound.js';
 
 /** The scene is laid out at this size and scaled to fit. */
@@ -20,34 +20,34 @@ const toDesk = (p: Point): Point => ({ x: (p.x - DESK.x) / DESK.scale, y: (p.y -
 
 /** Editor regions in window points: preview above the timeline, inspector on the right. */
 export const EDITOR = {
-	preview: { x: 0, y: 40, w: 1000, h: 516 },
-	canvas: { w: 960, h: 480 },
-	timeline: { x: 12, y: 564, w: 972 },
-	sheet: { x: 472, y: 132 }
+	preview: { x: 0, y: 40, w: 948, h: 452 },
+	canvas: { w: 808, h: 404 },
+	playback: { x: 0, y: 492, w: 948, h: 56 },
+	timeline: { x: 12, y: 548, w: 920 }
 };
 
 /** Where the pointer clicks, in window points, measured from the rendered views. Slider entries are the track's left edge. */
 export const TARGETS = {
-	window: { x: 1134, y: 143 },
-	record: { x: 38, y: 758.5 },
-	play: { x: 28, y: 577 },
-	cursor: { x: 1129.4, y: 60 },
-	background: { x: 1056.1, y: 60 },
-	smooth: { x: 1043.8, y: 280 },
-	off: { x: 1212.1, y: 280 },
-	swatches: { x: 1040, y: 180, step: 58 },
-	padding: { x: 1210, y: 319 },
-	roundness: { x: 1210, y: 372 },
-	export: { x: 1278.4, y: 19.5 },
-	go: { x: 803.7, y: 392 }
+	window: { x: 1168.1, y: 99 },
+	record: { x: 656, y: 752 },
+	play: { x: 52, y: 580 },
+	recordOptions: { x: 1101, y: 19.5 },
+	cursor: { x: 974, y: 114 },
+	background: { x: 974, y: 70 },
+	smoothing: { x: 1214, y: 261 },
+	gradients: { x: 1036.57, y: 138.57, step: 41.14 },
+	padding: { x: 1128, y: 436 },
+	roundness: { x: 1128, y: 474 },
+	export: { x: 1262, y: 19.5 },
+	go: { x: 786, y: 589 }
 };
 
-const swatch = (id: WallpaperId): Point => {
-	const i = WALLPAPER_IDS.indexOf(id);
-	return { x: TARGETS.swatches.x + (i % 5) * TARGETS.swatches.step, y: TARGETS.swatches.y + Math.floor(i / 5) * 40 };
+const gradientTarget = (id: GradientId): Point => {
+	const i = GRADIENT_IDS.indexOf(id);
+	return { x: TARGETS.gradients.x + i * TARGETS.gradients.step, y: TARGETS.gradients.y };
 };
-/** A slider knob's centre for `value` out of `max`: the track is 96 points with a 15-point knob. */
-const knob = (at: Point, value: number, max: number): Point => ({ x: at.x + 7.5 + (value / max) * 81, y: at.y });
+/** A slider knob's centre for `value` out of `max`: 96 pt track, 15 pt end inset and a 16×12 capsule. */
+const knob = (at: Point, value: number, max: number): Point => ({ x: at.x + 15 + (value / max) * 66, y: at.y });
 
 /** The recording made in the first chapter, in the recorded window's points. */
 const REST = { x: 640, y: 430 };
@@ -84,14 +84,16 @@ export const T = {
 	rec: 4000,
 	stop: 6950,
 	editor: 7300,
-	pops: [7950, 8100],
-	play: 8450,
-	playback: 8550,
+	options: 7700,
+	optionsClose: 8900,
+	pops: [9100, 9250],
+	play: 9500,
+	playback: 9600,
 	cursor: 12_700,
 	off: 13_400,
 	smooth: 14_900,
 	background: 17_400,
-	swatches: [18_050, 18_550, 19_050] as const,
+	gradients: [18_050, 18_550, 19_050] as const,
 	padding: [19_700, 19_750, 20_300],
 	roundness: [20_850, 20_900, 21_400],
 	export: 22_500,
@@ -125,11 +127,11 @@ export const playing = (t: number) =>
 	(t > T.off + 150 && t < T.off + 1050) ||
 	(t > T.smooth + 150 && t < T.smooth + 150 + REC.duration - 1150);
 
-export function wallpaper(t: number): { id: WallpaperId; from?: WallpaperId; fade: number } {
-	const order: WallpaperId[] = ['aurora', 'ocean', 'grape', 'lagoon'];
-	const i = T.swatches.filter((s) => t >= s).length;
-	if (i === 0) return { id: 'aurora', fade: 1 };
-	return { id: order[i], from: order[i - 1], fade: span(t, T.swatches[i - 1], T.swatches[i - 1] + 320) };
+export function gradient(t: number): { id: GradientId; from?: GradientId; fade: number } {
+	const order: GradientId[] = ['lavender', 'candy', 'sunset', 'peach'];
+	const i = T.gradients.filter((s) => t >= s).length;
+	if (i === 0) return { id: order[0], fade: 1 };
+	return { id: order[i], from: order[i - 1], fade: span(t, T.gradients[i - 1], T.gradients[i - 1] + 320) };
 }
 
 export const padding = (t: number) => lerp(9, 14, easeInOut(span(t, T.padding[1], T.padding[2])));
@@ -143,14 +145,14 @@ const BEFORE: Glide[] = [
 	{ start: 2350, end: 3300, to: fromDesk(REST) }
 ];
 const AFTER: Glide[] = [
-	{ start: 7500, end: 8350, to: fromApp(TARGETS.play) },
+	{ start: 7500, end: 7650, to: fromApp(TARGETS.recordOptions) },
+	{ start: 8900, end: 9400, to: fromApp(TARGETS.play) },
 	{ start: 12_100, end: 12_600, to: fromApp(TARGETS.cursor) },
-	{ start: 12_950, end: 13_300, to: fromApp(TARGETS.off) },
-	{ start: 14_450, end: 14_800, to: fromApp(TARGETS.smooth) },
+	{ start: 12_950, end: 13_300, to: fromApp(TARGETS.smoothing) },
 	{ start: 16_950, end: 17_300, to: fromApp(TARGETS.background) },
-	{ start: 17_600, end: 17_950, to: fromApp(swatch('ocean')) },
-	{ start: 18_200, end: 18_450, to: fromApp(swatch('grape')) },
-	{ start: 18_700, end: 18_950, to: fromApp(swatch('lagoon')) },
+	{ start: 17_600, end: 17_950, to: fromApp(gradientTarget('candy')) },
+	{ start: 18_200, end: 18_450, to: fromApp(gradientTarget('sunset')) },
+	{ start: 18_700, end: 18_950, to: fromApp(gradientTarget('peach')) },
 	{ start: 19_250, end: 19_650, to: fromApp(knob(TARGETS.padding, 9, 40)) },
 	{ start: T.padding[1], end: T.padding[2], to: fromApp(knob(TARGETS.padding, 14, 40)), drag: true },
 	{ start: 20_400, end: 20_800, to: fromApp(knob(TARGETS.roundness, 20, 60)) },
@@ -190,14 +192,15 @@ export const CLICKS: { t: number; target: string }[] = [
 	{ t: T.record, target: 'record' },
 	...REC.clicks.map((c) => ({ t: T.rec + c.t, target: 'desk' })),
 	{ t: T.stop, target: 'stop' },
+	{ t: T.options, target: 'record-options' },
 	{ t: T.play, target: 'play' },
 	{ t: T.cursor, target: 'cursor' },
-	{ t: T.off, target: 'off' },
-	{ t: T.smooth, target: 'smooth' },
+	{ t: T.off, target: 'smoothing' },
+	{ t: T.smooth, target: 'smoothing' },
 	{ t: T.background, target: 'background' },
-	{ t: T.swatches[0], target: 'wp:ocean' },
-	{ t: T.swatches[1], target: 'wp:grape' },
-	{ t: T.swatches[2], target: 'wp:lagoon' },
+	{ t: T.gradients[0], target: 'gradient:candy' },
+	{ t: T.gradients[1], target: 'gradient:sunset' },
+	{ t: T.gradients[2], target: 'gradient:peach' },
 	{ t: T.export, target: 'export' },
 	{ t: T.go, target: 'go' }
 ];
@@ -228,9 +231,9 @@ function caption(text: string, start: number, end: number): Caption {
 export const CAPTIONS = [
 	caption('Pick a window and press record.', 200, 1500),
 	caption('Click around like you normally would.', 4300, 5900),
-	caption('It zooms in on what you click.', 8700, 9500),
+	caption('It zooms in on what you click.', 9700, 10_500),
 	caption('Shaky moves come out smooth.', 13_500, 15_300),
-	caption('Pick a background and frame the shot.', 17_500, 19_500),
+	caption('Pick a gradient and frame the shot.', 17_500, 19_500),
 	caption('Then export, faster than real time.', 23_300, 24_700)
 ];
 

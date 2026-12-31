@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Dashboard from '#lib/ui/Dashboard.svelte';
-	import Segmented from '#lib/ui/Segmented.svelte';
+	import Icon from '#lib/ui/Icon.svelte';
+	import Rail from './Rail.svelte';
 	import TrafficLights from '#lib/ui/TrafficLights.svelte';
 	import { DESK, STAGE } from './script.js';
 
@@ -15,29 +16,30 @@
 	const meter = (seed: number) => 0.52 + 0.1 * Math.sin(t / 130 + seed) + 0.06 * Math.sin(t / 47 + seed * 3);
 </script>
 
-{#snippet check(label: string, on: boolean)}
+{#snippet toggle(label: string, on: boolean)}
 	<div class="check">
-		<span class={['box', { on }]}>{#if on}✓{/if}</span>{label}
+		{label}<span class={['box', { on }]}></span>
 	</div>
 {/snippet}
 
 {#snippet combo(label: string)}
 	<span class="combo">
 		{label}
-		<svg viewBox="0 0 8 5"><path d="M0 0h8L4 5z" /></svg>
+		<Icon name="angle-down" size={12} class="chevron" />
 	</span>
 {/snippet}
 
 <div class="start">
 	<div class="toolbar">
 		<TrafficLights />
-		<span class="title">New recording <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
-		<span class="pill">PREVIEW</span>
+		<span class="title">New recording</span>
+		<span class="recordings">Recordings <Icon name="angle-down" size={12} class="chevron" /></span>
+		<Icon name="cog" size={16} class="settings" />
 	</div>
 
 	<div class="preview">
 		<div class="screen" style:opacity={1 - window}>
-			<div class="desktop" style:transform="scale({988 / STAGE.w})">
+			<div class="desktop" style:transform="scale({916 / STAGE.w})">
 				<div class="desk" style:left="{DESK.x}px" style:top="{DESK.y}px" style:transform="scale({DESK.scale})">
 					<Dashboard />
 				</div>
@@ -48,56 +50,63 @@
 		</div>
 	</div>
 
+	<Rail tab="capture" />
 	<aside class="sidebar">
-		<h4>SCENE</h4>
-		<div class="choice">
-			<span class="on">Screen</span><span>Screen + Cam</span>
-		</div>
-		<h4>SCREEN</h4>
+		<h4>Capture</h4>
 		<div class="choice">
 			<span class={{ on: !chosen }}>Display</span>
 			<span class={{ on: chosen, pressed: pressed === 'window' }} data-target="window">Window</span>
 			<span>Area</span>
-			<span>iPhone</span>
+			<!-- Normal builds hide Device; native `FEATURES=ios-capture` restores it. -->
 		</div>
 		<div class="row">
 			{#if chosen}
 				{@render combo('Dashboard')}
-				<span class="button square">↻</span>
 			{:else}
 				{@render combo('Main display')}
 			{/if}
 		</div>
-		{#if chosen}<span class="small">Pick on screen…</span>{/if}
-		<h4>AUDIO</h4>
-		{@render check('System audio', true)}
-		{@render check('Microphone', true)}
-		<div class="row">{@render combo('Default microphone')}</div>
-		<h4>OPTIONS</h4>
-		{@render check('Record key presses', true)}
-		{@render check('3 s countdown', true)}
-		{@render check('Hide desktop icons', false)}
-		{@render check('Hide Dock', false)}
+		{#if chosen}
+			<div class="row"><span class="button">Select window…</span><span class="button">Refresh list</span></div>
+			<div class="size">960 × 600 pt <span class="button">Resize</span></div>
+		{/if}
+		<h4>Camera and audio</h4>
+		{@render toggle('Camera', false)}
+		{@render toggle('Microphone', true)}
+		<div class="device">{@render combo('System default')}</div>
+		{@render toggle('System audio', true)}
+		<h4>Recording</h4>
+		{@render toggle('Record keystrokes', true)}
 		<div class="rate">
-			<span>Frame rate</span>
-			<Segmented items={['60', '30']} selected={0} />
+			Countdown
+			<div class="choice"><span>Off</span><span class="on">3 sec</span></div>
 		</div>
+		<div class="rate">
+			Frame rate
+			<div class="choice"><span>30 fps</span><span class="on">60 fps</span></div>
+		</div>
+		<div class="shortcuts"><Icon name="angle-right" size={12} class="chevron" />Keyboard shortcuts</div>
+		{#if !chosen}
+			<h4>Desktop</h4>
+			{@render toggle('Hide desktop icons', false)}
+			{@render toggle('Hide Dock', false)}
+		{/if}
 	</aside>
 
 	<div class="controls">
-		<span class={['record', { pressed: pressed === 'record' }]} data-target="record"><span></span></span>
-		<span class="clock">00:00</span>
-		<div class="meters">
-			{#each ['System', 'Mic'] as label, i (label)}
-				<div class="meter">
-					<span>{label}</span>
-					<span class="level"><span style:width="{meter(i * 2.1) * 100}%"></span></span>
-				</div>
-			{/each}
-		</div>
-		<span class="spacer"></span>
-		<span class="summary">Record {chosen ? 'window' : 'display'} · 3 s countdown · ⌥⇧⌘R</span>
-		<span class="button">Open Folder</span>
+		{#each ['Microphone', 'System'] as label, i (label)}
+			<div class="meter">
+				{label}
+				<span class="level"><span style:width="{meter(i * 2.1) * 100}%"></span></span>
+			</div>
+		{/each}
+		<span class="clock">
+			3 s
+			<Icon name="stopwatch" size={16} />
+		</span>
+		<span class={['record', { pressed: pressed === 'record' }]} data-target="record">
+			<Icon name="circle" size={9} class="record-dot" />Record {chosen ? 'window' : 'display'}
+		</span>
 	</div>
 </div>
 
@@ -107,7 +116,7 @@
 		inset: 0;
 		background: var(--window);
 		color: var(--text);
-		font-size: 13px;
+		font-size: var(--body-size, 13px);
 	}
 
 	.toolbar {
@@ -115,45 +124,44 @@
 		inset: 0 0 auto;
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--gap-sibling, 8px);
 		height: 40px;
 		padding-left: 88px;
+		padding-right: var(--panel-inset, 20px);
 		border-bottom: 1px solid var(--separator);
 	}
 
 	.title {
+		font-size: var(--body-size, 13px);
+		font-weight: 600;
+	}
+
+	.recordings {
+		color: var(--secondary);
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		padding: 3px 8px;
+		gap: var(--gap-detail, 4px);
+		height: var(--control-height, 30px);
+		margin-left: var(--gap-sibling, 8px);
+		padding: 0 8px;
 		border-radius: 6px;
-		background: var(--control);
-		font-weight: 600;
 	}
 
-	.title svg {
-		width: 8px;
-		height: 5px;
-		fill: none;
-		stroke: var(--text);
-		stroke-width: 1.4;
-	}
-
-	.pill {
-		padding: 3px 8px;
-		border-radius: 9px;
-		background: var(--control);
+	.toolbar :global(.settings) {
+		margin-left: auto;
+		box-sizing: border-box;
+		width: 30px;
+		height: 30px;
+		padding: 7px;
 		color: var(--secondary);
-		font-size: 11px;
-		font-weight: 600;
 	}
 
 	.preview {
 		position: absolute;
 		top: 40px;
 		left: 0;
-		width: 1020px;
-		height: 684px;
+		width: 948px;
+		height: 688px;
 		background: var(--window);
 	}
 
@@ -167,7 +175,7 @@
 
 	.desktop {
 		position: absolute;
-		top: calc((652px - 988px * 0.6) / 2);
+		top: calc((656px - 916px * 0.6) / 2);
 		left: 0;
 		width: 1200px;
 		height: 720px;
@@ -191,13 +199,13 @@
 
 	.only {
 		position: absolute;
-		top: 40px;
-		left: 40px;
+		top: 60.5px;
+		left: 30px;
 		width: 960px;
 		height: 600px;
 		overflow: hidden;
 		border-radius: 10px;
-		transform: scale(0.946);
+		transform: scale(0.891667);
 		transform-origin: 0 0;
 	}
 
@@ -205,32 +213,51 @@
 		position: absolute;
 		top: 40px;
 		right: 0;
-		bottom: 68px;
+		bottom: 0;
 		display: flex;
 		flex-direction: column;
-		width: 300px;
-		padding: 4px 18px 6px 14px;
+		width: 320px;
+		padding: var(--panel-inset, 20px);
+		overflow: hidden;
 		background: var(--sidebar);
 	}
 
+	.sidebar > * { flex-shrink: 0; }
+
 	h4 {
-		margin: 12px 0 4px;
-		color: var(--secondary);
-		font-size: 11px;
+		margin: 0 0 var(--gap-sibling, 8px);
+		font-size: var(--body-size, 13px);
 		font-weight: 600;
-		line-height: 14px;
+		line-height: 16px;
 	}
+
+	h4:not(:first-child) {
+		margin-top: var(--gap-subgroup, 16px);
+		border-top: 1px solid var(--separator);
+		padding-top: var(--gap-subgroup, 16px);
+	}
+	.shortcuts {
+		display: flex;
+		align-items: center;
+		gap: var(--gap-detail, 4px);
+		margin-top: var(--gap-sibling, 8px);
+		line-height: 22px;
+	}
+	.rate .choice { width: 128px; }
 
 	.choice {
 		display: flex;
-		gap: 4px;
+		gap: 2px;
+		padding: 2px;
+		background: var(--field);
+		border-radius: 7px;
 	}
 
 	.choice span {
-		flex: 1;
+		flex: 1 0 auto;
 		height: 26px;
 		border-radius: 6px;
-		font-size: 12px;
+		font-size: var(--body-size, 13px);
 		line-height: 26px;
 		text-align: center;
 		white-space: nowrap;
@@ -239,9 +266,11 @@
 			filter 0.1s;
 	}
 
+	.rate .choice span { flex-basis: 0; }
+
 	.choice .on {
-		background: var(--accent);
-		color: #fff;
+		background: var(--segment);
+		box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
 	}
 
 	.choice .pressed {
@@ -250,8 +279,19 @@
 
 	.row {
 		display: flex;
-		gap: 6px;
-		margin-top: 6px;
+		gap: var(--gap-sibling, 8px);
+	}
+
+	.choice + .row, .row + .row { margin-top: var(--gap-sibling, 8px); }
+	.check + .check { margin-top: var(--gap-detail, 4px); }
+	.row .button { flex: 1; height: var(--control-height, 30px); }
+	.device { margin: var(--gap-detail, 4px) 0; }
+	.size {
+		display: flex;
+		align-items: center;
+		gap: var(--gap-sibling, 8px);
+		margin-top: var(--gap-detail, 4px);
+		font-size: var(--caption-size, 11px);
 	}
 
 	.combo {
@@ -259,95 +299,87 @@
 		flex: 1;
 		align-items: center;
 		justify-content: space-between;
-		height: 24px;
+		height: var(--control-height, 30px);
 		padding: 0 8px;
 		border-radius: 6px;
 		background: var(--control);
 		box-shadow: inset 0 0 0 0.5px var(--control-edge);
 	}
 
-	.combo svg {
-		width: 8px;
-		height: 5px;
-		fill: var(--text);
-	}
-
 	.button {
 		display: grid;
 		place-items: center;
-		height: 24px;
-		padding: 0 10px;
+		height: var(--control-height, 30px);
+		padding: 0 8px;
 		border-radius: 6px;
 		background: var(--control);
 		box-shadow: inset 0 0 0 0.5px var(--control-edge);
 		white-space: nowrap;
 	}
 
-	.square {
-		width: 24px;
-		padding: 0;
-	}
-
-	.small {
-		align-self: flex-start;
-		margin-top: 6px;
-		padding: 1px 6px;
-		border-radius: 5px;
-		background: var(--control);
-		font-size: 12px;
-	}
-
 	.check {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		height: 22px;
+		justify-content: space-between;
+		height: var(--control-height, 30px);
 	}
 
 	.box {
-		display: grid;
-		place-items: center;
-		width: 14px;
-		height: 14px;
-		border-radius: 4px;
-		background: var(--field);
-		box-shadow: inset 0 0 0 0.5px var(--control-edge);
-		font-size: 10px;
+		width: 34px;
+		height: 20px;
+		padding: 2px;
+		border-radius: 10px;
+		background: var(--separator);
 	}
+
+	.box::after {
+		content: '';
+		display: block;
+		width: 16px;
+		height: 16px;
+		border-radius: 50%;
+		background: white;
+	}
+
+	.box.on { background: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-line); }
+	.box.on::after { transform: translateX(14px); background: var(--on-accent); }
 
 	.rate {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		margin-top: 4px;
+		margin-top: var(--gap-sibling, 8px);
 	}
 
 	.controls {
 		position: absolute;
-		inset: auto 0 0;
+		left: 214px;
+		bottom: var(--gap-subgroup, 16px);
 		display: flex;
 		align-items: center;
-		height: 68px;
-		padding: 0 16px;
-		border-top: 1px solid var(--separator);
-		background: var(--window);
+		height: 48px;
+		padding: 8px;
+		border-radius: 14px;
+		box-shadow: inset 0 0 0 1px var(--control-edge);
+		background: color-mix(in srgb, var(--window), white 5%);
 	}
 
 	.record {
-		display: grid;
-		place-items: center;
-		width: 44px;
-		height: 44px;
-		border-radius: 50%;
-		box-shadow: inset 0 0 0 3px var(--secondary);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: var(--gap-detail, 4px);
+		width: 140px;
+		height: 32px;
+		border-radius: 8px;
+		background: var(--text);
+		color: var(--window);
+		font-weight: 600;
 		transition: scale 0.1s;
 	}
 
-	.record span {
-		width: 32px;
-		height: 32px;
-		border-radius: 50%;
-		background: #ff3b30;
+	.record :global(.record-dot) {
+		color: #ff3b30;
 	}
 
 	.record.pressed {
@@ -355,51 +387,41 @@
 	}
 
 	.clock {
-		margin: 0 16px 0 10px;
-		color: var(--tertiary);
-		font: 22px var(--mono);
-	}
-
-	.meters {
 		display: flex;
-		flex-direction: column;
-		gap: 5px;
-		font-size: 11px;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--gap-detail, 4px);
+		padding: 0 8px;
+		width: 64px;
+		height: 32px;
+		margin: 0 var(--gap-subgroup, 16px) 0 12px;
 	}
 
 	.meter {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		justify-content: space-between;
+		width: 118px;
+		padding: 0 10px;
 	}
 
-	.meter > span:first-child {
-		width: 38px;
-		color: var(--secondary);
+	.meter:first-child {
+		width: 146px;
+		margin-right: var(--gap-sibling, 8px);
 	}
 
 	.level {
-		width: 140px;
-		height: 6px;
+		width: 44px;
+		height: 12px;
 		overflow: hidden;
-		border-radius: 3px;
-		background: var(--field);
+		mask: repeating-linear-gradient(90deg, black 0 2.5px, transparent 2.5px 4px);
+		background: var(--control-edge);
 	}
 
 	.level span {
 		display: block;
 		height: 100%;
 		background: linear-gradient(90deg, #34c759 0 78%, #ffd60a 78% 92%, #ff453a 92%);
-		background-size: 140px 100%;
-	}
-
-	.spacer {
-		flex: 1;
-	}
-
-	.summary {
-		margin-right: 8px;
-		color: var(--secondary);
-		font-size: 11px;
+		background-size: 44px 100%;
 	}
 </style>

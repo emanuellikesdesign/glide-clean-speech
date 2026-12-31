@@ -6,6 +6,11 @@ license = "MIT OR Apache-2.0"
 description = "A fast, native macOS screen recorder and editor for polished product videos"
 default-run = "glide"
 
+[features]
+default = []
+# Re-enable iPhone/iPad capture only in a unique build that needs it.
+ios-capture = []
+
 [lib]
 name = "glide"
 path = "src/lib.rs"
@@ -21,11 +26,13 @@ block2 = "0.6"
 clap = { version = "4.6.7", features = ["derive"] }
 dispatch2 = "0.3"
 libc = "0.2.190"
+libsonic = "0.1.1"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["objc2-quartz-core", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-image"] }
 objc2-av-foundation = { version = "0.3", features = ["block2", "dispatch2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-audio-types"] }
 objc2-core-audio-types = "0.3"
 objc2-core-foundation = "0.3"
+objc2-core-text = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-image = { version = "0.3", features = ["objc2-core-video", "objc2-core-graphics", "objc2-core-foundation", "objc2-metal"] }
 objc2-core-media = { version = "0.3", features = ["objc2-core-video", "dispatch2", "block2", "objc2-core-audio-types"] }
@@ -44,8 +51,13 @@ wgpu = "30"
 winit = "0.30"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+sha2 = "0.10"
+security-framework = "3.7"
+zeroize = "1"
+base64 = "0.22"
+tempfile = "3"
 rfd = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 gif = "0.14"

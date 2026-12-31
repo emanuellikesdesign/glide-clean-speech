@@ -1,27 +1,132 @@
-//! macOS-flavoured egui look shared with paper-rs: Inter font, system accent,
+//! Glide's egui theme: Inter font, yellow accent,
 //! light/dark palettes that follow the system appearance.
 
 use egui::{
-    Color32, CornerRadius, FontData, FontFamily, FontId, Shadow, Stroke,
+    Color32, CornerRadius, FontData, FontFamily, FontId, RichText, Shadow, Stroke,
     vec2,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 pub static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 pub static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
 pub static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
 
-/// macOS system blue, used when the system accent can't be read.
-pub const MAC_BLUE: Color32 = Color32::from_rgb(0x00, 0x7a, 0xff);
+/// Filled controls and highlights always use dark foregrounds.
+pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xda, 0x33);
+pub const ON_YELLOW: Color32 = Color32::from_rgb(0x21, 0x1c, 0x09);
 
-/// Body text (13pt) and secondary text (11pt), as in AppKit.
-pub const BODY: f32 = 13.0;
-pub const SECONDARY: f32 = 11.0;
-/// Height of the unified toolbar.
-pub const TOOLBAR_H: f32 = 40.0;
+/// Type is assigned by role, not by whichever size happens to fit a panel.
+/// Colors remain semantic palette choices; these roles define size, weight and leading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeRole {
+    Title,
+    Heading,
+    Body,
+    Caption,
+    Value,
+    Metadata,
+    SmallLabel,
+    Button,
+    PrimaryButton,
+    CompactButton,
+    Compact,
+    Micro,
+}
+
+impl TypeRole {
+    pub const fn size(self) -> f32 {
+        match self {
+            Self::Title => 17.0,
+            Self::Heading | Self::Body | Self::Value | Self::Button | Self::PrimaryButton => 13.0,
+            Self::Caption | Self::Metadata | Self::CompactButton => 11.0,
+            Self::SmallLabel => 11.0,
+            Self::Compact => 12.0,
+            Self::Micro => 8.0,
+        }
+    }
+
+    pub const fn line_height(self) -> f32 {
+        match self {
+            Self::Title => 20.0,
+            Self::Heading | Self::Body | Self::Value | Self::Button | Self::PrimaryButton => 18.0,
+            Self::Caption | Self::Metadata | Self::CompactButton | Self::Compact => 16.0,
+            Self::SmallLabel => 16.0,
+            Self::Micro => 12.0,
+        }
+    }
+
+    pub fn font(self) -> FontId {
+        match self {
+            Self::Body | Self::Caption | Self::Metadata | Self::Button | Self::CompactButton => FontId::proportional(self.size()),
+            Self::SmallLabel | Self::PrimaryButton => semibold(self.size()),
+            _ => semibold(self.size()),
+        }
+    }
+
+    pub fn rich_text(self, text: impl Into<String>) -> RichText {
+        RichText::new(text)
+            .font(self.font())
+            .line_height(Some(self.line_height()))
+    }
+}
+
+pub fn text(role: TypeRole, text: impl Into<String>, color: Color32) -> RichText {
+    role.rich_text(text).color(color)
+}
+
+/// Lay out wrapped text with the same leading as its semantic role.
+pub fn layout_job(role: TypeRole, text: impl Into<String>, color: Color32, wrap_width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text.into(), role.font(), color, wrap_width);
+    for section in &mut job.sections {
+        section.format.line_height = Some(role.line_height());
+    }
+    job
+}
+
+pub fn singleline_job(role: TypeRole, text: impl Into<String>, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), role.font(), color);
+    for section in &mut job.sections {
+        section.format.line_height = Some(role.line_height());
+    }
+    job
+}
+
+/// Compatibility names for code that needs a metric rather than a complete role.
+pub const TITLE: f32 = TypeRole::Title.size();
+pub const BODY: f32 = TypeRole::Body.size();
+pub const BODY_LINE_H: f32 = TypeRole::Body.line_height();
+pub const CAPTION: f32 = TypeRole::Caption.size();
+pub const CAPTION_LINE_H: f32 = TypeRole::Caption.line_height();
+pub const SECONDARY: f32 = CAPTION;
+/// Layout distances use logical points. Control sizes follow macOS metrics.
+pub const GRID: f32 = 4.0;
+pub const PANEL_INSET: i8 = (5. * GRID) as i8;
+/// The popup border contributes one more point on each side.
+pub const TOOLTIP_INSET: egui::Margin = egui::Margin::symmetric(7, 4);
+pub const PANEL_W: f32 = 320.0;
+pub const CONTROL_H: f32 = 30.0;
+pub const PROPERTY_W: f32 = 172.0;
+pub const VALUE_W: f32 = 68.0;
+/// Property rows, single-line inputs and dropdowns share the standard control height.
+pub const PROPERTY_H: f32 = CONTROL_H;
+/// AppKit mini-slider proportions: 16×12 pt capsule on a 4 pt rail.
+pub const SLIDER_KNOB_W: f32 = 16.0;
+pub const SLIDER_KNOB_H: f32 = 12.0;
+pub const SLIDER_RAIL_H: f32 = 4.0;
+/// egui uses this aspect when mapping values to the knob centre.
+pub const SLIDER_KNOB_ASPECT: f32 = SLIDER_KNOB_W / 2. / (CONTROL_H / 2.5);
+pub const DETAIL_GAP: f32 = GRID;
+pub const ROW_GAP: f32 = 2. * GRID;
+pub const GROUP_GAP: f32 = 4. * GRID;
+pub const SECTION_GAP: f32 = 6. * GRID;
+pub const HEADING_GAP: f32 = ROW_GAP;
+pub const TASK_GAP: f32 = 2. * GROUP_GAP;
+/// Title bar controls have eight points of padding above and below.
+pub const TOOLBAR_BUTTON: f32 = 8. * GRID;
+pub const TOOLBAR_H: f32 = TOOLBAR_BUTTON + 2. * ROW_GAP;
+pub const TOOLBAR_INSET: i8 = 16;
 /// Traffic lights: left inset and the height of the bar they are centred in (points).
-pub const TRAFFIC_LIGHTS: (f64, f64) = (14.0, TOOLBAR_H as f64);
+pub const TRAFFIC_LIGHTS: (f64, f64) = (TOOLBAR_INSET as f64, TOOLBAR_H as f64);
 /// Horizontal room the traffic lights need from the window's left edge.
 pub const TRAFFIC_LIGHTS_W: f32 = 88.0;
 
@@ -34,52 +139,18 @@ pub static FULLSCREEN_DISPLAY: std::sync::atomic::AtomicU32 = std::sync::atomic:
 /// Left inset of the toolbar's content: past the traffic lights, or a plain
 /// margin in full screen, where there are none.
 pub fn toolbar_left() -> i8 {
-    if FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed) { 16 } else { TRAFFIC_LIGHTS_W as i8 }
+    if FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed) { TOOLBAR_INSET } else { TRAFFIC_LIGHTS_W as i8 }
 }
-
-static ACCENT: AtomicU32 = AtomicU32::new(u32::from_be_bytes([0x00, 0x7a, 0xff, 0xff]));
 
 pub fn accent() -> Color32 {
-    let [r, g, b, _] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
-    Color32::from_rgb(r, g, b)
-}
-
-pub fn set_accent(c: Color32) {
-    ACCENT.store(
-        u32::from_be_bytes([c.r(), c.g(), c.b(), 0xff]),
-        Ordering::Relaxed,
-    );
-}
-
-/// The user's accent colour from System Settings › Appearance (falls back to system blue).
-pub fn system_accent() -> Color32 {
-    #[cfg(target_os = "macos")]
-    {
-        // `AppleAccentColor` is absent for the default (blue) and multicolour settings.
-        let out = std::process::Command::new("/usr/bin/defaults")
-            .args(["read", "-g", "AppleAccentColor"])
-            .output();
-        if let Ok(o) = out
-            && o.status.success()
-        {
-            return match String::from_utf8_lossy(&o.stdout).trim() {
-                "-1" => Color32::from_rgb(0x8c, 0x8c, 0x8c),
-                "0" => Color32::from_rgb(0xff, 0x3b, 0x30),
-                "1" => Color32::from_rgb(0xff, 0x95, 0x00),
-                "2" => Color32::from_rgb(0xff, 0xcc, 0x00),
-                "3" => Color32::from_rgb(0x28, 0xcd, 0x41),
-                "5" => Color32::from_rgb(0xaf, 0x52, 0xde),
-                "6" => Color32::from_rgb(0xff, 0x2d, 0x55),
-                _ => MAC_BLUE,
-            };
-        }
-    }
-    MAC_BLUE
+    YELLOW
 }
 
 /// Colours for one appearance, loosely after AppKit's semantic colours.
 #[derive(Clone, Copy)]
 pub struct Palette {
+    pub accent_line: Color32,
+    pub accent_text: Color32,
     pub window: Color32,
     pub sidebar: Color32,
     pub inspector: Color32,
@@ -98,6 +169,8 @@ pub struct Palette {
 pub fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
+            accent_line: YELLOW,
+            accent_text: YELLOW,
             window: Color32::from_rgb(0x2b, 0x2b, 0x2d),
             sidebar: Color32::from_rgb(0x26, 0x26, 0x28),
             inspector: Color32::from_rgb(0x25, 0x25, 0x27),
@@ -105,7 +178,7 @@ pub fn palette(dark: bool) -> Palette {
             control_border: Color32::from_white_alpha(22),
             field: Color32::from_rgb(0x1f, 0x1f, 0x21),
             text: Color32::from_rgb(0xec, 0xec, 0xee),
-            secondary: Color32::from_rgb(0x98, 0x98, 0x9d),
+            secondary: Color32::from_rgb(0xae, 0xae, 0xb4),
             tertiary: Color32::from_rgb(0x63, 0x63, 0x66),
             separator: Color32::from_rgb(0x3a, 0x3a, 0x3c),
             hover: Color32::from_white_alpha(16),
@@ -114,6 +187,8 @@ pub fn palette(dark: bool) -> Palette {
         }
     } else {
         Palette {
+            accent_line: Color32::from_rgb(0x92, 0x6c, 0x00),
+            accent_text: Color32::from_rgb(0x76, 0x57, 0x00),
             window: Color32::from_rgb(0xf6, 0xf6, 0xf6),
             sidebar: Color32::from_rgb(0xee, 0xee, 0xf0),
             inspector: Color32::from_rgb(0xf6, 0xf6, 0xf6),
@@ -121,7 +196,7 @@ pub fn palette(dark: bool) -> Palette {
             control_border: Color32::from_black_alpha(30),
             field: Color32::WHITE,
             text: Color32::from_rgb(0x1d, 0x1d, 0x1f),
-            secondary: Color32::from_rgb(0x86, 0x86, 0x8b),
+            secondary: Color32::from_rgb(0x60, 0x60, 0x67),
             tertiary: Color32::from_rgb(0xb8, 0xb8, 0xbc),
             separator: Color32::from_rgb(0xdc, 0xdc, 0xde),
             hover: Color32::from_black_alpha(12),
@@ -135,9 +210,11 @@ pub fn pal(ui: &egui::Ui) -> Palette {
     palette(ui.visuals().dark_mode)
 }
 
-/// Inter (Regular/Medium/SemiBold) as the proportional family, egui's fonts as fallbacks.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Inter (Regular/Medium/SemiBold) for every interface label, with symbol fallbacks.
+/// egui's Hack monospace font is removed rather than kept as an unused fallback.
+fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.remove("Hack");
     for (name, bytes) in [
         ("Inter", INTER_REGULAR),
         ("Inter-Medium", INTER_MEDIUM),
@@ -166,10 +243,16 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Name("semibold".into()), with("Inter-SemiBold"));
-    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-        mono.push("Inter".into());
-    }
-    ctx.set_fonts(fonts);
+    // Keep egui's compatibility family, but map it to Inter too: no monospace
+    // typeface is registered or embedded anywhere in Glide's interface.
+    fonts
+        .families
+        .insert(FontFamily::Monospace, with("Inter"));
+    fonts
+}
+
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
 }
 
 pub fn semibold(size: f32) -> FontId {
@@ -179,25 +262,29 @@ pub fn semibold(size: f32) -> FontId {
 fn style_for(s: &mut egui::Style, dark: bool) {
     use egui::TextStyle as T;
     let p = palette(dark);
-    let acc = accent();
     s.visuals = if dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
     };
     s.text_styles = [
-        (T::Small, FontId::proportional(SECONDARY)),
-        (T::Body, FontId::proportional(BODY)),
-        (T::Button, FontId::proportional(BODY)),
-        (T::Heading, semibold(BODY)),
-        (T::Monospace, FontId::monospace(12.0)),
+        (T::Small, TypeRole::Caption.font()),
+        (T::Body, TypeRole::Body.font()),
+        (T::Button, TypeRole::Button.font()),
+        (T::Heading, TypeRole::Heading.font()),
+        (T::Monospace, TypeRole::Caption.font()),
+        (T::Name("value".into()), TypeRole::Value.font()),
     ]
     .into();
-    s.spacing.item_spacing = vec2(6.0, 4.0);
-    s.spacing.button_padding = vec2(8.0, 3.0);
-    s.spacing.interact_size = vec2(24.0, 22.0);
-    s.spacing.menu_margin = egui::Margin::same(5);
-    s.spacing.window_margin = egui::Margin::same(12);
+    s.drag_value_text_style = T::Name("value".into());
+    s.spacing.item_spacing = vec2(DETAIL_GAP, DETAIL_GAP);
+    s.spacing.button_padding = vec2(8.0, DETAIL_GAP);
+    s.spacing.interact_size = vec2(24.0, CONTROL_H);
+    s.spacing.icon_width = 16.0;
+    s.spacing.icon_spacing = DETAIL_GAP;
+    // egui's hover labels use the default popup frame. Menus set their own inset.
+    s.spacing.menu_margin = TOOLTIP_INSET;
+    s.spacing.window_margin = egui::Margin::same(PANEL_INSET);
     s.spacing.scroll = egui::style::ScrollStyle {
         bar_width: 7.0,
         handle_min_length: 24.0,
@@ -208,7 +295,10 @@ fn style_for(s: &mut egui::Style, dark: bool) {
     let v = &mut s.visuals;
     v.override_text_color = None;
     v.weak_text_color = Some(p.secondary);
-    v.hyperlink_color = acc;
+    v.hyperlink_color = p.accent_text;
+    v.text_cursor.stroke.color = p.accent_line;
+    v.ime_composition.active_underline_stroke.color = p.accent_line;
+    v.ime_composition.inactive_underline_stroke.color = p.accent_line.linear_multiply(0.5);
     v.panel_fill = p.inspector;
     v.window_fill = p.popover;
     v.faint_bg_color = if dark {
@@ -233,13 +323,13 @@ fn style_for(s: &mut egui::Style, dark: bool) {
         spread: 0,
         color: Color32::from_black_alpha(if dark { 90 } else { 30 }),
     };
-    v.selection.bg_fill = acc;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.bg_fill = YELLOW;
+    v.selection.stroke = Stroke::new(1.0, ON_YELLOW);
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     v.indent_has_left_vline = false;
     v.striped = false;
-    v.interact_cursor = None;
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.collapsing_header_frame = false;
 
     let r6 = CornerRadius::same(6);
@@ -288,5 +378,58 @@ pub fn apply(ctx: &egui::Context) {
     });
     ctx.style_mut_of(egui::Theme::Light, |s| style_for(s, false));
     ctx.style_mut_of(egui::Theme::Dark, |s| style_for(s, true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inter_is_the_only_interface_typeface() {
+        let fonts = font_definitions();
+        assert!(!fonts.font_data.contains_key("Hack"));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            assert_eq!(fonts.families.get(&family).and_then(|names| names.first()).map(String::as_str), Some("Inter"));
+        }
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let style = ctx.style_of(egui::Theme::Light);
+        assert_eq!(style.text_styles.get(&egui::TextStyle::Monospace).map(|font| font.family.clone()), Some(FontFamily::Proportional));
+    }
+
+    #[test]
+    fn type_roles_have_explicit_metrics_and_weights() {
+        let cases = [
+            (TypeRole::Title, 17.0, 20.0, true),
+            (TypeRole::Heading, 13.0, 18.0, true),
+            (TypeRole::Body, 13.0, 18.0, false),
+            (TypeRole::Caption, 11.0, 16.0, false),
+            (TypeRole::Value, 13.0, 18.0, true),
+            (TypeRole::Metadata, 11.0, 16.0, false),
+            (TypeRole::SmallLabel, 11.0, 16.0, true),
+            (TypeRole::Button, 13.0, 18.0, false),
+            (TypeRole::PrimaryButton, 13.0, 18.0, true),
+            (TypeRole::CompactButton, 11.0, 16.0, false),
+            (TypeRole::Compact, 12.0, 16.0, true),
+            (TypeRole::Micro, 8.0, 12.0, true),
+        ];
+        for (role, size, leading, strong) in cases {
+            let font = role.font();
+            assert_eq!(font.size, size, "{role:?} size");
+            assert_eq!(role.line_height(), leading, "{role:?} leading");
+            let expected = if strong { FontFamily::Name("semibold".into()) } else { FontFamily::Proportional };
+            assert_eq!(font.family, expected, "{role:?} family");
+        }
+        let job = layout_job(TypeRole::Body, "leading", Color32::WHITE, 100.0);
+        assert_eq!(job.sections[0].format.line_height, Some(TypeRole::Body.line_height()));
+        let singleline = singleline_job(TypeRole::SmallLabel, "leading", Color32::WHITE);
+        assert_eq!(singleline.sections[0].format.line_height, Some(TypeRole::SmallLabel.line_height()));
+    }
+
+    #[test]
+    fn spacing_scale_is_4_8_16_24() {
+        assert_eq!(GRID, 4.0);
+        assert_eq!((DETAIL_GAP, ROW_GAP, GROUP_GAP, SECTION_GAP), (4.0, 8.0, 16.0, 24.0));
+    }
 }
 

@@ -1,9 +1,12 @@
 <script lang="ts">
 	import Canvas from '#lib/ui/Canvas.svelte';
 	import ExportSheet from '#lib/ui/ExportSheet.svelte';
+	import Icon from '#lib/ui/Icon.svelte';
+	import Playback from '#lib/ui/Playback.svelte';
+	import RecordingOptions from '#lib/ui/RecordingOptions.svelte';
 	import Timeline from '#lib/ui/Timeline.svelte';
 	import TrafficLights from '#lib/ui/TrafficLights.svelte';
-	import type { WallpaperId } from '#lib/ui/wallpaper.js';
+	import type { GradientId } from '#lib/ui/gradient.js';
 	import Inspector, { type Smoothing, type Tab } from './Inspector.svelte';
 	import { EDITOR, REC, pressedButton } from './script.js';
 
@@ -12,17 +15,18 @@
 		playing: boolean;
 		tab: Tab;
 		smoothing: Smoothing;
-		wallpaper: { id: WallpaperId; from?: WallpaperId; fade: number };
+		gradient: { id: GradientId; from?: GradientId; fade: number };
 		padding: number;
 		roundness: number;
 		/** How far each automatic zoom has popped onto the timeline. */
 		zooms: [number, number];
 		pressed: string | null;
-		sheet: { shown: number; progress: number | null; done: boolean };
+		recordOptions?: boolean;
+		sheet: { shown: number; progress: number | null; done: boolean; codecError?: string | null };
 	};
 
 	/** Glide's editor (`editor.rs`) playing back the recording from the first chapter. */
-	let { r, playing, tab, smoothing, wallpaper, padding, roundness, zooms, pressed, sheet }: Props = $props();
+	let { r, playing, tab, smoothing, gradient, padding, roundness, zooms, pressed, recordOptions = false, sheet }: Props = $props();
 
 	let raw = $derived(smoothing === 'Off');
 	let camera = $derived(REC.camera(r));
@@ -31,17 +35,31 @@
 <div class="editor">
 	<div class="toolbar">
 		<TrafficLights />
-		<span class="button">‹ Back</span>
-		<span class="button title">Product tour <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
-		<span class="spacer"></span>
-		<span class="button record"><i></i>Record</span>
-		<span class="button">Window <svg viewBox="0 0 8 5"><path d="M.8.8 4 4 7.2.8" /></svg></span>
-		<span class="icons">
-			<svg viewBox="0 0 16 16"><path d="M6 4.5 3 7.5l3 3M3.5 7.5h6a3 3 0 0 1 0 6H8" /></svg>
-			<svg viewBox="0 0 16 16"><path d="M10 4.5l3 3-3 3M12.5 7.5h-6a3 3 0 0 0 0 6H8" /></svg>
-		</span>
-		<span class="button">Presets</span>
-		<span class={['primary', { pressed: pressed === 'export' }]} data-target="export">Export</span>
+		<div class="leading">
+			<Icon name="angle-left" size={16} class="back" />
+			<span class="title">Product tour</span>
+			<span class="button recordings">Recordings <Icon name="angle-down" size={12} class="chevron" /></span>
+		</div>
+		<div class="editing">
+			<span class="icons">
+				<Icon name="arrow-rotate-left" size={16} />
+				<Icon name="arrow-rotate-right" size={16} />
+			</span>
+		</div>
+		<div class="trailing">
+			<span class="record-wrap">
+				<span class="record-group">
+					<span class="record-main"><Icon name="circle" size={8} class="record-dot" />Record Window</span>
+					<span class={['record-menu', { pressed: pressed === 'record-options' }]} data-target="record-options"><Icon name="angle-down" size={12} class="chevron" /></span>
+				</span>
+				{#if recordOptions}
+					<div class="record-popover"><RecordingOptions source="Window" microphone /></div>
+				{/if}
+			</span>
+			<Icon name="columns" size={16} class="settings" />
+			<Icon name="cog" size={16} class="settings" />
+			<span class={['primary', { pressed: pressed === 'export' }]} data-target="export">Export</span>
+		</div>
 	</div>
 
 	<div
@@ -54,9 +72,9 @@
 		<Canvas
 			width={EDITOR.canvas.w}
 			height={EDITOR.canvas.h}
-			wallpaper={wallpaper.id}
-			from={wallpaper.from}
-			fade={wallpaper.fade}
+			gradient={gradient.id}
+			from={gradient.from}
+			fade={gradient.fade}
 			{padding}
 			{roundness}
 			zoom={camera.zoom}
@@ -72,15 +90,27 @@
 		/>
 	</div>
 
-	<Inspector {tab} {smoothing} wallpaper={wallpaper.id} {padding} {roundness} {pressed} />
+	<div
+		class="playback"
+		style:left="{EDITOR.playback.x}px"
+		style:top="{EDITOR.playback.y}px"
+		style:width="{EDITOR.playback.w}px"
+		style:height="{EDITOR.playback.h}px"
+	>
+		<Playback currentTime={r} duration={REC.duration} />
+	</div>
 
-	<div class="timeline">
+	<Inspector {tab} {smoothing} gradient={gradient.id} {padding} {roundness} {pressed} />
+
+	<div class="timeline" style:top="{EDITOR.timeline.y}px">
 		<Timeline
 			duration={REC.duration}
 			width={EDITOR.timeline.w}
 			playhead={r}
-			step={500}
 			{playing}
+			playPressed={pressed === 'play'}
+			step={500}
+			loopPressed={pressed === 'loop'}
 			zooms={REC.zooms.map((z, i) => ({ start: z.start, end: z.end, label: '1.8× Auto', shown: zooms[i] }))}
 		/>
 	</div>
@@ -88,14 +118,15 @@
 	{#if sheet.shown > 0}
 		<div
 			class="sheet"
-			style:left="{EDITOR.sheet.x}px"
-			style:top="{EDITOR.sheet.y}px"
+			style:left="50%"
+			style:top="50%"
 			style:opacity={sheet.shown}
-			style:transform="scale({0.96 + 0.04 * sheet.shown})"
+			style:transform="translate(-50%, -50%) scale({0.96 + 0.04 * sheet.shown})"
 		>
 			<ExportSheet
 				progress={sheet.progress}
 				done={sheet.done}
+				codecError={sheet.codecError}
 				pressed={pressed === 'go'}
 				seconds={REC.duration / 1000}
 				estimate={2}
@@ -112,7 +143,7 @@
 		inset: 0;
 		background: var(--window);
 		color: var(--text);
-		font-size: 13px;
+		font-size: var(--body-size, 13px);
 	}
 
 	.toolbar {
@@ -120,9 +151,10 @@
 		inset: 0 0 auto;
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: var(--gap-detail, 4px);
+		z-index: 30;
 		height: 40px;
-		padding: 0 12px 0 88px;
+		padding: 0 var(--panel-inset, 20px) 0 88px;
 		border-bottom: 1px solid var(--separator);
 	}
 
@@ -130,63 +162,133 @@
 	.primary {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		height: 24px;
-		padding: 0 9px;
+		gap: var(--gap-detail, 4px);
+		height: var(--control-height, 30px);
+		padding: 0 8px;
 		border-radius: 6px;
-		background: var(--control);
-		box-shadow: inset 0 0 0 0.5px var(--control-edge);
 		white-space: nowrap;
 	}
 
+	.button {
+		color: var(--secondary);
+	}
+
+	.leading,
+	.trailing,
+	.editing {
+		display: flex;
+		align-items: center;
+	}
+
+	.leading {
+		min-width: 0;
+		gap: var(--gap-detail, 4px);
+	}
+
+	.editing {
+		position: absolute;
+		left: 50%;
+		transform: translateX(-50%);
+		white-space: nowrap;
+	}
+
+	.trailing {
+		gap: var(--gap-subgroup, 16px);
+		margin-left: auto;
+	}
+
 	.title {
+		max-width: 360px;
+		overflow: hidden;
+		font-size: var(--body-size, 13px);
 		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
-	svg {
-		width: 8px;
-		height: 5px;
-		fill: none;
-		stroke: var(--text);
-		stroke-width: 1.4;
+	.recordings {
+		flex-shrink: 0;
+		margin-left: calc(var(--gap-subgroup, 16px) - var(--gap-detail, 4px));
 	}
 
-	.spacer {
-		flex: 1;
+	.record-wrap {
+		position: relative;
+		display: flex;
 	}
 
-	.record {
+	.toolbar :global(.back),
+	.toolbar :global(.settings) {
+		box-sizing: border-box;
+		width: 30px;
+		height: 30px;
+		padding: 7px;
+		color: var(--secondary);
+	}
+
+	.record-group {
+		display: flex;
+		align-items: center;
+		gap: var(--gap-detail, 4px);
+		height: var(--control-height, 30px);
+		border-radius: 6px;
+		background: var(--control);
+		box-shadow: inset 0 0 0 1px var(--control-edge);
+	}
+
+	.record-main {
+		display: flex;
+		align-items: center;
+		gap: var(--gap-sibling, 8px);
+		padding: 0 10px 0 6px;
+		color: var(--text);
+		font-weight: 400;
+		white-space: nowrap;
+	}
+
+	.record-menu {
+		display: grid;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		border-radius: 6px;
+		color: var(--secondary);
+	}
+
+	.record-menu.pressed {
+		background: color-mix(in srgb, var(--text) 12%, transparent);
+		color: var(--text);
+	}
+
+	.record-popover {
+		position: absolute;
+		z-index: 30;
+		top: 38px;
+		right: 0;
+	}
+
+	.record-group :global(.record-dot) {
 		color: var(--record);
-		font-weight: 600;
-	}
-
-	.record i {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--record);
 	}
 
 	.icons {
 		display: flex;
-		gap: 4px;
-		margin: 0 4px 0 6px;
+		gap: var(--gap-detail, 4px);
+		color: var(--secondary);
 	}
 
-	.icons svg {
-		width: 26px;
-		height: 16px;
-		stroke: var(--tertiary);
-		stroke-width: 1.5;
-		stroke-linecap: round;
-		stroke-linejoin: round;
+	.icons :global(svg) {
+		box-sizing: border-box;
+		width: 30px;
+		height: 30px;
+		padding: 7px;
 	}
 
 	.primary {
-		margin-left: 2px;
+		width: 76px;
+		justify-content: center;
 		background: var(--accent);
-		box-shadow: none;
-		color: #fff;
+		box-shadow: inset 0 0 0 1px var(--accent-line);
+		color: var(--on-accent);
 		font-weight: 600;
 		transition: filter 0.1s;
 	}
@@ -202,19 +304,25 @@
 		background: var(--stage);
 	}
 
+	.playback {
+		position: absolute;
+		padding: 0 12px 16px;
+		background: var(--stage);
+	}
+
 	.timeline {
 		position: absolute;
 		left: 0;
-		bottom: 0;
-		width: 1000px;
-		height: 236px;
-		padding: 8px 12px;
+		width: 948px;
+		height: 244px;
+		padding: 16px 12px 8px;
 		border-top: 1px solid var(--separator);
 		background: var(--sidebar);
 	}
 
 	.sheet {
 		position: absolute;
-		transform-origin: 50% 0;
+		z-index: 40;
+		transform-origin: 50% 50%;
 	}
 </style>

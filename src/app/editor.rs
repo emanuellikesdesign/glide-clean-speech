@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Color32, CornerRadius, Layout, Sense, Stroke, Ui, vec2};
 
 use super::player::AudioPreview;
 use super::preview::Preview;
@@ -15,7 +15,7 @@ use super::theme::{self, pal};
 use super::widgets::{self, fmt_time};
 use super::{inspector, timeline};
 use crate::export::{self, Job, Source, Stats};
-use crate::project::model::{Codec, ExportFormat, ExportSettings, Project, Quality, Slice, Zoom};
+use crate::project::model::{ExportSettings, Project, Slice, Zoom};
 use crate::project::recording::Recording;
 use crate::project::Package;
 use crate::render::Gpu;
@@ -27,28 +27,31 @@ pub enum Selection {
     Zoom(u64),
     Layout(u64),
     Mask(u64),
+    VoiceOver(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Background,
     Cursor,
     Camera,
-    Captions,
     Audio,
+    Transcript,
     Shortcuts,
     Animation,
+    Teleprompter,
 }
 
 impl Tab {
-    pub const ALL: [(Tab, &'static str); 7] = [
-        (Tab::Background, "Background"),
-        (Tab::Cursor, "Cursor"),
+    pub const ALL: [(Tab, &'static str); 8] = [
+        (Tab::Background, "Canvas"),
         (Tab::Camera, "Camera"),
-        (Tab::Captions, "Captions"),
         (Tab::Audio, "Audio"),
-        (Tab::Shortcuts, "Keys"),
+        (Tab::Teleprompter, "Teleprompter"),
+        (Tab::Transcript, "Transcript"),
+        (Tab::Cursor, "Cursor"),
         (Tab::Animation, "Motion"),
+        (Tab::Shortcuts, "Keystrokes"),
     ];
 }
 
@@ -71,14 +74,15 @@ impl Drop for Editor {
 pub enum Deferred {
     StartVoice,
     StopVoice,
+    Speech(super::speech::Action),
 }
 
 pub struct ExportRun {
-    progress: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
+    pub(crate) progress: Arc<AtomicU64>,
+    pub(crate) cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<Result<Stats>>>,
     pub output: PathBuf,
-    started: Instant,
+    pub(crate) started: Instant,
 }
 
 impl ExportRun {
@@ -124,13 +128,13 @@ pub struct Editor {
     last_commit: Option<Instant>,
     dirty_at: Option<Instant>,
     pub export: ExportState,
-    /// Timeline pixels per second.
+    /// Timeline pixels per second. Zero fits the recording to the viewport.
     pub px_per_sec: f32,
     pub status: Option<String>,
-    pub thumbs: Option<Vec<egui::TextureHandle>>,
     pub close_requested: bool,
     /// Background transcription (word count or error).
     pub transcribing: Option<std::thread::JoinHandle<Result<usize, String>>>,
+    pub speech: super::speech::State,
     /// Engine for "Transcribe microphone" and its download/progress state.
     pub caption_engine: crate::transcribe::Engine,
     pub transcribe_progress: std::sync::Arc<crate::whisper::Progress>,
@@ -162,12 +166,17 @@ pub fn silence_note(rec: &Recording, p: TrackPeaks) -> &'static str {
 impl Editor {
     pub fn open(path: &Path, gpu: Gpu) -> Result<Self> {
         let package = Package::new(path);
-        let (project, rec) = package.load()?;
+        let (mut project, rec) = package.load()?;
+        if rec.meta.camera.is_some() {
+            project.style.make_camera_shadow_independent();
+        }
         if !package.project_file().exists() {
             package.save_project(&project)?;
         }
         let preview = Preview::new(gpu, path.to_path_buf(), &project, &rec);
         let mask_watch = super::maskwatch::MaskWatch::new(package.rec(&rec.meta.screen.file));
+        let tab = if !project.timeline.speech_tracks.is_empty() { Tab::Transcript }
+            else if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Audio };
         let mut audio = AudioPreview::new();
         audio.rebuild_now(&project, &rec, path);
         let peaks = Arc::new(Mutex::new(None));
@@ -187,17 +196,17 @@ impl Editor {
             playhead: 0.0,
             playing: None,
             selection: Selection::None,
-            tab: Tab::Background,
+            tab,
             undo: vec![],
             redo: vec![],
             last_commit: None,
             dirty_at: None,
             export: ExportState::default(),
-            px_per_sec: 80.0,
+            px_per_sec: 0.,
             status: None,
-            thumbs: None,
             close_requested: false,
             transcribing: None,
+            speech: Default::default(),
             caption_engine: crate::transcribe::Engine::Whisper(crate::whisper::best_downloaded().unwrap_or(crate::whisper::Model::Base)),
             transcribe_progress: Default::default(),
             preset_name: String::new(),
@@ -226,12 +235,18 @@ impl Editor {
     }
 
     /// Apply an edit made on a draft copy of the project.
-    pub fn commit(&mut self, draft: Project) {
+    pub fn commit(&mut self, mut draft: Project) {
+        if self.rec.meta.camera.is_some() {
+            draft.style.make_camera_shadow_independent();
+        }
         if draft == self.project {
             return;
         }
+        crate::engine::cleanup::review::reconcile(&mut draft.timeline, self.rec.meta.duration_ms);
+        let speech_edit = self.project.timeline.speech != draft.timeline.speech
+            || self.project.timeline.speech_tracks != draft.timeline.speech_tracks;
         // Coalesce rapid edits (slider drags) into one undo step.
-        let coalesce = self.last_commit.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+        let coalesce = !speech_edit && self.last_commit.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
         if !coalesce {
             self.undo.push(self.project.clone());
             if self.undo.len() > 200 {
@@ -239,17 +254,26 @@ impl Editor {
             }
         }
         self.redo.clear();
-        self.last_commit = Some(Instant::now());
+        self.last_commit = (!speech_edit).then(Instant::now);
         self.apply(draft);
     }
 
     fn apply(&mut self, mut p: Project) {
+        let speech_edit = p.timeline.speech != self.project.timeline.speech;
+        let source = self.source_at_playhead();
+        if speech_edit {
+            if self.is_playing() && self.voice.is_none() { self.pause(); }
+            self.speech.reset_review();
+        }
         let audio_changed = p.timeline.slices != self.project.timeline.slices
             || p.timeline.voiceovers != self.project.timeline.voiceovers
             || p.style.audio != self.project.style.audio;
         p.updated_ms = crate::recorder::now_ms();
         self.project = p;
         self.preview.set_project(&self.project, &self.rec);
+        if speech_edit {
+            self.playhead = self.preview.scene.map.to_playback_nearest(source);
+        }
         if audio_changed {
             self.audio.rebuild(&self.project, &self.rec, &self.package.root);
         }
@@ -263,6 +287,7 @@ impl Editor {
             Selection::Zoom(id) => tl.zooms.iter().any(|z| z.id == id),
             Selection::Layout(id) => tl.layouts.iter().any(|l| l.id == id),
             Selection::Mask(id) => tl.masks.iter().any(|m| m.id == id),
+            Selection::VoiceOver(id) => tl.voiceovers.iter().any(|v| v.id == id),
         };
         if !exists {
             self.selection = Selection::None;
@@ -300,6 +325,7 @@ impl Editor {
     }
 
     pub fn toggle_play(&mut self) {
+        self.speech.stop_at = None;
         // Pausing while narrating ends the voice-over instead of letting the
         // narration drift from the picture.
         if self.voice.is_some() {
@@ -319,6 +345,7 @@ impl Editor {
     }
 
     pub fn seek(&mut self, ms: f64) {
+        self.speech.stop_at = None;
         if self.voice.is_some() {
             self.stop_voiceover();
         }
@@ -387,21 +414,30 @@ impl Editor {
             Selection::Zoom(id) => p.timeline.zooms.retain(|z| z.id != id),
             Selection::Layout(id) => p.timeline.layouts.retain(|l| l.id != id),
             Selection::Mask(id) => p.timeline.masks.retain(|m| m.id != id),
+            Selection::VoiceOver(id) => p.timeline.voiceovers.retain(|v| v.id != id),
             Selection::None => {}
         });
         self.selection = Selection::None;
     }
 
+    /// At the end of a trimmed recording, a forward range has no visible
+    /// frames. Anchor it to the end of the last kept slice instead.
+    pub(super) fn effect_range(&self, at: f64, length: f64) -> (f64, f64) {
+        let map = &self.preview.scene.map;
+        let start = map.to_source(at);
+        if let Some(last) = map.links.last() && start >= last.src_end {
+            return ((last.src_end - length).max(last.src_start), last.src_end);
+        }
+        (start, (start + length).min(self.rec.meta.duration_ms))
+    }
+
     /// Add a zoom at the playhead.
     pub fn add_zoom(&mut self) {
-        let src = self.source_at_playhead();
-        let end_limit = self.rec.meta.duration_ms;
+        let (start, end) = self.effect_range(self.playhead, 2500.);
         let mut new_id = 0;
         self.edit(|p| {
             let id = p.timeline.new_id();
             new_id = id;
-            let start = src.max(0.0);
-            let end = (start + 2500.0).min(end_limit);
             p.timeline.zooms.push(Zoom { id, start, end, scale: p.style.default_zoom, ..Default::default() });
         });
         self.selection = Selection::Zoom(new_id);
@@ -444,21 +480,18 @@ impl Editor {
         }
         self.edit(|p| {
             let id = p.timeline.new_id();
-            p.timeline.voiceovers.push(crate::project::model::VoiceOver { id, file, start, duration: ms, volume: 1.0 });
+            p.timeline.voiceovers.push(crate::project::model::VoiceOver { id, file, start, duration: ms, ..Default::default() });
         });
         self.status = Some(format!("Added a {:.1} s voice-over", ms / 1000.0));
     }
 
     /// Add a blur mask at the playhead.
     pub fn add_mask(&mut self) {
-        let src = self.source_at_playhead();
-        let end_limit = self.rec.meta.duration_ms;
+        let (start, end) = self.effect_range(self.playhead, 3000.);
         let mut new_id = 0;
         self.edit(|p| {
             let id = p.timeline.new_id();
             new_id = id;
-            let start = src.max(0.0);
-            let end = (start + 3000.0).min(end_limit);
             p.timeline.masks.push(crate::project::model::Mask { id, start, end, ..Default::default() });
         });
         self.selection = Selection::Mask(new_id);
@@ -542,7 +575,50 @@ impl Editor {
         let _ = v2;
     }
 
+    /// Credential-free export dialog states for headless snapshot review.
+    pub(crate) fn preview_export(&mut self, state: &str) {
+        self.export.open = true;
+        self.export.running = None;
+        self.export.result = None;
+        match state {
+            "settings" => {}
+            "gif" => {
+                self.project.export = ExportSettings::gif_default();
+            }
+            "fit" => {
+                self.project.export.target_mb = Some(10);
+            }
+            "prores" => {
+                self.project.export.codec = crate::project::model::Codec::Prores;
+            }
+            "progress" => {
+                self.export.running = Some(ExportRun {
+                    progress: Arc::new(AtomicU64::new(0.42f64.to_bits())),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    handle: None,
+                    output: self.package.root.join("Product tour.mp4"),
+                    started: Instant::now() - Duration::from_secs(2),
+                });
+            }
+            "done" => {
+                self.export.result = Some(Ok((
+                    self.package.root.join("Product tour.mp4"),
+                    Stats { frames: 498, width: 4020, height: 2732, seconds: 2.1, video_seconds: 8.3, bytes: 21_000_000 },
+                )));
+            }
+            "error" => {
+                self.export.result = Some(Err("The encoder couldn't open the output file.".into()));
+            }
+            _ => panic!("unknown export preview state: {state}"),
+        }
+    }
+
     pub fn start_export(&mut self) {
+        if let Some(error) = super::export_dialog::codec_error(self, &self.project.export) {
+            self.status = Some(error.into());
+            self.export.open = true;
+            return;
+        }
         let settings = self.project.export;
         let output = export::default_output(&self.package.root, &settings);
         let job = Job {
@@ -565,6 +641,10 @@ impl Editor {
     /// Per-frame housekeeping. Returns true while something animates.
     pub fn tick(&mut self) -> bool {
         let busy_before = self.background_busy();
+        super::speech::poll(self);
+        if self.speech.stop_at.is_some_and(|end| self.playhead_now() >= end) {
+            self.pause();
+        }
         if let Some((t0, from)) = self.playing {
             self.playhead = from + t0.elapsed().as_secs_f64() * 1000.0;
             if self.playhead >= self.duration() && self.voice.is_some() {
@@ -643,7 +723,7 @@ impl Editor {
 
     /// Whether an export or transcription is running (progress to show).
     pub fn background_busy(&self) -> bool {
-        self.export.running.is_some() || self.transcribing.is_some()
+        self.export.running.is_some() || self.transcribing.is_some() || self.speech.busy()
     }
 
     /// Stop playback, ending a voice-over (no-op when paused).
@@ -657,7 +737,7 @@ impl Editor {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
         }
         let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -705,16 +785,26 @@ impl Editor {
 
     fn presets_menu(&mut self, ui: &mut Ui) {
         use crate::project::presets;
-        ui.menu_button("Presets", |ui| {
-            ui.set_min_width(220.0);
+        let response = widgets::icon_button(ui, widgets::Icon::Layers, true);
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new("presets-menu"));
+        if !open {
+            widgets::toolbar_tooltip(ui, &response, "Presets · Apply or save a style");
+        }
+        widgets::menu_popup_sized(ui, &response, widgets::MENU_W)
+            .id(egui::Id::new("presets-menu"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+            widgets::menu_contents(ui, widgets::MENU_W);
             let list = presets::list();
             let default = presets::default_name();
+            widgets::menu_heading(ui, "Presets");
+            widgets::menu_section(ui, "Apply");
             if list.is_empty() {
-                ui.label(RichText::new("No presets yet").color(pal(ui).secondary));
+                widgets::menu_item_enabled(ui, "No presets yet", false, false);
             }
             for p in &list {
                 let label = if default.as_deref() == Some(p.name.as_str()) { format!("{}  (default)", p.name) } else { p.name.clone() };
-                if ui.button(label).on_hover_text("Apply this style").clicked() {
+                if widgets::menu_item(ui, &label, false).on_hover_text("Apply this style").clicked() {
                     match presets::load(p) {
                         Ok(style) => {
                             self.edit(|d| presets::apply(&mut d.style, &style));
@@ -725,38 +815,47 @@ impl Editor {
                     ui.close();
                 }
             }
-            ui.separator();
-            ui.label(RichText::new("Save current style as").color(pal(ui).secondary));
+            widgets::menu_divider(ui);
+            widgets::menu_section(ui, "Save current style as");
             ui.horizontal(|ui| {
-                let field = ui.add(egui::TextEdit::singleline(&mut self.preset_name).hint_text("Preset name").desired_width(140.0));
+                let save_w = 64.0;
+                let field_w = (ui.available_width() - save_w - theme::ROW_GAP).max(80.0);
+                let field = ui.add(
+                    widgets::singleline_text_edit(&mut self.preset_name)
+                        .hint_text("Preset name")
+                        .desired_width(field_w),
+                );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.add_enabled(!self.preset_name.trim().is_empty(), egui::Button::new("Save")).clicked() || enter)
-                    && !self.preset_name.trim().is_empty()
-                {
+                let save = ui.add_enabled(
+                    !self.preset_name.trim().is_empty(),
+                    egui::Button::new("Save").min_size(vec2(save_w, theme::CONTROL_H)),
+                );
+                if (save.clicked() || enter) && !self.preset_name.trim().is_empty() {
                     match presets::save(&self.preset_name, &self.project.style, Some(&self.package.root)) {
                         Ok(p) => self.status = Some(format!("Saved preset “{}”", p.name)),
                         Err(e) => self.status = Some(format!("Couldn't save preset: {e:#}")),
                     }
                     self.preset_name.clear();
+                    ui.close();
                 }
             });
             if !list.is_empty() {
-                ui.separator();
-                ui.menu_button("Default for new recordings", |ui| {
-                    if ui.selectable_label(default.is_none(), "None").clicked() {
+                widgets::menu_divider(ui);
+                widgets::menu_button(ui, "Default for new recordings", |ui| {
+                    if widgets::menu_item(ui, "None", default.is_none()).clicked() {
                         let _ = presets::set_default(None);
                         ui.close();
                     }
                     for p in &list {
-                        if ui.selectable_label(default.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
+                        if widgets::menu_item(ui, &p.name, default.as_deref() == Some(p.name.as_str())).clicked() {
                             let _ = presets::set_default(Some(&p.name));
                             ui.close();
                         }
                     }
                 });
-                ui.menu_button("Delete preset", |ui| {
+                widgets::menu_button(ui, "Delete preset", |ui| {
                     for p in &list {
-                        if ui.button(&p.name).clicked() {
+                        if widgets::menu_item(ui, &p.name, false).clicked() {
                             if let Err(e) = presets::delete(p) {
                                 self.status = Some(format!("Couldn't delete preset: {e:#}"));
                             }
@@ -768,66 +867,114 @@ impl Editor {
         });
     }
 
-    /// Draw the editor. `back` is set when the user leaves for the library.
-    /// The editor window. `chrome` draws the app-level title-bar controls
-    /// (Back, the title with recent recordings, Record) and collects their
-    /// action.
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, chrome: &mut super::home::Chrome) {
+        super::title_bar(ui, "editor-toolbar")
+            .show(ui, |ui| {
+                super::toolbar_background(ui);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+                    // Center history on the window, independent of the project name.
+                    let bar = ui.available_rect_before_wrap();
+                    let center = bar.center().x - (f32::from(theme::toolbar_left()) - f32::from(theme::TOOLBAR_INSET)) / 2.0;
+                    let pair_width = 2.0 * theme::TOOLBAR_BUTTON + theme::DETAIL_GAP;
+                    let action_gap = 3. * theme::GRID;
+                    let export_w = widgets::primary_tool_button_width(ui, "Export");
+                    let trailing = pair_width + theme::SECTION_GAP + chrome.record_width(ui) + action_gap + export_w;
+                    let edit_x = (center - pair_width / 2.).min(bar.right() - trailing - theme::GROUP_GAP - pair_width);
+                    chrome.navigation(ui, &self.project.name, Some(&self.package.root), edit_x - theme::GROUP_GAP);
+                    ui.add_space((edit_x - ui.cursor().left()).max(0.0));
+                    let undo = widgets::icon_button(ui, widgets::Icon::ArrowRotateLeft, !self.undo.is_empty());
+                    widgets::toolbar_tooltip(ui, &undo, "Undo ⌘Z");
+                    if undo.clicked() {
+                        self.undo();
+                    }
+                    let redo = widgets::icon_button(ui, widgets::Icon::ArrowRotateRight, !self.redo.is_empty());
+                    widgets::toolbar_tooltip(ui, &redo, "Redo ⇧⌘Z");
+                    if redo.clicked() {
+                        self.redo();
+                    }
+                    ui.add_space((ui.available_width() - trailing).max(0.0));
+                    self.presets_menu(ui);
+                    let settings = widgets::icon_button(ui, widgets::Icon::Cog, self.voice.is_none());
+                    widgets::toolbar_tooltip(ui, &settings, "Settings · Mistral API key  ⌘,");
+                    super::key_settings::request_on_click(settings);
+                    widgets::gap_x(ui, theme::SECTION_GAP);
+                    let divider = ui.cursor().left() - theme::SECTION_GAP / 2.;
+                    let y = bar.center().y;
+                    ui.painter().vline(divider, y - 8. ..=y + 8., Stroke::new(1., pal(ui).control_border));
+                    chrome.record_controls(ui);
+                    widgets::gap_x(ui, action_gap);
+                    let export = widgets::primary_tool_button(ui, "Export");
+                    widgets::toolbar_tooltip(ui, &export, "Export… (⌘E)");
+                    if export.clicked() {
+                        self.export.open = true;
+                    }
+                });
+            });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, egui_renderer: &mut egui_wgpu::Renderer, chrome: &mut super::home::Chrome) {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
         let p = pal(ui);
-
-        // Toolbar.
-        egui::Panel::top("editor-toolbar")
-            .exact_size(theme::TOOLBAR_H)
-            .frame(egui::Frame::new().fill(p.window).inner_margin(egui::Margin { left: theme::toolbar_left(), right: 12, top: 0, bottom: 0 }))
-            .show(ui, |ui| {
-                super::toolbar_drag(ui);
-                ui.horizontal_centered(|ui| {
-                    chrome.title_left(ui, &self.project.name, Some(&self.package.root));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::primary(ui, "Export").clicked() {
-                            self.export.open = true;
-                        }
-                        ui.add_space(6.0);
-                        self.presets_menu(ui);
-                        ui.add_space(4.0);
-                        if widgets::icon_button(ui, widgets::Icon::Redo, !self.redo.is_empty()).on_hover_text("Redo ⇧⌘Z").clicked() {
-                            self.redo();
-                        }
-                        if widgets::icon_button(ui, widgets::Icon::Undo, !self.undo.is_empty()).on_hover_text("Undo ⌘Z").clicked() {
-                            self.undo();
-                        }
-                        ui.add_space(10.0);
-                        chrome.record_controls(ui);
-                    });
-                });
-            });
+        self.toolbar(ui, chrome);
 
         // Inspector.
         egui::Panel::right("inspector")
-            .exact_size(320.0)
+            .exact_size(theme::PANEL_W)
             .resizable(false)
-            .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin::symmetric(14, 10)))
+            .frame(egui::Frame::new().fill(p.inspector).inner_margin(widgets::inspector_margin(theme::PANEL_INSET)))
             .show(ui, |ui| {
-                inspector::ui(ui, self);
+                widgets::set_slider_background(ui, p.inspector);
+                widgets::inspector_scroll_style(ui);
+                if self.selection == Selection::None && self.tab == Tab::Teleprompter {
+                    egui::ScrollArea::vertical().id_salt("editor-script")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                        widgets::inspector_content(ui);
+                        chrome.script_panel(ui);
+                    });
+                } else {
+                    inspector::ui(ui, self);
+                }
             });
 
         // Timeline.
+        const SEPARATOR_GAP: f32 = 12.0;
+        const TOOL_INSET: i8 = SEPARATOR_GAP as i8;
         egui::Panel::bottom("timeline")
-            .exact_size(if self.rec.meta.camera.is_some() { 284.0 } else { 236.0 } + timeline::extra_height(self))
-            .frame(egui::Frame::new().fill(p.sidebar).inner_margin(egui::Margin::symmetric(12, 8)))
+            .exact_size(timeline::panel_height(self, SEPARATOR_GAP))
+            .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin {
+                top: TOOL_INSET, bottom: theme::DETAIL_GAP as i8,
+                left: theme::GROUP_GAP as i8, right: theme::GROUP_GAP as i8,
+            }))
             .show(ui, |ui| {
-                self.transport(ui);
-                ui.add_space(4.0);
+                widgets::set_slider_background(ui, p.inspector);
+                super::transport::edits(ui, self);
+                widgets::gap(ui, SEPARATOR_GAP);
+                let r = ui.available_rect_before_wrap();
+                ui.painter().hline(r.expand(theme::GROUP_GAP).x_range(), r.top(), egui::Stroke::new(1., p.separator));
+                ui.add_space(timeline::RULER_GAP);
                 timeline::ui(ui, self);
             });
 
+        if let Some(tab) = super::rail::editor(ui, (self.selection == Selection::None).then_some(self.tab)) {
+            self.selection = Selection::None;
+            self.tab = tab;
+        }
+        let canvas = super::rail::canvas(ui);
+
         // Preview.
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(if ui.visuals().dark_mode { Color32::from_rgb(0x1c, 0x1c, 0x1e) } else { Color32::from_rgb(0xe4, 0xe4, 0xe7) }))
+            .frame(egui::Frame::new().fill(canvas))
             .show(ui, |ui| {
-                let avail = ui.available_rect_before_wrap().shrink(24.0);
+                let stage = ui.available_rect_before_wrap();
+                let mut clock = stage;
+                clock.max.y -= theme::ROW_GAP;
+                clock.min.y = clock.bottom() - super::transport::CLOCK_H;
+                let mut avail = stage.shrink(24.0);
+                avail.max.y = clock.top() - theme::GROUP_GAP;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(clock), |ui| super::transport::playback(ui, self));
                 let aspect = self.preview.output_aspect();
                 let mut size = vec2(avail.width(), avail.width() / aspect);
                 if size.y > avail.height() {
@@ -858,9 +1005,6 @@ impl Editor {
                         self.toggle_play();
                     }
                 }
-                if let Some(s) = &self.status {
-                    ui.painter().text(rect.left_bottom() + vec2(0.0, 14.0), egui::Align2::LEFT_TOP, s, egui::FontId::proportional(11.0), p.secondary);
-                }
                 // Just recorded: a quick way out without touching the editor.
                 if self.fresh && self.export.running.is_none() {
                     let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() - 4.0), vec2(420.0, 40.0));
@@ -870,12 +1014,12 @@ impl Editor {
                             .fill(p.popover)
                             .stroke(Stroke::new(0.5, p.control_border))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .inner_margin(egui::Margin::symmetric(12, theme::DETAIL_GAP as i8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("Recorded {}", fmt_time(self.duration())));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if widgets::icon_button(ui, widgets::Icon::Close, true).on_hover_text("Dismiss").clicked() {
+                                        if widgets::icon_button(ui, widgets::Icon::X, true).on_hover_text("Dismiss").clicked() {
                                             self.fresh = false;
                                         }
                                         if widgets::primary(ui, "Export & copy").on_hover_text("Export with the current settings and put the file on the clipboard").clicked() {
@@ -897,199 +1041,37 @@ impl Editor {
     }
 
     fn pick_zoom_target(&mut self, id: u64, at: egui::Vec2) {
-        // Map the click from output space back to the unzoomed screen.
-        let sizes = self.preview.scene.sizes;
-        let out = egui::vec2(sizes.output.x as f32, sizes.output.y as f32);
-        let px = egui::vec2(at.x * out.x, at.y * out.y);
-        let body = sizes.default_body();
-        let x = ((px.x as f64 - sizes.pad - body.x) / body.w).clamp(0.0, 1.0);
-        let y = ((px.y as f64 - sizes.pad - body.y) / body.h).clamp(0.0, 1.0);
+        let target = self.preview.scene.zoom_target_at_preview(self.playhead, crate::engine::geom::v2(at.x as f64, at.y as f64));
         self.edit(|p| {
             if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
-                z.mode = crate::project::model::ZoomMode::Manual { target: crate::engine::geom::v2(x, y) };
+                z.mode = crate::project::model::ZoomMode::Manual { target };
             }
         });
     }
 
-    fn transport(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let label = if self.is_playing() { "⏸" } else { "▶" };
-            if ui.add(egui::Button::new(RichText::new(label).size(14.0)).min_size(vec2(32.0, 24.0))).on_hover_text("Play/Pause (Space)").clicked() {
-                self.toggle_play();
-            }
-            ui.label(RichText::new(format!("{} / {}", fmt_time(self.playhead), fmt_time(self.duration()))).monospace());
-            if ui.selectable_label(self.looping, "Loop").on_hover_text("Loop playback (L)").clicked() {
-                self.looping = !self.looping;
-            }
-            ui.separator();
-            if ui.button("✂ Split").on_hover_text("Split at playhead (S)").clicked() {
-                self.split();
-            }
-            if ui.button("+ Zoom").on_hover_text("Add zoom at playhead (Z)").clicked() {
-                self.add_zoom();
-            }
-            if ui.button("+ Mask").on_hover_text("Blur, pixelate or highlight a region (M)").clicked() {
-                self.add_mask();
-            }
-            if self.rec.meta.camera.is_some() && ui.button("+ Layout").clicked() {
-                let src = self.source_at_playhead();
-                let dur_src = self.rec.meta.duration_ms;
-                self.edit(|p| {
-                    let id = p.timeline.new_id();
-                    p.timeline.layouts.push(crate::project::model::LayoutRange {
-                        id,
-                        start: src,
-                        end: (src + 3000.0).min(dur_src).max(src),
-                        kind: crate::project::model::LayoutKind::CameraOnly,
-                        ..Default::default()
-                    });
-                });
-            }
-            if ui.add_enabled(self.selection != Selection::None, egui::Button::new("Delete")).clicked() {
-                self.delete_selection();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut self.px_per_sec, 20.0..=400.0).logarithmic(true).show_value(false));
-                widgets::caption(ui, "Zoom");
+    pub(super) fn add_camera_layout(&mut self) {
+        let (start, end) = self.effect_range(self.playhead, 3000.);
+        let mut new_id = 0;
+        self.edit(|p| {
+            let id = p.timeline.new_id();
+            new_id = id;
+            p.timeline.layouts.push(crate::project::model::LayoutRange {
+                id,
+                start,
+                end,
+                kind: crate::project::model::LayoutKind::CameraOnly,
+                ..Default::default()
             });
         });
+        self.selection = Selection::Layout(new_id);
     }
 
     fn export_sheet(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        egui::Window::new("Export")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(380.0, 0.0))
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let mut s = self.project.export;
-                let running = self.export.running.is_some();
-                ui.add_enabled_ui(!running, |ui| {
-                    widgets::row(ui, "Format", |ui| {
-                        let before = s.format;
-                        widgets::segmented(ui, &mut s.format, &[(ExportFormat::Gif, "GIF"), (ExportFormat::Mp4, "MP4")]);
-                        if s.format != before {
-                            s = if s.format == ExportFormat::Gif { ExportSettings::gif_default() } else { ExportSettings::default() };
-                        }
-                    });
-                    let (heights, fpss): (&[u32], &[u32]) = match s.format {
-                        ExportFormat::Mp4 => (&ExportSettings::MP4_HEIGHTS, &ExportSettings::MP4_FPS),
-                        ExportFormat::Gif => (&ExportSettings::GIF_HEIGHTS, &ExportSettings::GIF_FPS),
-                    };
-                    widgets::row(ui, "Resolution", |ui| {
-                        egui::ComboBox::from_id_salt("res").selected_text(res_label(s.height)).show_ui(ui, |ui| {
-                            for h in heights {
-                                ui.selectable_value(&mut s.height, *h, res_label(*h));
-                            }
-                        });
-                    });
-                    widgets::row(ui, "Frame rate", |ui| {
-                        egui::ComboBox::from_id_salt("fps").selected_text(format!("{} fps", s.fps)).show_ui(ui, |ui| {
-                            for f in fpss {
-                                ui.selectable_value(&mut s.fps, *f, format!("{f} fps"));
-                            }
-                        });
-                    });
-                    widgets::row(ui, "Quality", |ui| {
-                        egui::ComboBox::from_id_salt("q").selected_text(s.quality.label()).show_ui(ui, |ui| {
-                            let qs: &[Quality] = if s.format == ExportFormat::Gif { &[Quality::Studio, Quality::Social] } else { &Quality::ALL };
-                            for q in qs {
-                                ui.selectable_value(&mut s.quality, *q, q.label());
-                            }
-                        });
-                    });
-                    if s.format == ExportFormat::Mp4 {
-                        widgets::row(ui, "Codec", |ui| {
-                            widgets::segmented(ui, &mut s.codec, &[(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::Prores, "ProRes")]);
-                        });
-                        let fits = s.fits_size();
-                        let mut fit = s.target_mb.is_some();
-                        if fits && widgets::toggle_row(ui, "Fit to file size", &mut fit) {
-                            s.target_mb = fit.then_some(10);
-                        }
-                        if let Some(mb) = s.target_mb.as_mut().filter(|_| fits) {
-                            widgets::row(ui, "Target size", |ui| {
-                                ui.add(egui::DragValue::new(mb).range(1..=4000).suffix(" MB"));
-                            });
-                        }
-                    } else {
-                        widgets::toggle_row(ui, "Loop", &mut s.gif_loop);
-                    }
-                    let (rw, rh) = self.preview.scene.sizes.render_size(s.height);
-                    let (w, h) = crate::export::output_size(&self.preview.scene.sizes, &s);
-                    let secs = self.duration() / 1000.0;
-                    let mb = s.estimate_mb(w, h, secs);
-                    widgets::caption(ui, &format!("{w}×{h} • {:.1} s • about {:.0} MB", secs, mb.max(0.1)));
-                    if s.format == ExportFormat::Mp4 && s.codec_for(rw, rh) != s.codec {
-                        widgets::caption(ui, "HEVC at this size (H.264 stops at 4096×2304)");
-                    }
-                    if (w, h) != (rw, rh) {
-                        widgets::caption(ui, &format!("This Mac's video encoder can't take {rw}×{rh}, so it exports at {w}×{h}"));
-                    }
-                });
-                if s != self.project.export {
-                    let mut d = self.project.clone();
-                    d.export = s;
-                    self.commit(d);
-                }
-                ui.add_space(8.0);
-                if let Some(run) = &self.export.running {
-                    let f = run.progress();
-                    ui.add(egui::ProgressBar::new(f as f32).show_percentage());
-                    let el = run.started.elapsed().as_secs_f64();
-                    if f > 0.02 {
-                        widgets::caption(ui, &format!("{:.0} s left", el / f - el));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        run.cancel.store(true, Ordering::SeqCst);
-                    }
-                } else {
-                    match &self.export.result {
-                        Some(Ok((path, stats))) => {
-                            ui.label(RichText::new("✓ Exported").color(Color32::from_rgb(52, 199, 89)));
-                            widgets::caption(ui, &format!(
-                                "{} • {}×{} • {:.1} MB • {:.1}× real time",
-                                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                                stats.width,
-                                stats.height,
-                                stats.bytes as f64 / 1e6,
-                                stats.speed()
-                            ));
-                            let path = path.clone();
-                            ui.horizontal(|ui| {
-                                if ui.button("Show in Finder").clicked() {
-                                    super::macos::reveal(&path);
-                                }
-                                if ui.button("Copy").on_hover_text("Copy the file to the clipboard").clicked() {
-                                    super::macos::copy_file(&path);
-                                }
-                                if ui.button("Open").clicked() {
-                                    super::macos::open(&path);
-                                }
-                            });
-                        }
-                        Some(Err(e)) => {
-                            ui.colored_label(Color32::from_rgb(255, 69, 58), e);
-                        }
-                        None => {}
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::primary(ui, "Export").clicked() {
-                            self.start_export();
-                        }
-                    });
-                }
-                let _ = Stroke::NONE;
-            });
-        if !open && self.export.running.is_none() {
-            self.export.open = false;
-        }
+        super::export_dialog::show(ctx, self);
     }
 }
 
-fn res_label(h: u32) -> String {
+pub(crate) fn res_label(h: u32) -> String {
     match h {
         ExportSettings::NATIVE => "Native".into(),
         2160 => "4K".into(),

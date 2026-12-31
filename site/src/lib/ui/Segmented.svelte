@@ -1,5 +1,5 @@
 <script lang="ts">
-	/** Glide's segmented control. `accent` fills the selected segment with blue, as in recording setup. */
+	/** Glide's segmented control with an optional accent for the selected segment. */
 	let {
 		items,
 		selected,
@@ -9,9 +9,9 @@
 	}: { items: readonly string[]; selected: number; pressed?: number; accent?: boolean; stretch?: boolean } = $props();
 </script>
 
-<div class={['segmented', { accent, stretch }]}>
+<div class={['segmented', { accent, stretch, body: stretch && items.length < 4 }]}>
 	{#each items as item, i (item)}
-		<span class={{ on: i === selected, pressed: i === pressed }}>{item}</span>
+		<span class={{ on: i === selected, pressed: i === pressed }} data-target={item.toLowerCase()}>{item}</span>
 	{/each}
 </div>
 
@@ -19,7 +19,9 @@
 	.segmented {
 		display: inline-flex;
 		flex-shrink: 0;
+		align-items: stretch;
 		gap: 2px;
+		height: var(--control-height, 30px);
 		padding: 2px;
 		border-radius: 7px;
 		background: var(--field);
@@ -36,15 +38,22 @@
 	}
 
 	span {
+		display: flex;
+		align-items: center;
+		justify-content: center;
 		padding: 2px 8px;
 		border-radius: 5px;
 		color: var(--text);
-		font-size: 12px;
-		line-height: 15px;
+		font-size: var(--caption-size, 11px);
+		line-height: 16px;
 		white-space: nowrap;
 		transition:
 			background-color 0.15s,
 			color 0.15s;
+	}
+
+	.body span {
+		font-size: var(--body-size, 13px);
 	}
 
 	.on {
@@ -54,7 +63,7 @@
 
 	.accent .on {
 		background: var(--accent);
-		color: #fff;
+		color: var(--on-accent);
 	}
 
 	.pressed {

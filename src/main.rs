@@ -140,11 +140,17 @@ enum Cmd {
         project: Option<PathBuf>,
         #[arg(long)]
         tab: Option<String>,
-        /// Select the first zoom, mask or slice.
-        #[arg(long, value_parser = ["zoom", "mask", "slice"])]
+        /// Select the first zoom, mask, slice, voice-over or speech cut.
+        #[arg(long, value_parser = ["zoom", "mask", "slice", "voiceover", "cut"])]
         select: Option<String>,
         #[arg(long)]
         export_sheet: bool,
+        /// Preview an export dialog state without running a job.
+        #[arg(long, value_parser = ["settings", "gif", "fit", "prores", "progress", "done", "error"])]
+        export_state: Option<String>,
+        /// Preview a credential-free Mistral key dialog state.
+        #[arg(long, value_parser = ["empty", "saved", "success", "override", "replace", "remove", "error"])]
+        key_settings: Option<String>,
         /// Show the just-recorded banner.
         #[arg(long)]
         fresh: bool,
@@ -155,9 +161,24 @@ enum Cmd {
         /// Home: show the Window source with the first window chosen.
         #[arg(long)]
         window: bool,
-        /// Also draw the recent-recordings popover.
+        /// Also draw the recordings menu under its toolbar button.
         #[arg(long)]
         recents: bool,
+        /// Draw the recording source and capture menu.
+        #[arg(long)]
+        record_options: bool,
+        /// Open one menu, submenu, context menu, picker or combo list for review.
+        #[arg(long, hide = true)]
+        menu: Option<String>,
+        /// Render one transport state without the rest of the editor.
+        #[arg(long, value_parser = ["idle", "hover", "pressed", "selected", "focus", "disabled", "playing"])]
+        transport_state: Option<String>,
+        /// Render the crop box-model prototype without the rest of the editor.
+        #[arg(long, value_parser = ["zero", "custom", "extreme", "left"])]
+        crop_box: Option<String>,
+        /// Render the interactive shadow control without the rest of the editor.
+        #[arg(long, value_parser = ["default", "zero", "custom", "far"])]
+        shadow_control: Option<String>,
         /// Start view: show a live preview (display or synthetic).
         #[arg(long, value_parser = ["display", "synthetic"])]
         live: Option<String>,
@@ -185,6 +206,40 @@ enum Cmd {
         width: u32,
         #[arg(long, default_value_t = 1500)]
         height: u32,
+    },
+    /// Remove fillers and save reviewable speech edits. Sends narration to Mistral.
+    Clean {
+        project: PathBuf,
+        /// Selection model (defaults to Mistral 5 Nano).
+        #[arg(long, conflicts_with_all = ["restore","transcript"])]
+        model: Option<String>,
+        /// Add word timings to existing speech cuts from the local cache only.
+        #[arg(long, conflicts_with = "restore")]
+        transcript: bool,
+        /// Restore the remaining speech cuts locally.
+        #[arg(long)]
+        restore: bool,
+        /// Undo existing speech cuts and analyze the audio again from scratch.
+        #[arg(long, conflicts_with_all = ["restore", "transcript"])]
+        force: bool,
+    },
+    /// Upload narration to Mistral and list possible cuts without editing.
+    Fillers {
+        project: PathBuf,
+        #[arg(long, required = true)]
+        dry_run: bool,
+        /// Select word deletions from a Voxtral Mini transcript.
+        #[arg(long)]
+        select: bool,
+        /// Align selected words locally and simulate the timeline edits.
+        #[arg(long)]
+        align: bool,
+        /// With --align: undo existing speech cuts and analyze again from scratch.
+        #[arg(long, requires = "align")]
+        force: bool,
+        /// Override the selection model (implies --select).
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Transcribe a project's microphone track into captions.
     Transcribe {
@@ -287,22 +342,33 @@ fn main() -> Result<()> {
             println!("{}", output.display());
             Ok(())
         }
-        Some(Cmd::Snapshot { project, tab, select, export_sheet, fresh, light, at, window, recents, live, output }) => {
+        Some(Cmd::Snapshot { project, tab, select, export_sheet, export_state, key_settings, fresh, light, at, window, recents, record_options, menu, transport_state, crop_box, shadow_control, live, output }) => {
             use glide::app::editor::Tab;
             let tab = tab.map(|t| {
-                Tab::ALL.iter().find(|(_, n)| n.eq_ignore_ascii_case(&t)).map(|(t, _)| *t).expect("unknown tab")
+                match t.to_ascii_lowercase().as_str() {
+                    "background" => Tab::Background,
+                    "keys" => Tab::Shortcuts,
+                    name => Tab::ALL.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(t, _)| *t).expect("unknown tab"),
+                }
             });
             let shot = glide::app::snapshot::Shot {
                 project: project.as_deref(),
                 tab,
                 select,
                 export_sheet,
+                export_state,
+                key_settings,
                 fresh,
                 dark: !light,
                 playhead_ms: at * 1000.0,
                 size: (1320.0, 840.0),
                 window,
                 recents,
+                record_options,
+                menu,
+                transport_state,
+                crop_box,
+                shadow_control,
                 live,
             };
             glide::app::snapshot::render(&shot, &output)?;
@@ -380,6 +446,33 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Clean { project, model, restore, transcript, force }) => {
+            clean(&Package::new(project), model.as_deref(), restore, transcript, force)
+        }
+        Some(Cmd::Fillers { project, dry_run, select, align, force, model }) => {
+            if !dry_run {
+                bail!("fillers requires --dry-run");
+            }
+            let selector = model.as_deref().or(select.then_some(glide::fillers::DEFAULT_SELECTOR));
+            if align {
+                let pkg = Package::new(project);
+                let base = pkg.load_project()?;
+                let model = selector.unwrap_or(glide::fillers::DEFAULT_SELECTOR);
+                let draft = if force {
+                    glide::fillers::reanalyze(&pkg, &base, model, &|| false)?
+                } else {
+                    glide::fillers::prepare(&pkg, &base, model)?
+                };
+                for (voice, cut) in &draft.cuts {
+                    let label = voice.map_or_else(|| "microphone".to_string(), |id| format!("voice-over {id}"));
+                    println!("{label} {:.3}..{:.3}  {:?}", cut.start/1000., cut.end/1000., cut.words);
+                }
+                for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
+                println!("{} cuts, saves {:.3} s of narration (dry run)", draft.cuts.len(), draft.saved_ms / 1000.);
+                return Ok(());
+            }
+            glide::fillers::report(&Package::new(project), selector)
+        }
         Some(Cmd::Transcribe { project, engine }) => {
             let engine = glide::transcribe::Engine::parse(&engine).ok_or_else(|| anyhow::anyhow!("unknown engine {engine:?}"))?;
             let t0 = Instant::now();
@@ -390,6 +483,70 @@ fn main() -> Result<()> {
         }
         None => glide::app::run(None),
     }
+}
+
+fn clean(
+    pkg: &Package,
+    model: Option<&str>,
+    restore: bool,
+    transcript: bool,
+    force: bool,
+) -> Result<()> {
+    use glide::engine::cleanup::review;
+    let base = pkg.load_project()?;
+    let mut edited = if transcript {
+        if !base.timeline.speech_tracks.is_empty() {
+            println!("Transcript already saved.");
+            return Ok(());
+        }
+        glide::fillers::load_transcript(pkg, &base, &|| false)?.project
+    } else if restore {
+        let mut draft = base.clone();
+        let duration = pkg.load_recording()?.meta.duration_ms;
+        if draft.timeline.speech.is_empty() {
+            println!("No speech cuts to restore.");
+            return Ok(());
+        }
+        review::restore_all(&mut draft.timeline, duration)?;
+        draft
+    } else {
+        if !force && !base.timeline.speech.is_empty() {
+            println!(
+                "Already cleaned: {}. Use --force to re-analyze from scratch.",
+                review::summary(&base.timeline)
+            );
+            return Ok(());
+        }
+        if !force && model.is_none() && glide::engine::cleanup::transcript::covers_narration(&base.timeline) {
+            let mut draft = base.clone();
+            let duration = pkg.load_recording()?.meta.duration_ms;
+            if glide::engine::cleanup::transcript::reapply(&mut draft.timeline, duration) == 0 {
+                println!("No saved cuts available.");
+                return Ok(());
+            }
+            draft
+        } else {
+            let model = model.unwrap_or(glide::fillers::DEFAULT_SELECTOR);
+            let draft = if force {
+                glide::fillers::reanalyze(pkg, &base, model, &|| false)?
+            } else {
+                glide::fillers::prepare(pkg, &base, model)?
+            };
+            for warning in draft.skipped { eprintln!("Skipped: {warning}"); }
+            draft.project
+        }
+    };
+    if pkg.load_project()? != base {
+        bail!("Project changed during cleanup. Close the editor and retry.");
+    }
+    edited.updated_ms = glide::recorder::now_ms();
+    pkg.save_project(&edited)?;
+    if restore {
+        println!("Restored {} speech cuts.", base.timeline.speech.len());
+    } else {
+        println!("{}", review::summary(&edited.timeline));
+    }
+    Ok(())
 }
 
 type Loaded = (glide::project::model::Project, glide::project::recording::Recording, Option<PathBuf>);

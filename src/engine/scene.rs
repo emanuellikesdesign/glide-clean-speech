@@ -14,8 +14,8 @@ use super::sizes::Sizes;
 use super::spring::SpringConfig;
 use super::timemap::TimeMap;
 use super::zoom;
-use crate::project::model::{ClickEffect, Color, LayoutKind, MaskKind, Project, Shadow};
-use crate::project::recording::Recording;
+use crate::project::model::{CameraShape, ClickEffect, Color, LayoutKind, MaskKind, Project, Shadow};
+use crate::project::recording::{Recording, Word};
 
 /// Directional or radial blur for a moving layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -86,7 +86,7 @@ pub struct CameraLayer {
     /// Border width in output pixels and its colour.
     pub border: f64,
     pub border_color: [f32; 4],
-    pub shadow: bool,
+    pub shadow: Option<Shadow>,
     pub alpha: f64,
     pub blur: f64,
     pub mirror: bool,
@@ -172,13 +172,20 @@ impl Anim {
     }
 }
 
+enum CaptionLines {
+    /// Legacy caption files use source-recording time.
+    Source(Vec<Line>),
+    /// Voxtral tracks are already projected onto the edited playback timeline.
+    Playback(Vec<Line>),
+}
+
 pub struct Scene {
     pub project: Project,
     pub sizes: Sizes,
     pub map: TimeMap,
     events: Events,
     badges: Vec<Badge>,
-    lines: Vec<Line>,
+    lines: CaptionLines,
     camera_video: Option<Vec2>,
     has_cursor: bool,
     duration: f64,
@@ -187,16 +194,43 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Inspector coordinates are relative to the cropped screen, as in manual zooms.
+    pub fn zoom_target(&self, zoom: &crate::project::model::Zoom, source_ms: f64) -> Vec2 {
+        use crate::project::model::ZoomMode;
+        let crop = self.sizes.crop;
+        let point = match zoom.mode {
+            ZoomMode::Manual { target } => return target,
+            ZoomMode::Auto => zoom::auto_focus(zoom, &self.events, &self.sizes, source_ms),
+            ZoomMode::FollowMouse => Self::cursor_model(&self.events, &self.project, &self.map, self.duration).target(source_ms),
+        };
+        (point.unwrap_or_else(|| crop.center()) - crop.min()).div(crop.size()).clamp(0., 1.)
+    }
+
     pub fn new(project: Project, rec: &Recording, fps: f64) -> Self {
         let (w, h) = rec.screen_size();
         let sizes = Sizes::new(&project.style, v2(w, h));
         let map = TimeMap::new(&project.timeline.slices, rec.meta.duration_ms);
+        let lines = if project.timeline.speech_tracks.is_empty() {
+            CaptionLines::Source(captions::lines(&rec.transcript))
+        } else {
+            let mut words = Vec::new();
+            for track in &project.timeline.speech_tracks {
+                words.extend(
+                    super::cleanup::transcript::visible(&project.timeline, track, &map)
+                        .into_iter()
+                        .filter(|word| word.removed.is_none())
+                        .map(|word| Word { text: word.text.to_owned(), start: word.start, end: word.end }),
+                );
+            }
+            words.sort_by(|a, b| a.start.total_cmp(&b.start));
+            CaptionLines::Playback(captions::lines(&words))
+        };
         Scene {
             sizes,
             map,
             events: Events::new(rec.mouse.clone()),
             badges: keys::badges(&rec.keys, project.style.shortcuts.single_keys),
-            lines: captions::lines(&rec.transcript),
+            lines,
             camera_video: rec.meta.camera.as_ref().map(|c| v2(c.width as f64, c.height as f64)),
             has_cursor: !rec.mouse.is_empty(),
             duration: rec.meta.duration_ms,
@@ -228,16 +262,24 @@ impl Scene {
         (playback_ms * self.fps / 1000.0).round() as i64
     }
 
+    fn cursor_model<'a>(events: &'a Events, project: &'a Project, map: &TimeMap, duration: f64) -> CursorModel<'a> {
+        CursorModel {
+            events,
+            style: &project.style.cursor,
+            slices: &project.timeline.slices,
+            source_start: map.source_start(),
+            source_end: map.source_end().min(duration),
+        }
+    }
+
+    pub fn cursor_image_at(&self, source_ms: f64) -> u32 {
+        Events::last_at(&self.events.all, source_ms).map_or(0, |event| event.cursor)
+    }
+
     fn screen_values(&mut self, f: i64) -> Vec<f64> {
         let (map, sizes, tl, events) = (&self.map, &self.sizes, &self.project.timeline, &self.events);
         let spring = self.project.style.screen_spring;
-        let cm = CursorModel {
-            events,
-            style: &self.project.style.cursor,
-            slices: &tl.slices,
-            source_start: map.source_start(),
-            source_end: map.source_end().min(self.duration),
-        };
+        let cm = Self::cursor_model(events, &self.project, map, self.duration);
         self.anim.screen.values_at(f, |pb| {
             let src = map.to_source(pb);
             let focus = zoom::focus_at(tl, events, sizes, src, cm.target(src));
@@ -248,13 +290,7 @@ impl Scene {
 
     fn cursor_values(&mut self, f: i64) -> Vec<f64> {
         let map = &self.map;
-        let cm = CursorModel {
-            events: &self.events,
-            style: &self.project.style.cursor,
-            slices: &self.project.timeline.slices,
-            source_start: map.source_start(),
-            source_end: map.source_end().min(self.duration),
-        };
+        let cm = Self::cursor_model(&self.events, &self.project, map, self.duration);
         self.anim.cursor.values_at(f, |pb| {
             let src = map.to_source(pb);
             let p = cm.target(src).unwrap_or_default();
@@ -269,6 +305,12 @@ impl Scene {
         let pad = Vec2::splat(self.sizes.pad);
         let min = pad + body.min() + v2(v[1], v[2]);
         (Rect::from_min_size(min, body.size() * v[0]).scale_about_origin(k), v[0])
+    }
+
+    pub fn zoom_target_at_preview(&mut self, playback_ms: f64, at: Vec2) -> Vec2 {
+        let window = self.window_rect(self.frame_index(playback_ms), 1.).0;
+        let point = self.output_to_screen(at.mul(self.sizes.output), window);
+        (point - self.sizes.crop.min()).div(self.sizes.crop.size()).clamp(0., 1.)
     }
 
     /// Map an output-pixel point back to screen-video pixels given the window rect.
@@ -369,7 +411,7 @@ impl Scene {
                 }
                 _ => Vec2::ZERO,
             };
-            let image = Events::last_at(&self.events.all, src).map_or(0, |e| e.cursor);
+            let image = self.cursor_image_at(src);
             // A cursor outside the cropped screen isn't shown.
             let visible = screen_rect.inset(-2.0).contains(pos);
             cursor = Some(CursorLayer {
@@ -434,16 +476,28 @@ impl Scene {
                 Target::new(if shown { vec![1.0, 0.0] } else { vec![0.0, 10.0] }, SpringConfig::FADE)
             });
             let r = Rect::new(b[0], b[1], b[2], b[3]).scale_about_origin(k);
-            let aspect = camera::aspect(&cs, video);
-            let uv = centre_crop(video.aspect(), aspect);
+            let target_aspect = camera::aspect(&cs, video);
+            // Neutral and non-rounded bubbles keep the legacy target crop.
+            // Once rounded dimensions are customised, crop to the actual
+            // animated rectangle so the image does not stretch during springs.
+            let uv_aspect = if (cs.legacy_dimensions || cs.shape == CameraShape::Rounded)
+                && (cs.width != 1.0 || cs.height != 1.0)
+                && r.w > 0.0
+                && r.h > 0.0
+            {
+                r.size().aspect()
+            } else {
+                target_aspect
+            };
+            let uv = centre_crop(video.aspect(), uv_aspect);
             if vis[0] > 0.002 {
                 cam = Some(CameraLayer {
                     rect: r,
                     radius: cs.radius(r.w, r.h),
                     squircle: cs.squircle_exponent(),
-                    border: cs.border_px(size.y),
+                    border: cs.border_px(size.y, r.w.min(r.h)),
                     border_color: cs.border_color.to_f32(),
-                    shadow: cs.shadow,
+                    shadow: cs.shadow.then_some(if style.legacy_shadows { style.shadow } else { cs.shadow_settings }),
                     alpha: vis[0].clamp(0.0, 1.0),
                     blur: vis[1].max(0.0) * k,
                     mirror: cs.mirror,
@@ -463,7 +517,7 @@ impl Scene {
                     squircle: 0.0,
                     border: 0.0,
                     border_color: [0.0; 4],
-                    shadow: false,
+                    shadow: None,
                     alpha: full[0].clamp(0.0, 1.0),
                     blur: full[1].max(0.0) * k,
                     mirror: cs.mirror,
@@ -476,8 +530,12 @@ impl Scene {
         // Overlays.
         let mut texts = vec![];
         let base_font = (size.y * 0.05).min(size.x * 0.07);
+        let caption = match &self.lines {
+            CaptionLines::Source(lines) => captions::line_at(lines, src),
+            CaptionLines::Playback(lines) => captions::line_at(lines, pb),
+        };
         if style.captions.show
-            && let Some(line) = captions::line_at(&self.lines, src)
+            && let Some(line) = caption
         {
             let text = line.text();
             texts.push(TextLayer {
@@ -598,7 +656,7 @@ pub fn centre_crop(from: f64, to: f64) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::model::Zoom;
+    use crate::project::model::{Phrase, SpeechMark, SpeechTrack, Zoom};
     use crate::project::recording::{MouseEvent, MouseKind, RecordingMeta, VideoTrack};
 
     fn recording() -> Recording {
@@ -619,6 +677,91 @@ mod tests {
             mouse,
             ..Default::default()
         }
+    }
+
+    fn caption_word(start: f64, end: f64, text: &str) -> Word {
+        Word { start, end, text: text.into() }
+    }
+
+    #[test]
+    fn voxtral_tracks_drive_captions_and_override_legacy_transcripts() {
+        let mut rec = recording();
+        rec.transcript = vec![caption_word(0.0, 5_000.0, "Legacy")];
+        let mut project = Project::default();
+        project.timeline.speech_tracks.push(std::sync::Arc::new(SpeechTrack {
+            voice_id: None,
+            file: "voice.wav".into(),
+            words: vec![caption_word(0.0, 1_500.0, "Voxtral"), caption_word(1_500.0, 3_000.0, "captions")],
+            phrases: vec![],
+        }));
+        let mut scene = Scene::new(project, &rec, 60.0);
+        let texts = scene.frame(1_000.0, 1080.0).texts;
+        assert!(texts.iter().any(|layer| layer.text.contains("Voxtral captions")), "{texts:?}");
+        assert!(!texts.iter().any(|layer| layer.text.contains("Legacy")));
+    }
+
+    #[test]
+    fn legacy_transcript_remains_the_caption_fallback() {
+        let mut rec = recording();
+        rec.transcript = vec![caption_word(0.0, 5_000.0, "Legacy captions")];
+        let mut scene = Scene::new(Project::default(), &rec, 60.0);
+        let texts = scene.frame(1_000.0, 1080.0).texts;
+        assert!(texts.iter().any(|layer| layer.text.contains("Legacy captions")), "{texts:?}");
+    }
+
+    #[test]
+    fn removed_filler_words_stay_out_of_voxtral_captions() {
+        let rec = recording();
+        let mark = SpeechMark { voice_id: None, start: 1_000.0, end: 2_000.0, words: "um".into() };
+        let mut project = Project::default();
+        project.timeline.speech.push(mark.clone());
+        project.timeline.speech_tracks.push(std::sync::Arc::new(SpeechTrack {
+            voice_id: None,
+            file: "voice.wav".into(),
+            words: vec![
+                caption_word(0.0, 1_000.0, "Keep"),
+                caption_word(1_000.0, 2_000.0, "um"),
+                caption_word(2_000.0, 3_000.0, "Later"),
+            ],
+            phrases: vec![Phrase { range: 1..2, mark }],
+        }));
+        let mut scene = Scene::new(project, &rec, 60.0);
+        for at in [500.0, 1_500.0, 2_500.0] {
+            let texts = scene.frame(at, 1080.0).texts;
+            assert!(!texts.iter().any(|layer| layer.text.split_whitespace().any(|word| word == "um")), "{at}: {texts:?}");
+        }
+        assert!(scene.frame(2_500.0, 1080.0).texts.iter().any(|layer| layer.text.contains("Later")));
+    }
+
+    #[test]
+    fn camera_shadow_is_independent_and_survives_disabling() {
+        let mut rec = recording();
+        rec.meta.camera = Some(rec.meta.screen.clone());
+        let mut p = Project::default();
+        p.style.shadow.intensity = 0.0;
+        let settings = Shadow { angle: 225.0, distance: 70.0, intensity: 0.45, blur: 60.0 };
+        p.style.camera.shadow_settings = settings;
+        p.style.camera.shadow = false;
+        let mut saved: Project = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        let frame = Scene::new(saved.clone(), &rec, 60.0).frame(500.0, 1080.0);
+        assert_eq!(frame.camera.unwrap().shadow, None);
+        saved.style.camera.shadow = true;
+        let frame = Scene::new(saved, &rec, 60.0).frame(500.0, 1080.0);
+        assert_eq!(frame.camera.unwrap().shadow, Some(settings));
+        assert_eq!(frame.window.shadow.intensity, 0.0);
+    }
+
+    #[test]
+    fn rounded_camera_uv_tracks_custom_bubble_aspect() {
+        let mut rec = recording();
+        rec.meta.camera = Some(rec.meta.screen.clone());
+        let mut project = Project::default();
+        project.style.camera.width = 1.5;
+        project.style.camera.height = 0.75;
+        let frame = Scene::new(project, &rec, 60.0).frame(500.0, 1080.0);
+        let camera = frame.camera.unwrap();
+        let expected = centre_crop(rec.meta.screen.width as f64 / rec.meta.screen.height as f64, camera.rect.size().aspect());
+        assert_eq!(camera.uv, expected);
     }
 
     #[test]
@@ -643,6 +786,36 @@ mod tests {
         let mut s = Scene::new(p, &rec, 60.0);
         let f = s.frame(2600.0, 1080.0);
         assert!(f.window.blur.zoom > 0.0 || f.window.blur.velocity.length() > 0.0);
+    }
+
+    #[test]
+    fn zoom_focus_tracks_loop_and_inset_preview_clicks() {
+        let mut project = Project::default();
+        project.style.inset.padding = 40.;
+        project.style.cursor.loop_ms = Some(1000.);
+        let mut scene = Scene::new(project, &recording(), 60.);
+        let zoom = crate::project::model::Zoom { mode: crate::project::model::ZoomMode::FollowMouse, ..Default::default() };
+        assert_eq!(scene.zoom_target(&zoom, 9500.), scene.zoom_target(&zoom, 0.));
+        let target = v2(0.13, 0.82);
+        let window = scene.frame(0., scene.sizes.output.y).window.rect;
+        let at = scene.screen_to_output(scene.sizes.crop.at(target), window).div(scene.sizes.output);
+        let got = scene.zoom_target_at_preview(0., at);
+        assert!((got.x - target.x).abs() < 1e-8 && (got.y - target.y).abs() < 1e-8);
+    }
+
+    #[test]
+    fn cursor_image_tracks_the_playhead_in_both_directions() {
+        let mut rec = recording();
+        for event in &mut rec.mouse {
+            if event.t >= 500.0 {
+                event.cursor = 7;
+            }
+        }
+        let mut scene = Scene::new(Project::default(), &rec, 60.0);
+        for (ms, expected) in [(0.0, 0), (1000.0, 7), (100.0, 0)] {
+            assert_eq!(scene.cursor_image_at(ms), expected);
+            assert_eq!(scene.frame(ms, 1080.0).cursor.unwrap().image, expected);
+        }
     }
 
     #[test]

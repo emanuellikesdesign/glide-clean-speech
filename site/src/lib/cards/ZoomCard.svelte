@@ -40,7 +40,7 @@
 			<Canvas
 				width={440}
 				height={300}
-				wallpaper="ocean"
+				gradient="lavender"
 				padding={11}
 				zoom={camera.zoom}
 				level={camera.level}

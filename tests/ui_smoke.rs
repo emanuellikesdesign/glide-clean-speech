@@ -15,7 +15,7 @@ fn frame(ctx: &egui::Context, t: f64, f: impl FnMut(&mut egui::Ui)) {
         time: Some(t),
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, f);
+    ctx.run_ui(input, f).textures_delta.clear();
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn editor_and_home_render_every_panel() {
     let mut thumbs = Thumbs::default();
     let projects = home::scan_projects(&dir);
     assert_eq!(projects.len(), 1);
-    // The editor's frame: its title bar draws Back, the title (recents) and
+    // The editor's frame: its title bar draws Back, the title, Recordings and
     // the record controls from the app's settings.
     let mut actions = vec![];
     let mut editor_frame = |ed: &mut Editor, t: f64| {
@@ -125,7 +125,7 @@ fn editor_and_home_render_every_panel() {
     let root = ed.package.root.clone();
 
     // Start view (no recording open) with this folder as the library, every
-    // source, the recents popover and the permission note.
+    // source, the recordings menu and the permission note.
     // With and without live preview textures (source and camera) and meters.
     let tex = ctx.load_texture("live", egui::ColorImage::new([64, 40], vec![egui::Color32::DARK_GRAY; 64 * 40]), egui::TextureOptions::LINEAR);
     for (source, live) in [
@@ -144,11 +144,18 @@ fn editor_and_home_render_every_panel() {
             note: live.is_none().then(|| "Choose a window to see it here.".into()),
             covered: None,
         };
-        for _ in 0..2 {
+        let mut needs_fallback = source == home::SourceKind::Device && !cfg!(feature = "ios-capture");
+        for mut script in [false, false, true, true] {
             t += 0.016;
             frame(&ctx, t, |ui| {
-                let a = home::start_view(ui, &mut settings, &mut devices, &projects, &mut thumbs, Some("permission note"), &live);
-                assert!(matches!(a, home::Action::None));
+                let a = home::start_view(ui, &mut settings, &mut devices, &projects, &mut thumbs, Some("permission note"), &live, &mut script);
+                if needs_fallback {
+                    assert!(matches!(a, home::Action::SaveSettings));
+                    assert_eq!(settings.source, home::SourceKind::Display);
+                    needs_fallback = false;
+                } else {
+                    assert!(matches!(a, home::Action::None));
+                }
             });
         }
     }

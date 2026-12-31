@@ -16,7 +16,7 @@
 <div class="card-visual app" {@attach clock.observe}>
 	<Fit width={506} height={304}>
 		<div class="canvas">
-			<Canvas width={340} height={250} wallpaper="lagoon" padding={9} resolution={[480, 320]} />
+			<Canvas width={340} height={250} gradient="peach" padding={9} />
 		</div>
 		<div class="sheet">
 			<ExportSheet
@@ -50,7 +50,7 @@
 		position: absolute;
 		top: 12px;
 		right: 18px;
-		transform: scale(0.72);
+		transform: scale(0.6);
 		transform-origin: 100% 0;
 	}
 </style>

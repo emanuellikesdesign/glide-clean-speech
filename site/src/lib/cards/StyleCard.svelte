@@ -4,17 +4,18 @@
 	import Canvas from '#lib/ui/Canvas.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
-	import Swatches from '#lib/ui/Swatches.svelte';
-	import type { WallpaperId } from '#lib/ui/wallpaper.js';
+	import GradientSwatches from '#lib/ui/GradientSwatches.svelte';
+	import type { GradientId } from '#lib/ui/gradient.js';
 	import Fit from './Fit.svelte';
 
-	const LOOKS: { wallpaper: WallpaperId; padding: number; roundness: number }[] = [
-		{ wallpaper: 'grape', padding: 13, roundness: 26 },
-		{ wallpaper: 'ocean', padding: 8, roundness: 16 },
-		{ wallpaper: 'lagoon', padding: 16, roundness: 36 },
-		{ wallpaper: 'aurora', padding: 11, roundness: 22 },
-		{ wallpaper: 'graphite', padding: 6, roundness: 12 },
-		{ wallpaper: 'mint', padding: 14, roundness: 30 }
+	const LOOKS: { gradient: GradientId; padding: number; roundness: number }[] = [
+		{ gradient: 'lavender', padding: 13, roundness: 26 },
+		{ gradient: 'candy', padding: 8, roundness: 16 },
+		{ gradient: 'sunset', padding: 16, roundness: 36 },
+		{ gradient: 'peach', padding: 11, roundness: 22 },
+		{ gradient: 'slate', padding: 6, roundness: 12 },
+		{ gradient: 'lime', padding: 14, roundness: 30 },
+		{ gradient: 'citrus', padding: 10, roundness: 18 }
 	];
 	const STEP = 1700;
 
@@ -35,19 +36,18 @@
 			<Canvas
 				width={290}
 				height={202}
-				wallpaper={look.wallpaper}
-				from={before.wallpaper}
+				gradient={look.gradient}
+				from={before.gradient}
 				fade={p}
-				resolution={[480, 320]}
 				{padding}
 				{roundness}
 			/>
 		</div>
 		<div class="panel">
 			<h5>Background</h5>
-			<Segmented items={['Wallpaper', 'Gradient', 'Color', 'Image']} selected={0} />
+			<Segmented items={['Gradient', 'Color', 'Image']} selected={0} />
 			<div class="swatches">
-				<Swatches selected={look.wallpaper} width={34} height={22} gap={6} />
+				<GradientSwatches selected={look.gradient} gap={6} />
 			</div>
 			<Slider label="Padding" value={padding / 40} text="{padding.toFixed(1)}%" />
 			<Slider label="Roundness" value={roundness / 60} text="{Math.round(roundness)} px" />
