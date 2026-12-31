@@ -2686,7 +2686,7 @@ fn color_opacity(ui: &mut Ui, alpha: &mut u8, rect: egui::Rect) -> Response {
         parse_field_number,
     );
     if !outcome.editing {
-        field_value(ui, rect, format!("{percent}%"));
+        rolling_field(ui, outcome.response.id, rect, percent.into(), "%", format!("{percent}%"));
     }
     if outcome.changed {
         *alpha = (f32::from(percent) * 255.0 / 100.0).round() as u8;
@@ -2989,6 +2989,14 @@ fn field_value(ui: &Ui, rect: egui::Rect, text: String) -> egui::Rect {
         text, theme::TypeRole::Value.font(), pal(ui).text)
 }
 
+fn rolling_field(ui: &Ui, id: egui::Id, rect: egui::Rect, value: f64, unit: &str, text: String) -> egui::Rect {
+    let font = theme::TypeRole::Value.font();
+    let bounds = rect.shrink2(vec2(FIELD_PAD, 0.));
+    let align = egui::Align2::RIGHT_CENTER;
+    super::motion::rolling_number(ui, id, bounds, align, value, unit, &font)
+        .unwrap_or_else(|| field_value(ui, rect, text))
+}
+
 #[derive(Clone)]
 struct FieldDraft {
     original: f64,
@@ -3237,7 +3245,7 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
         field_scale(ui, rect, *value, &range, unit, 6.);
         let number = format!("{value:.2}");
         let number = number.trim_end_matches('0').trim_end_matches('.');
-        let bounds = field_value(ui, rect, format!("{number}{unit}"));
+        let bounds = rolling_field(ui, response.id, rect, *value, unit, format!("{number}{unit}"));
         let start = rect.left_center() + vec2(FIELD_PAD, 0.);
         let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(),
             theme::TypeRole::Body.font(), p.secondary);

@@ -6,6 +6,116 @@ use egui_animation::{animate_bool_eased, easing};
 
 pub const DURATION: f32 = 0.16;
 
+#[derive(Clone, Copy)]
+struct Counter {
+    from: f64,
+    target: f64,
+    started: f64,
+}
+
+impl Counter {
+    // Limit the number of turns so a large jump settles as quickly as a small edit.
+    fn sample(self, progress: f64) -> (f64, f64, f32) {
+        let scale = [1., 10., 100.].into_iter()
+            .find(|scale| [self.from, self.target].iter().all(|v| {
+                let n: f64 = v * scale;
+                (n - n.round()).abs() < 1e-6
+            }))
+            .unwrap_or(100.);
+        let delta = (self.target - self.from) * scale;
+        let steps = delta.abs().round().clamp(1., 3.);
+        let phase = progress * steps;
+        let at = |i: f64| ((self.from * scale) + delta * i / steps).round() / scale;
+        let a = at(phase.floor());
+        let b = at(phase.floor() + 1.);
+        (a, b, easing::cubic_in_out(phase.fract() as f32))
+    }
+}
+
+/// Return the space occupied by both numbers so labels stay clear of moving digits.
+pub fn rolling_number(
+    ui: &Ui, id: Id, rect: Rect, align: egui::Align2, value: f64, unit: &str,
+    font: &egui::FontId,
+) -> Option<Rect> {
+    let key = id.with(("counter", unit));
+    let now = ui.input(|i| i.time);
+    let duration = f64::from(ui.style().animation_time);
+    let target = (value * 100.).round() / 100.;
+    let settled = Counter { from: target, target, started: now };
+    let previous = ui.data(|d| d.get_temp::<Counter>(key));
+    let mut counter = previous.unwrap_or(settled);
+    if !target.is_finite() {
+        ui.data_mut(|d| d.remove::<Counter>(key));
+        return None;
+    }
+    if previous.is_none() || duration <= 0. {
+        ui.data_mut(|d| d.insert_temp(key, settled));
+        return None;
+    }
+    let mut t = ((now - counter.started) / duration).max(0.);
+    if counter.target != target {
+        // During a scrub, update the destination without restarting on every frame.
+        if t >= 1. || counter.from == counter.target {
+            counter = Counter { from: counter.target, ..settled };
+            t = 0.;
+        } else {
+            counter.target = target;
+        }
+        ui.data_mut(|d| d.insert_temp(key, counter));
+    } else if counter.from == target {
+        return None;
+    } else if t >= 1. {
+        ui.data_mut(|d| d.insert_temp(key, settled));
+        return None;
+    }
+    if counter.from == target { return None; }
+    ui.ctx().request_repaint();
+    let (a, b, turn) = counter.sample(t);
+    let format = |n: f64| format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_owned();
+    let old = format(a);
+    let new = format(b);
+    let decimal = |s: &str| s.find('.').unwrap_or(s.len()) as isize;
+    let shift = decimal(&old) - decimal(&new);
+    let color = super::theme::pal(ui).text;
+    let painter = ui.painter().with_clip_rect(rect);
+    let before = painter.layout_no_wrap(format!("{old}{unit}"), font.clone(), color);
+    let run = painter.layout_no_wrap(format!("{new}{unit}"), font.clone(), color);
+    let old_bounds = align.align_size_within_rect(before.size(), rect);
+    let bounds = align.align_size_within_rect(run.size(), rect);
+    let painter = painter.with_clip_rect(bounds.union(old_bounds));
+    let height = bounds.height() * if b > a { 1. } else { -1. };
+    let old_glyphs = &before.rows[0].row.glyphs;
+    for (i, glyph) in old_glyphs.iter().enumerate().take(old.len()) {
+        let j = (i as isize - shift) as usize;
+        if glyph.chr.is_ascii_digit() && !new.as_bytes().get(j).is_some_and(u8::is_ascii_digit) {
+            painter.text(old_bounds.min + vec2(glyph.pos.x, -turn * height),
+                egui::Align2::LEFT_TOP, glyph.chr, font.clone(), color);
+        }
+    }
+    for (i, glyph) in run.rows[0].row.glyphs.iter().enumerate() {
+        let index = if i < new.len() { (i as isize + shift) as usize } else { old.len() + (i - new.len()) };
+        let end = bounds.left() + glyph.pos.x;
+        let start = old_glyphs.get(index)
+            .filter(|g| g.chr == glyph.chr || (g.chr.is_ascii_digit() && glyph.chr.is_ascii_digit()))
+            .map_or(end, |g| old_bounds.left() + g.pos.x);
+        let x = egui::lerp(start..=end, turn);
+        let draw = |ch: char, offset: f32| {
+            painter.text(egui::pos2(x, bounds.top() + offset), egui::Align2::LEFT_TOP,
+                ch, font.clone(), color);
+        };
+        let prev = old.as_bytes().get(index).copied().map(char::from);
+        if i < new.len() && glyph.chr.is_ascii_digit() && prev != Some(glyph.chr) {
+            if let Some(ch) = prev.filter(char::is_ascii_digit) {
+                draw(ch, -turn * height);
+            }
+            draw(glyph.chr, (1. - turn) * height);
+        } else {
+            draw(glyph.chr, 0.);
+        }
+    }
+    Some(bounds.union(old_bounds))
+}
+
 fn set_reduced_motion(ctx: &Context, reduced: bool) {
     let duration = if reduced { 0.0 } else { DURATION };
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
@@ -301,6 +411,45 @@ mod tests {
             content_id
         };
         assert_ne!(render(Id::new("zoom-a")), render(Id::new("zoom-b")));
+    }
+
+    #[test]
+    fn counter_steps_by_display_precision_and_caps_large_jumps() {
+        let sample = |from, target, t| Counter { from, target, started: 0. }.sample(t);
+        assert_eq!(sample(98., 100., 0.25), (98., 99., 0.5));
+        assert_eq!(sample(98., 100., 0.75), (99., 100., 0.5));
+        assert_eq!(sample(1.12, 1.10, 0.75), (1.11, 1.10, 0.5));
+        assert_eq!(sample(0., 1500., 0.5), (500., 1000., 0.5));
+    }
+
+    #[test]
+    fn digits_roll_in_both_directions_and_respect_reduced_motion() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        set_reduced_motion(&ctx, false);
+        let render = |time, value| {
+            let output = crate::app::test_frame(&ctx, input(time), |ui| {
+                rolling_number(ui, Id::new("size"), ui.max_rect(), egui::Align2::CENTER_CENTER,
+                    value, "%", &egui::FontId::proportional(13.));
+            });
+            output.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
+                _ => None,
+            }).collect::<std::collections::HashMap<_, _>>()
+        };
+        assert!(render(0., 34.).is_empty());
+        render(0.01, 35.);
+        let up = render(0.09, 35.);
+        assert_eq!(up["3"], up["%"]);
+        assert!(up["4"] < up["3"] && up["5"] > up["3"]);
+        assert!(render(0.20, 35.).is_empty());
+        render(0.21, 34.);
+        let down = render(0.29, 34.);
+        assert!(down["5"] > down["3"] && down["4"] < down["3"]);
+        set_reduced_motion(&ctx, true);
+        assert!(render(0.30, 99.).is_empty());
+        set_reduced_motion(&ctx, false);
+        assert!(render(0.31, 99.).is_empty());
     }
 
     #[test]

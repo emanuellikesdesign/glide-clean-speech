@@ -375,21 +375,24 @@ pub fn number_field(
             state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(raw.len()))));
             state.store(ui.ctx(), edit_id);
         }
-        let value = format!("{raw}{unit}");
         let inner = rect.shrink2(vec2(8., 0.));
-        let width = ui.painter().layout_no_wrap(value.clone(), font.clone(), p.text).size().x;
         if !centered {
             widgets::field_scale(ui, rect, *v, &range, unit, 7.);
+        }
+        let bounds = if centered { rect } else { inner };
+        let align = if centered { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER };
+        let rolling = super::motion::rolling_number(ui, id, bounds, align, *v, unit, &font);
+        let value = format!("{raw}{unit}");
+        if !centered {
+            let width = rolling.map_or_else(
+                || ui.painter().layout_no_wrap(value.clone(), font.clone(), p.text).size().x,
+                |r| r.width(),
+            );
             text(ui, inner.with_max_x(inner.right() - width - 3.), Align2::LEFT_CENTER, title, FontId::proportional(13.), p.secondary);
         }
-        text(
-            ui,
-            if centered { rect } else { inner },
-            if centered { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER },
-            &value,
-            font,
-            p.text,
-        );
+        if rolling.is_none() {
+            text(ui, bounds, align, &value, font, p.text);
+        }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
     };
     focus(ui, &response);
