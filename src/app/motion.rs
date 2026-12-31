@@ -37,6 +37,32 @@ pub fn reset_number(ui: &Ui, id: Id, unit: &str) {
     ui.data_mut(|d| d.remove::<Counter>(id.with(("counter", unit))));
 }
 
+fn rolling_digit(
+    painter: &egui::Painter, pos: egui::Pos2, ch: char, font: &egui::FontId,
+    color: egui::Color32, opacity: f32,
+) {
+    if opacity <= 0. { return; }
+    let glyph = painter.layout_no_wrap(ch.to_string(), font.clone(), color);
+    // Spread ink mainly in the direction of travel. At either end of the
+    // turn the moving glyph resolves to one sharp sample.
+    let blur = 4. * opacity * (1. - opacity);
+    let draw = |dx: f32, dy: f32, weight: f32| {
+        let tint = color.gamma_multiply(opacity * weight);
+        if tint.a() > 0 {
+            painter.galley_with_override_text_color(
+                pos + vec2(dx, dy) * blur, glyph.clone(), tint,
+            );
+        }
+    };
+    draw(0., 0., 1. - 0.80 * blur);
+    for sign in [-1., 1.] {
+        draw(0., sign, 0.16 * blur);
+        draw(0., 2. * sign, 0.08 * blur);
+        draw(sign, -0.5, 0.08 * blur);
+        draw(sign, 0.5, 0.08 * blur);
+    }
+}
+
 /// Return the space occupied by both numbers so labels stay clear of moving digits.
 pub fn rolling_number(
     ui: &Ui, id: Id, rect: Rect, align: egui::Align2, value: f64, unit: &str,
@@ -93,8 +119,8 @@ pub fn rolling_number(
     for (i, glyph) in old_glyphs.iter().enumerate().take(old.len()) {
         let j = (i as isize - shift) as usize;
         if glyph.chr.is_ascii_digit() && !new.as_bytes().get(j).is_some_and(u8::is_ascii_digit) {
-            painter.text(old_bounds.min + vec2(glyph.pos.x, -turn * height),
-                egui::Align2::LEFT_TOP, glyph.chr, font.clone(), color);
+            rolling_digit(&painter, old_bounds.min + vec2(glyph.pos.x, -turn * height),
+                glyph.chr, font, color, 1. - turn);
         }
     }
     for (i, glyph) in run.rows[0].row.glyphs.iter().enumerate() {
@@ -104,18 +130,15 @@ pub fn rolling_number(
             .filter(|g| g.chr == glyph.chr || (g.chr.is_ascii_digit() && glyph.chr.is_ascii_digit()))
             .map_or(end, |g| old_bounds.left() + g.pos.x);
         let x = egui::lerp(start..=end, turn);
-        let draw = |ch: char, offset: f32| {
-            painter.text(egui::pos2(x, bounds.top() + offset), egui::Align2::LEFT_TOP,
-                ch, font.clone(), color);
-        };
+        let pos = egui::pos2(x, bounds.top());
         let prev = old.as_bytes().get(index).copied().map(char::from);
         if i < new.len() && glyph.chr.is_ascii_digit() && prev != Some(glyph.chr) {
             if let Some(ch) = prev.filter(char::is_ascii_digit) {
-                draw(ch, -turn * height);
+                rolling_digit(&painter, pos - vec2(0., turn * height), ch, font, color, 1. - turn);
             }
-            draw(glyph.chr, (1. - turn) * height);
+            rolling_digit(&painter, pos + vec2(0., (1. - turn) * height), glyph.chr, font, color, turn);
         } else {
-            draw(glyph.chr, 0.);
+            painter.text(pos, egui::Align2::LEFT_TOP, glyph.chr, font.clone(), color);
         }
     }
     Some(bounds.union(old_bounds))
@@ -425,6 +448,44 @@ mod tests {
         assert_eq!(sample(98., 100., 0.75), (99., 100., 0.5));
         assert_eq!(sample(1.12, 1.10, 0.75), (1.11, 1.10, 0.5));
         assert_eq!(sample(0., 1500., 0.5), (500., 1000., 0.5));
+    }
+
+    #[test]
+    fn rolling_digits_blur_and_fade_without_softening_the_unit() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        set_reduced_motion(&ctx, false);
+        let render = |time, value| {
+            let out = crate::app::test_frame(&ctx, input(time), |ui| {
+                rolling_number(ui, Id::new("opacity"), ui.max_rect(), egui::Align2::CENTER_CENTER,
+                    value, "%", &egui::FontId::proportional(13.));
+            });
+            let mut samples = std::collections::HashMap::<String, Vec<(Pos2, u8)>>::new();
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    let color = t.override_text_color.unwrap_or(t.fallback_color);
+                    samples.entry(t.galley.text().to_owned()).or_default().push((t.pos, color.a()));
+                }
+            }
+            samples
+        };
+        render(0., 34.);
+        let start = render(0.01, 35.);
+        let mid = render(0.09, 35.);
+        for fixed in ["%", "3"] {
+            assert_eq!(mid[fixed].len(), 1);
+            let (pos, alpha) = mid[fixed][0];
+            assert_eq!(pos.y, start[fixed][0].0.y);
+            assert_eq!(alpha, start[fixed][0].1);
+        }
+        for digit in ["4", "5"] {
+            let samples = &mid[digit];
+            assert!(samples.iter().any(|(p, _)| p.y != samples[0].0.y), "missing blur on {digit}");
+            let alpha: u32 = samples.iter().map(|(_, a)| u32::from(*a)).sum();
+            assert!(alpha > 0 && alpha < u32::from(start["4"][0].1), "missing fade on {digit}");
+        }
+        assert!(!start.contains_key("5"));
+        assert!(render(0.2, 35.).is_empty());
     }
 
     #[test]
