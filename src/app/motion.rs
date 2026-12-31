@@ -32,6 +32,11 @@ impl Counter {
     }
 }
 
+/// Typing already shows the new number. Don't replay the old one on commit.
+pub fn reset_number(ui: &Ui, id: Id, unit: &str) {
+    ui.data_mut(|d| d.remove::<Counter>(id.with(("counter", unit))));
+}
+
 /// Return the space occupied by both numbers so labels stay clear of moving digits.
 pub fn rolling_number(
     ui: &Ui, id: Id, rect: Rect, align: egui::Align2, value: f64, unit: &str,

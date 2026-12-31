@@ -323,6 +323,7 @@ pub fn number_field(
     };
     let draft = ui.data_mut(|d| d.remove_temp::<(String, String)>(edit_id));
     let response = if let Some((initial, mut draft)) = draft {
+        super::motion::reset_number(ui, id, unit);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let edit = egui::TextEdit::singleline(&mut draft)
             .id(edit_id)
@@ -1032,6 +1033,8 @@ mod tests {
             assert_eq!(rail.width(), width - 107. - GAP - 68.);
             for (point, expected) in [(rail.left_center(), "0%"), (rail.right_center(), "100%")] {
                 click(point + vec2(if expected == "0%" { 1. } else { -1. }, 0.), |events| { render(events); });
+                // Let the digits settle before matching the complete value string.
+                for _ in 0..10 { render(vec![]); }
                 let out = render(vec![]);
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected)));
                 let thumb = out.shapes.iter().find_map(|s| match &s.shape {

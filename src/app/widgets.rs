@@ -2426,6 +2426,7 @@ mod tests {
             key(egui::Key::Enter, true, egui::Modifiers::NONE),
             key(egui::Key::Enter, false, egui::Modifiers::NONE),
         ]);
+        for _ in 0..10 { render(&mut color, vec![]); }
         let restored = render(&mut color, vec![]);
         assert!(restored.shapes.iter().any(|shape| matches!(
             &shape.shape,
@@ -2443,6 +2444,7 @@ mod tests {
         render(&mut color, vec![egui::Event::PointerMoved(end)]);
         render(&mut color, vec![pointer(end, false)]);
         assert_eq!(color.0, [0xab, 0xcd, 0xef, 0]);
+        for _ in 0..10 { render(&mut color, vec![]); }
         let transparent = render(&mut color, vec![]);
         assert!(transparent.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(r) if r.rect.size() == vec2(8.0, 8.0) && r.fill == Color32::from_gray(150)
@@ -3105,6 +3107,7 @@ fn field_drag<Num: egui::emath::Numeric>(
     let editing = focused && !escape && session.is_some();
     let mut input = rect;
     if editing {
+        super::motion::reset_number(ui, id, unit);
         // Keep the unit fixed even when the editor expands to fit a long draft.
         input.max.x = field_value(ui, rect, unit.to_owned()).left();
         input.min.x += FIELD_PAD;
