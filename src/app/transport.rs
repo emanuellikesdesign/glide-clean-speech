@@ -215,18 +215,18 @@ fn loop_button(ui: &mut Ui, looping: bool) -> egui::Response {
     let hovered = response.hovered() || preview == Some(Preview::Hover);
     let focused = response.has_focus() || preview == Some(Preview::Focus);
     let p = pal(ui);
+    let selection = super::motion::toggle(ui, response.id.with("selection"), looping && enabled);
+    let hover = super::motion::toggle(ui, response.id.with("hover"), hovered && enabled && !looping);
+    let resting = widgets::lerp_color(Color32::TRANSPARENT, p.hover, hover);
     let fill = if !enabled {
         Color32::TRANSPARENT
     } else if pressed {
         theme::accent()
-    } else if looping {
-        if hovered { theme::blend(p.pressed, p.hover) } else { p.pressed }
-    } else if hovered {
-        p.hover
     } else {
-        Color32::TRANSPARENT
+        let selected_fill = if hovered { theme::blend(p.pressed, p.hover) } else { p.pressed };
+        widgets::lerp_color(resting, selected_fill, selection)
     };
-    if fill != Color32::TRANSPARENT {
+    if fill.a() > 0 {
         ui.painter().rect_filled(rect, 6, fill);
     }
     if focused && enabled {
@@ -237,10 +237,8 @@ fn loop_button(ui: &mut Ui, looping: bool) -> egui::Response {
         p.tertiary
     } else if pressed {
         theme::ON_YELLOW
-    } else if looping || hovered {
-        p.text
     } else {
-        p.secondary
+        widgets::lerp_color(p.secondary, p.text, selection.max(hover))
     };
     Icon::ArrowsRepeat.paint(ui, rect.center(), 16.0, ink);
     response
@@ -660,6 +658,7 @@ mod tests {
         }
         let ctx = Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let (pressed, _) = render(&ctx, "pressed", false);
         assert!(pressed.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(r) if r.rect.width() == PLAY_W && r.fill != theme::accent() && r.fill != Color32::TRANSPARENT)));

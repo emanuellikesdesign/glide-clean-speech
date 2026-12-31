@@ -151,6 +151,7 @@ pub fn divided_section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 pub fn disclosure(title: impl Into<egui::WidgetText>) -> egui::CollapsingHeader {
     egui::CollapsingHeader::new(title).icon(|ui, openness, response| {
         let color = if response.hovered() || response.has_focus() { pal(ui).text } else { pal(ui).secondary };
+        let openness = egui_animation::easing::cubic_in_out(openness);
         Icon::AngleRight.paint_rotated(
             ui,
             response.rect.center(),
@@ -280,11 +281,9 @@ fn menu_popup_style() -> egui::style::StyleModifier {
 }
 
 pub(super) fn chevron(ui: &Ui, center: egui::Pos2, size: f32, color: Color32, open: bool) {
-    if open {
-        Icon::AngleDown.paint_rotated(ui, center, size, color, std::f32::consts::PI);
-    } else {
-        Icon::AngleDown.paint(ui, center, size, color);
-    }
+    let id = ui.id().with(("chevron", center.x.to_bits(), center.y.to_bits()));
+    let openness = super::motion::toggle(ui, id, open);
+    Icon::AngleDown.paint_rotated(ui, center, size, color, openness * std::f32::consts::PI);
 }
 
 /// Combo boxes use the same Chunk chevron as every other disclosure.
@@ -378,39 +377,41 @@ fn text_button(
     let p = pal(ui);
     let menu = matches!(kind, TextButtonKind::Menu | TextButtonKind::MenuControl | TextButtonKind::MenuIcon);
     let leading_icon = matches!(kind, TextButtonKind::IconText | TextButtonKind::Toggle | TextButtonKind::MenuIcon);
-    let fill = if !enabled {
-        Color32::TRANSPARENT
-    } else if selected && (menu || kind == TextButtonKind::Toggle) {
-        // A selected menu row reads stronger than hover, like a checked toggle.
+    let selection = super::motion::toggle(ui, response.id.with("selection"), selected && enabled);
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hover = super::motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
+    let resting_fill = if pressed {
         p.pressed
-    } else if selected {
-        theme::accent()
-    } else if response.is_pointer_button_down_on() {
-        p.pressed
-    } else if response.hovered() {
-        p.hover
     } else {
-        Color32::TRANSPARENT
+        lerp_color(Color32::TRANSPARENT, p.hover, hover)
     };
-    if fill != Color32::TRANSPARENT {
+    let selected_fill = if menu || kind == TextButtonKind::Toggle { p.pressed } else { theme::accent() };
+    let fill = if enabled { lerp_color(resting_fill, selected_fill, selection) } else { Color32::TRANSPARENT };
+    if fill.a() > 0 {
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
     }
-    let color = if !enabled && menu {
+    let resting_color = if !enabled && menu {
         p.secondary
     } else if !enabled {
         p.tertiary
+    } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
+        lerp_color(p.secondary, p.text, hover)
+    } else {
+        p.text
+    };
+    let selected_color = if !enabled {
+        resting_color
     } else if selected && kind == TextButtonKind::Toggle {
         p.text
     } else if selected && !menu {
         theme::ON_YELLOW
-    } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
-        if response.hovered() { p.text } else { p.secondary }
     } else {
-        p.text
+        resting_color
     };
+    let color = lerp_color(resting_color, selected_color, selection);
     let icon_room = if leading_icon {
         0.0
     } else if icon.is_some() || menu {
@@ -439,8 +440,13 @@ fn text_button(
         } else {
             icon.paint(ui, center, size, color);
         }
-    } else if kind == TextButtonKind::Menu && selected {
-        Icon::Checkmark.paint(ui, egui::pos2(rect.right() - 14.0, rect.center().y), 12.0, p.accent_text);
+    } else if kind == TextButtonKind::Menu && selection > 0.0 {
+        Icon::Checkmark.paint(
+            ui,
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            8.0 + 4.0 * selection,
+            p.accent_text.linear_multiply(selection),
+        );
     }
     response
 }
@@ -636,10 +642,11 @@ pub fn menu_radio<T: PartialEq + Copy>(ui: &mut Ui, label: &str, current: &mut T
     let mut response = menu_control_row(ui, label, selected);
     let p = pal(ui);
     let center = response.rect.right_center() - vec2(16.0, 0.0);
-    let color = if selected { p.accent_line } else { p.tertiary };
+    let selected_amount = super::motion::toggle(ui, response.id.with("radio"), selected);
+    let color = lerp_color(p.tertiary, p.accent_line, selected_amount);
     ui.painter().circle_stroke(center, 6.0, Stroke::new(1.5, color));
-    if selected {
-        ui.painter().circle_filled(center, 3.0, color);
+    if selected_amount > 0.0 {
+        ui.painter().circle_filled(center, 3.0 * selected_amount, color);
     }
     if response.clicked() && !selected {
         *current = value;
@@ -655,13 +662,14 @@ pub fn menu_checkbox(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     let p = pal(ui);
     let center = response.rect.right_center() - vec2(16.0, 0.0);
     let rect = egui::Rect::from_center_size(center, vec2(16.0, 16.0));
-    if *on {
-        ui.painter().rect_filled(rect, 4, theme::accent());
+    let checked = super::motion::toggle(ui, response.id.with("checkbox"), *on);
+    if checked > 0.0 {
+        ui.painter().rect_filled(rect, 4, theme::accent().linear_multiply(checked));
     }
-    let color = if *on { p.accent_line } else { p.tertiary };
+    let color = lerp_color(p.tertiary, p.accent_line, checked);
     ui.painter().rect_stroke(rect, 4, Stroke::new(1.5, color), egui::StrokeKind::Inside);
-    if *on {
-        Icon::Checkmark.paint(ui, center, 12.0, theme::ON_YELLOW);
+    if checked > 0.0 {
+        Icon::Checkmark.paint(ui, center, 12.0, theme::ON_YELLOW.linear_multiply(checked));
     }
     if response.clicked() {
         *on = !*on;
@@ -720,7 +728,6 @@ pub fn repaint_compact_slider(
     painter.rect_filled(track, 0.0, slider_background(ui));
     let center_y = track.center().y;
     let (rail, travel) = slider_geometry(track);
-    painter.rect_filled(rail, theme::SLIDER_RAIL_H / 2.0, ui.visuals().widgets.inactive.bg_fill);
 
     let (min, max) = (*range.start(), *range.end());
     let fraction = if min == max {
@@ -735,6 +742,19 @@ pub fn repaint_compact_slider(
         (value - min) / (max - min)
     };
     let fraction = fraction.clamp(0.0, 1.0) as f32;
+    let fraction = if response.dragged() || response.is_pointer_button_down_on() || response.drag_stopped() {
+        super::motion::set_value(ui, response.id.with("fraction"), fraction);
+        fraction
+    } else {
+        super::motion::value(ui, response.id.with("fraction"), fraction)
+    };
+    let hover = super::motion::toggle(ui, response.id.with("hover"), response.hovered());
+    let rail_color = lerp_color(
+        ui.visuals().widgets.inactive.bg_fill,
+        ui.visuals().widgets.hovered.bg_fill,
+        hover * 0.65,
+    );
+    painter.rect_filled(rail, theme::SLIDER_RAIL_H / 2.0, rail_color);
     let x = egui::lerp(travel, fraction);
     if fraction > 0.0 && min != max {
         let active = rail.with_max_x(x);
@@ -840,7 +860,7 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
         resp.mark_changed();
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label));
-    let t = ui.ctx().animate_bool(resp.id, *on);
+    let t = super::motion::toggle(ui, resp.id, *on);
     let p = pal(ui);
     let off = if ui.visuals().dark_mode { Color32::from_rgb(0x4a, 0x4a, 0x4d) } else { Color32::from_rgb(0xd9, 0xd9, 0xdc) };
     let bg = lerp_color(off, theme::accent(), t);
@@ -874,7 +894,7 @@ pub fn gradient_polygon(painter: &egui::Painter, points: [egui::Pos2; 4], near: 
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
 #[cfg(test)]
@@ -921,6 +941,18 @@ mod tests {
                 assert!(response.interact_rect.height() >= theme::CONTROL_H);
             },
         )
+    }
+
+    #[test]
+    fn color_lerp_preserves_premultiplied_endpoints() {
+        for color in [Color32::from_white_alpha(30), Color32::from_black_alpha(24), theme::accent()] {
+            assert_eq!(lerp_color(Color32::TRANSPARENT, color, 1.0), color);
+            assert_eq!(lerp_color(color, Color32::TRANSPARENT, 0.0), color);
+        }
+        assert_eq!(
+            lerp_color(Color32::TRANSPARENT, Color32::from_white_alpha(30), 0.5),
+            Color32::from_rgba_premultiplied(15, 15, 15, 15),
+        );
     }
 
     #[test]
@@ -988,6 +1020,7 @@ mod tests {
     fn menu_chevrons_flip_on_open_and_close() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let id = egui::Id::new("chevron-test");
         let render = |events| {
             let out = crate::app::test_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
@@ -1075,6 +1108,7 @@ mod tests {
     fn toolbar_buttons_keep_quiet_hover_pressed_and_open_paint() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let render = |events, selected| {
             let mut tool = None;
             let mut menu = None;
@@ -1859,6 +1893,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
             theme::apply(&ctx);
+            crate::app::disable_animations(&ctx);
             let render = |events| crate::app::test_frame(&ctx, egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 200.))),
                 system_theme: Some(if dark { egui::Theme::Dark } else { egui::Theme::Light }),
@@ -1941,6 +1976,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
             theme::apply(&ctx);
+            crate::app::disable_animations(&ctx);
             let id = egui::Id::new(("sized-menu-test", outer_width.to_bits()));
             egui::Popup::open_id(&ctx, id);
             let mut output = None;
@@ -1959,7 +1995,8 @@ mod tests {
             let area = ctx.memory(|memory| memory.area_rect(id)).expect("menu area");
             assert_eq!(area.width(), outer_width, "menu outer width {outer_width}: {area:?}");
             let row_width = outer_width - 2.0 * f32::from(MENU_INSET) - 2.0;
-            assert!(output.unwrap().shapes.iter().any(|shape| matches!(
+            let output = output.unwrap();
+            assert!(output.shapes.iter().any(|shape| matches!(
                 &shape.shape,
                 egui::Shape::Rect(rect) if rect.rect.height() == 26.0 && rect.rect.width() == row_width
             )), "row width {row_width} for menu {outer_width}");
@@ -2100,9 +2137,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_slider_release_frame_stays_at_the_pointer() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut value = 0.25f64;
+        let mut track_rect = egui::Rect::NOTHING;
+        render_compact_slider(&ctx, &mut value, &mut track_rect, vec![]);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let start = egui::pos2(track_rect.left() + 2.0, track_rect.center().y);
+        render_compact_slider(&ctx, &mut value, &mut track_rect, vec![
+            egui::Event::PointerMoved(start),
+            button(start, true),
+        ]);
+        let end = egui::pos2(track_rect.right() - 2.0, track_rect.center().y);
+        let output = render_compact_slider(&ctx, &mut value, &mut track_rect, vec![
+            egui::Event::PointerMoved(end),
+            button(end, false),
+        ]);
+        assert!(value > 0.9, "release value was {value}");
+        let expected_x = track_rect.right() - theme::SLIDER_KNOB_W / 2.0;
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.rect.size() == vec2(theme::SLIDER_KNOB_W, theme::SLIDER_KNOB_H)
+                && (rect.rect.center().x - expected_x).abs() < 0.01
+        )), "release frame eased away from the pointer");
+    }
+
+    #[test]
     fn compact_slider_paints_no_active_fill_at_zero() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut value = 0.0;
         let mut track_rect = egui::Rect::NOTHING;
         let has_active_fill = |output: &egui::FullOutput| {
@@ -2831,8 +2900,15 @@ fn symbol_button_state(ui: &mut Ui, name: &str, enabled: bool, size: egui::Vec2,
     let selected = open.is_some_and(|open| open != response.clicked());
     let p = pal(ui);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    if enabled && (selected || response.hovered()) {
-        let fill = if selected || response.is_pointer_button_down_on() { p.pressed } else { p.hover };
+    let selection = super::motion::toggle(ui, response.id.with("selection"), selected && enabled);
+    let hover = super::motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
+    let resting = lerp_color(Color32::TRANSPARENT, p.hover, hover);
+    let fill = if response.is_pointer_button_down_on() {
+        p.pressed
+    } else {
+        lerp_color(resting, p.pressed, selection)
+    };
+    if enabled && fill.a() > 0 {
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     }
     if response.has_focus() {

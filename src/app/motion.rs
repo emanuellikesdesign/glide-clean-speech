@@ -128,8 +128,8 @@ pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui
     let spacing = ui.spacing().item_spacing.y;
     let stored_height = ctx.data(|data| data.get_temp::<f32>(id).unwrap_or(0.0));
     if !visible {
-        let height = (stored_height + spacing) * amount;
-        ui.spacing_mut().item_spacing.y = 0.0;
+        let height = stored_height * amount;
+        ui.spacing_mut().item_spacing.y = spacing * amount;
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         ui.spacing_mut().item_spacing.y = spacing;
         // The blank allocation uses one ID; keep the visible path's total at two.
@@ -161,9 +161,10 @@ pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui
     // Opening clip and cursor allocation share one height basis. The new
     // measurement takes effect on the next frame, including in nested collapses.
     let measured_height = if opening { stored_height } else { content_height };
-    let height = (measured_height + spacing) * amount;
+    // Keep trailing spacing outside the measured rect so nested groups count it once.
+    let height = measured_height * amount;
     let content_rect = Rect::from_min_size(top, vec2(width, content_height));
-    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().item_spacing.y = spacing * amount;
     ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.spacing_mut().item_spacing.y = spacing;
     ctx.data_mut(|data| {
@@ -297,6 +298,23 @@ mod tests {
             content_id
         };
         assert_ne!(render(Id::new("zoom-a")), render(Id::new("zoom-b")));
+    }
+
+    #[test]
+    fn nested_controls_keep_the_same_spacing_as_a_single_row() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        crate::app::test_frame(&ctx, input(0.0), |ui| {
+            let start = ui.cursor().top();
+            ui.label("Level");
+            let next = ui.cursor().top();
+            collapse(ui, Id::new("audio"), true, |ui| {
+                collapse(ui, Id::new("ducking"), true, |ui| {
+                    ui.label("Level");
+                });
+            });
+            assert_eq!(ui.cursor().top() - next, next - start);
+        });
     }
 
     #[test]

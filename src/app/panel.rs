@@ -119,16 +119,16 @@ pub fn switch(ui: &mut Ui, title: &str, value: &mut bool, bold: bool) -> Respons
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, title));
     label(ui, row.with_max_x(row.right() - 42.), title, bold);
     let pill = Rect::from_center_size(row.right_center() - vec2(18., 0.), vec2(34., 20.));
-    let (fill, edge, thumb) = if *value {
-        (theme::accent(), Color32::from_rgb(255, 221, 68), Color32::from_rgb(33, 28, 9))
-    } else {
-        (Color32::from_rgb(74, 74, 77), Color32::from_rgb(89, 89, 92), Color32::WHITE)
-    };
+    let t = super::motion::toggle(ui, response.id, *value);
+    let fill = widgets::lerp_color(Color32::from_rgb(74, 74, 77), theme::accent(), t);
+    let edge = widgets::lerp_color(Color32::from_rgb(89, 89, 92), Color32::from_rgb(255, 221, 68), t);
+    let thumb = widgets::lerp_color(Color32::WHITE, Color32::from_rgb(33, 28, 9), t);
     ui.painter().rect(pill, 10, fill, Stroke::new(1., edge), StrokeKind::Inside);
     if response.hovered() {
         ui.painter().rect_filled(pill, 10, pal(ui).hover);
     }
-    ui.painter().circle_filled(pill.center() + vec2(if *value { 7. } else { -7. }, 0.), 8., thumb);
+    let thumb_x = egui::lerp(pill.left() + 10.0..=pill.right() - 10.0, t);
+    ui.painter().circle_filled(pos2(thumb_x, pill.center().y), 8., thumb);
     focus(ui, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -432,8 +432,16 @@ pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>,
     number_field(ui, field, ("", title), v, range, step, unit);
     r.widget_info(|| egui::WidgetInfo::slider(true, *v, title));
     let t = if hi > lo { ((*v - lo) / (hi - lo)).clamp(0., 1.) as f32 } else { 0. };
+    let t = if r.dragged() || r.is_pointer_button_down_on() || r.drag_stopped() {
+        super::motion::set_value(ui, r.id.with("fraction"), t);
+        t
+    } else {
+        super::motion::value(ui, r.id.with("fraction"), t)
+    };
     let center = pos2(egui::lerp(travel, t), track.center().y);
-    ui.painter().rect_filled(rail, 2, pal(ui).control);
+    let hover = super::motion::toggle(ui, r.id.with("hover"), r.hovered());
+    let rail_color = widgets::lerp_color(pal(ui).control, pal(ui).hover, hover * 0.65);
+    ui.painter().rect_filled(rail, 2, rail_color);
     if t > 0. {
         ui.painter().rect_filled(rail.with_max_x(center.x), 2, theme::accent());
     }
@@ -689,9 +697,10 @@ pub fn camera_shadow(
     camera: &mut crate::project::model::CameraStyle,
 ) {
     switch(ui, "Shadow", &mut camera.shadow, true);
-    if camera.shadow {
+    let visible = camera.shadow;
+    super::motion::collapse(ui, ui.id().with("camera-shadow-options"), visible, |ui| {
         shadow(ui, &mut camera.shadow_settings);
-    }
+    });
 }
 
 #[cfg(test)]

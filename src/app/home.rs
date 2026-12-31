@@ -402,7 +402,10 @@ pub static CAPTURING_SHORTCUT: std::sync::atomic::AtomicBool = std::sync::atomic
 /// A shortcut button that records the next key combination when clicked.
 fn shortcut_row(ui: &mut Ui, label: &str, combo: &mut Option<Combo>) -> bool {
     let id = ui.id().with(("shortcut", label));
-    let capturing = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let capturing = ui.is_enabled() && ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if !capturing {
+        ui.data_mut(|d| d.insert_temp(id, false));
+    }
     if capturing {
         CAPTURING_SHORTCUT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -713,14 +716,14 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         });
     }
     toggle_row(ui, "Microphone", &mut s.mic);
-    if s.mic {
+    super::motion::collapse(ui, ui.id().with("microphone-options"), s.mic, |ui| {
         let mut mics = vec![(None, "System default".to_string())];
         mics.extend(dev.mics.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
         combo(ui, "mic", &mut s.mic_id, &mics);
         if crate::capture::camera::builtin_mic_off(s.mic_id.as_deref()) {
             widgets::description(ui, "The lid is closed, so the built-in microphone only records silence. Choose another microphone.");
         }
-    }
+    });
     toggle_row(ui, "System audio", &mut s.system_audio);
 
     recording_options(ui, s, action)
@@ -817,15 +820,15 @@ fn recording_options(ui: &mut Ui, s: &mut Settings, mut action: Action) -> Actio
     if panel::switch(ui, "Keyboard shortcuts", &mut expanded, false).on_hover_text("Show shortcut settings").changed() {
         ui.data_mut(|d| d.insert_temp(id, expanded));
     }
-    if expanded {
-        let mut changed = false;
+    let mut changed = false;
+    super::motion::collapse(ui, ui.id().with("shortcut-settings-options"), expanded, |ui| {
         changed |= shortcut_row(ui, "Start / stop", &mut s.hotkeys.record);
         changed |= shortcut_row(ui, "Pause / resume", &mut s.hotkeys.pause);
         changed |= shortcut_row(ui, "Cancel recording", &mut s.hotkeys.cancel);
         widgets::description(ui, "Click a shortcut, then press the new keys (⌫ clears, ⎋ keeps it).");
-        if changed {
-            action = Action::HotkeysChanged;
-        }
+    });
+    if changed {
+        action = Action::HotkeysChanged;
     }
     if matches!(s.source, SourceKind::Display | SourceKind::Area) {
         panel::divider(ui);
@@ -955,8 +958,12 @@ fn recent_list(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
         let (rect, resp) = ui.allocate_exact_size(vec2(width, RECENT_ROW_H), Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, open, &e.name));
-        if resp.hovered() || open {
-            ui.painter().rect_filled(rect, CornerRadius::same(7), if open { p.pressed } else { p.hover });
+        let selection = super::motion::toggle(ui, resp.id.with("selection"), open);
+        let hover = super::motion::toggle(ui, resp.id.with("hover"), resp.hovered() && !open);
+        let resting = widgets::lerp_color(Color32::TRANSPARENT, p.hover, hover);
+        let fill = widgets::lerp_color(resting, p.pressed, selection);
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
         }
         if resp.has_focus() {
             ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.5, p.accent_line), egui::StrokeKind::Inside);
@@ -971,8 +978,8 @@ fn recent_list(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
         // Reserve the same column on every row so opening a project never reflows its name.
         let check = rect.right_center() - vec2(16., 0.);
         let text_w = check.x - 8.0 - theme::ROW_GAP - x;
-        if open {
-            widgets::Icon::Checkmark.paint(ui, check, 16.0, p.accent_text);
+        if selection > 0.0 {
+            widgets::Icon::Checkmark.paint(ui, check, 12.0 + 4.0 * selection, p.accent_text.linear_multiply(selection));
         }
         let mut name_job = theme::singleline_job(theme::TypeRole::Button, e.name.clone(), p.text);
         name_job.wrap.max_width = text_w;
@@ -1182,8 +1189,15 @@ impl Chrome<'_> {
             (group.with_max_x(divider), CornerRadius { nw: 8, sw: 8, ..Default::default() }, &main, false),
             (group.with_min_x(divider), CornerRadius { ne: 8, se: 8, ..Default::default() }, &menu, options_open),
         ] {
-            if open || response.hovered() {
-                let fill = if open || response.is_pointer_button_down_on() { p.pressed } else { p.hover };
+            let selection = super::motion::toggle(ui, response.id.with("selection"), open);
+            let hover = super::motion::toggle(ui, response.id.with("hover"), response.hovered() && !open);
+            let resting = widgets::lerp_color(Color32::TRANSPARENT, p.hover, hover);
+            let fill = if response.is_pointer_button_down_on() {
+                p.pressed
+            } else {
+                widgets::lerp_color(resting, p.pressed, selection)
+            };
+            if fill.a() > 0 {
                 painter.rect_filled(rect, corners, fill);
             }
             if response.has_focus() {
@@ -1264,6 +1278,7 @@ fn audio_control(ui: &mut Ui, rect: egui::Rect, label: &str, on: &mut bool, leve
         response.mark_changed();
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, label));
+    let enabled_amount = super::motion::toggle(ui, response.id, *on);
     let painter = ui.painter();
     if response.hovered() || response.is_pointer_button_down_on() {
         painter.rect_filled(rect, 7, if response.is_pointer_button_down_on() { p.pressed } else { p.hover });
@@ -1271,13 +1286,14 @@ fn audio_control(ui: &mut Ui, rect: egui::Rect, label: &str, on: &mut bool, leve
     if response.has_focus() {
         painter.rect_stroke(rect, 7, Stroke::new(1.5, p.accent_line), egui::StrokeKind::Inside);
     }
-    let fg = if *on { p.text } else { p.secondary };
+    let fg = widgets::lerp_color(p.secondary, p.text, enabled_amount);
     painter.text(rect.left_center() + vec2(10., 0.), egui::Align2::LEFT_CENTER, label,
         theme::TypeRole::Body.font(), fg);
     let center = rect.right_center() - vec2(32., 0.);
-    if !*on {
-        painter.text(center, egui::Align2::CENTER_CENTER, "Off", theme::TypeRole::Caption.font(), p.secondary);
-    } else {
+    if enabled_amount < 1.0 {
+        painter.text(center, egui::Align2::CENTER_CENTER, "Off", theme::TypeRole::Caption.font(), p.secondary.linear_multiply(1.0 - enabled_amount));
+    }
+    if enabled_amount > 0.0 {
         let db = 20. * level.unwrap_or_default().max(1e-6).log10();
         for i in 0..11 {
             let threshold = -60. + i as f32 * 5.4;
@@ -1288,7 +1304,7 @@ fn audio_control(ui: &mut Ui, rect: egui::Rect, label: &str, on: &mut bool, leve
                 _ => Color32::from_rgb(48, 185, 111),
             };
             let pos = center + vec2((i as f32 - 5.) * 4., 0.);
-            painter.rect_filled(egui::Rect::from_center_size(pos, vec2(2.5, 12.)), 1, color);
+            painter.rect_filled(egui::Rect::from_center_size(pos, vec2(2.5, 12.)), 1, color.linear_multiply(enabled_amount));
         }
     }
     let verb = if *on { "Disable" } else { "Enable" };
@@ -1816,6 +1832,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut settings = Settings::default();
         let mut devices = Devices::default();
         let mut thumbs = Thumbs::default();
@@ -2000,6 +2017,7 @@ mod tests {
     fn record_split_preserves_non_pointer_clicks_beside_gap_pointer_events() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut settings = Settings::default();
         let mut devices = Devices::default();
         let mut thumbs = Thumbs::default();
@@ -2181,6 +2199,7 @@ mod tests {
     fn back_and_title_keep_their_actions() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut settings = Settings::default();
         let mut devices = Devices::default();
         let mut thumbs = Thumbs::default();
@@ -2491,6 +2510,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let width = theme::PANEL_W - 2.0 * f32::from(theme::PANEL_INSET);
         let mut dev = Devices {
             windows: vec![win(10, &"Long title ".repeat(30))],

@@ -11,6 +11,13 @@ use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
 
 pub fn ui(ui: &mut Ui, ed: &mut Editor) {
+    // Project roots isolate inspector widget, animation and focus state even
+    // when different projects reuse the same timeline item IDs.
+    let project = ed.package.root.clone();
+    ui.push_id(project, |ui| ui_inner(ui, ed));
+}
+
+fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
     widgets::panel_spacing(ui);
     widgets::inspector_scroll_style(ui);
     if ed.selection == Selection::None && ed.tab == Tab::Transcript {
@@ -398,6 +405,35 @@ mod tests {
     }
 
     #[test]
+    fn inspector_widget_ids_are_isolated_by_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let a_path = dir.path().join("A.glide");
+        let b_path = dir.path().join("B.glide");
+        crate::synth::write_package(&a_path, 2.0, 640, 400).unwrap();
+        crate::synth::write_package(&b_path, 2.0, 640, 400).unwrap();
+        let mut a = Editor::open(&a_path, crate::render::Gpu::headless().unwrap()).unwrap();
+        let mut b = Editor::open(&b_path, crate::render::Gpu::headless().unwrap()).unwrap();
+        for ed in [&mut a, &mut b] {
+            ed.tab = Tab::Audio;
+            ed.rec.meta.mic = Some(crate::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
+        }
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let render = |ed: &mut Editor| {
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 800.0))),
+                ..Default::default()
+            }, |panel| super::ui(panel, ed));
+            output.platform_output.accesskit_update.expect("AccessKit tree").nodes.into_iter()
+                .find(|(_, node)| node.label() == Some("Master volume"))
+                .map(|(id, _)| id)
+                .expect("master volume slider")
+        };
+        assert_ne!(render(&mut a), render(&mut b));
+    }
+
+    #[test]
     fn audio_controls_follow_effective_mute_state_without_clearing_settings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Audio.glide");
@@ -471,6 +507,8 @@ mod tests {
                 }
                 let output = crate::app::test_frame(&self.ctx, RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 1000.0))),
+                    // Allow the popup transition to settle between interactions.
+                    predicted_dt: 0.2,
                     events,
                     ..Default::default()
                 }, |panel| audio(panel, &mut self.ed, &mut draft));
@@ -997,7 +1035,9 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             s.shadow.intensity = 0.;
         }
     }
-    if enabled { panel::shadow(ui, &mut s.shadow); }
+    super::motion::collapse(ui, ui.id().with("canvas-shadow-options"), enabled, |ui| {
+        panel::shadow(ui, &mut s.shadow);
+    });
     if s.reveal_background(&before) {
         ed.status = Some(format!("Padding was 0 %, which hides the background, so it's now {} %.", Style::REVEAL_PADDING));
     }
@@ -1194,20 +1234,26 @@ fn click_effect_picker(ui: &mut Ui, value: &mut ClickEffect) {
 
 fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
     let c = &mut d.style.cursor;
+    let a = &mut d.style.audio;
     let mut show = !c.hide;
     if panel::switch(ui, "Cursor", &mut show, true).changed() { c.hide = !show; }
-    if show { cursor_appearance(ui, ed, c); }
+    super::motion::collapse(ui, ui.id().with("cursor-appearance"), show, |ui| {
+        cursor_appearance(ui, ed, c);
+    });
     panel::divider(ui);
-    panel::switch(ui, "Click sounds", &mut d.style.audio.click_sounds, true);
-    if d.style.audio.click_sounds { percentage(ui, "Volume", &mut d.style.audio.click_volume, 0., 100.); }
-    if !show { return; }
-    panel::section(ui, "Movement");
-    if c.smoothing.is_some() { percentage(ui, "Tilt", &mut c.tilt, 0., 100.); }
-    let mut options = vec![(None, "Off"), (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
-        (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"), (Some(SpringConfig::CURSOR_MEDIUM), "Gentle")];
-    if !options.iter().any(|(v,_)| *v == c.smoothing) { options.push((c.smoothing, "Custom")); }
-    panel::dropdown(ui, "Smoothing", &mut c.smoothing, &options);
-    if let Some(cfg) = &mut c.smoothing { spring_controls(ui, cfg); }
+    panel::switch(ui, "Click sounds", &mut a.click_sounds, true);
+    super::motion::collapse(ui, ui.id().with("click-sound-volume"), a.click_sounds, |ui| {
+        percentage(ui, "Volume", &mut a.click_volume, 0., 100.);
+    });
+    super::motion::collapse(ui, ui.id().with("cursor-movement"), show, |ui| {
+        panel::section(ui, "Movement");
+        if c.smoothing.is_some() { percentage(ui, "Tilt", &mut c.tilt, 0., 100.); }
+        let mut options = vec![(None, "Off"), (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
+            (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"), (Some(SpringConfig::CURSOR_MEDIUM), "Gentle")];
+        if !options.iter().any(|(v,_)| *v == c.smoothing) { options.push((c.smoothing, "Custom")); }
+        panel::dropdown(ui, "Smoothing", &mut c.smoothing, &options);
+        if let Some(cfg) = &mut c.smoothing { spring_controls(ui, cfg); }
+    });
 }
 
 fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
@@ -1217,22 +1263,36 @@ fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
     panel::size_menu(ui, "Size", &mut c.size, 4.);
     let mut idle = c.hide_idle_ms.is_some();
     if panel::toggle_row(ui, "Hide when idle", &mut idle) { c.hide_idle_ms = idle.then_some(2000.); }
-    if let Some(ms) = &mut c.hide_idle_ms {
-        panel::slider(ui, "Hide after", ms, 500.0..=10_000., 1., "ms");
-    }
+    let idle_visible = c.hide_idle_ms.is_some();
+    let mut idle_ms = c.hide_idle_ms.unwrap_or(2000.);
+    super::motion::collapse(ui, ui.id().with("cursor-hide-idle-slider"), idle_visible, |ui| {
+        panel::slider(ui, "Hide after", &mut idle_ms, 500.0..=10_000., 1., "ms");
+    });
+    c.hide_idle_ms = idle_visible.then_some(idle_ms);
     let mut looping = c.loop_ms.is_some();
     if panel::toggle_row(ui, "Loop position at end", &mut looping) { c.loop_ms = looping.then_some(1000.); }
-    if let Some(ms) = &mut c.loop_ms {
-        panel::slider(ui, "Loop over", ms, 300.0..=5000., 1., "ms");
-    }
+    let loop_visible = c.loop_ms.is_some();
+    let mut loop_ms = c.loop_ms.unwrap_or(1000.);
+    super::motion::collapse(ui, ui.id().with("cursor-loop-slider"), loop_visible, |ui| {
+        panel::slider(ui, "Loop over", &mut loop_ms, 300.0..=5000., 1., "ms");
+    });
+    c.loop_ms = loop_visible.then_some(loop_ms);
     let mut freeze = c.freeze_ms > 0.;
     if panel::toggle_row(ui, "Freeze at end", &mut freeze) { c.freeze_ms = if freeze { 1000. } else { 0. }; }
-    if c.freeze_ms > 0. { panel::slider(ui, "Freeze for", &mut c.freeze_ms, 200.0..=5000., 1., "ms"); }
+    let freeze_visible = c.freeze_ms > 0.;
+    let mut freeze_ms = if freeze_visible { c.freeze_ms } else { 1000. };
+    super::motion::collapse(ui, ui.id().with("cursor-freeze-slider"), freeze_visible, |ui| {
+        panel::slider(ui, "Freeze for", &mut freeze_ms, 200.0..=5000., 1., "ms");
+    });
+    if freeze_visible { c.freeze_ms = freeze_ms; }
     panel::section(ui, "Click effects");
     click_effect_picker(ui, &mut c.click_effect);
-    if let ClickEffect::Ripple { strength } = &mut c.click_effect {
-        panel::slider(ui, "Strength", strength, 0.5..=5., 0.01, "");
-    }
+    let ripple = matches!(c.click_effect, ClickEffect::Ripple { .. });
+    super::motion::collapse(ui, ui.id().with("click-ripple-strength"), ripple, |ui| {
+        if let ClickEffect::Ripple { strength } = &mut c.click_effect {
+            panel::slider(ui, "Strength", strength, 0.5..=5., 0.01, "");
+        }
+    });
 }
 
 pub(super) fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
@@ -1245,17 +1305,18 @@ pub(super) fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
     let c = &mut d.style.camera;
     let mut show = !c.hide;
     if panel::switch(ui, "Camera", &mut show, true).changed() { c.hide = !show; }
-    if !show { return; }
-    panel::camera_look(ui, c);
-    panel::camera_shadow(ui, c);
+    super::motion::collapse(ui, ui.id().with("camera-options"), show, |ui| {
+        panel::camera_look(ui, c);
+        panel::camera_shadow(ui, c);
+    });
 }
 
 fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     widgets::heading_text(ui, "Captions");
     toggle_row(ui, "Show captions", &mut d.style.captions.show);
-    if d.style.captions.show {
+    super::motion::collapse(ui, ui.id().with("captions-text-size"), d.style.captions.show, |ui| {
         slider(ui, "Text size", &mut d.style.captions.size, 0.5..=2.0, "×");
-    }
+    });
     let title = if ed.rec.transcript.is_empty() { "Transcription" } else { "Edit captions" };
     divided_section(ui, title, |ui| {
         if ed.rec.transcript.is_empty() {
@@ -1369,7 +1430,9 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         if mic_on && silent(peaks.and_then(|p| p.mic)) { caption(ui, "The microphone track is silent."); }
     }
-    if mic_on || narration { panel::toggle_row(ui, "Enhance voice", &mut a.enhance_mic); }
+    super::motion::collapse(ui, ui.id().with("enhance-voice"), mic_on || narration, |ui| {
+        panel::toggle_row(ui, "Enhance voice", &mut a.enhance_mic);
+    });
     percentage(ui, "Master volume", &mut a.volume, 0., 200.);
     if system {
         let mut on = system_on;
@@ -1379,7 +1442,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         if system_on && silent(peaks.and_then(|p| p.system)) { caption(ui, "The system audio track is silent."); }
     }
-    if mic_on || narration {
+    super::motion::collapse(ui, ui.id().with("voice-modulation"), mic_on || narration, |ui| {
         panel::section(ui, "Voice modulation");
         // Pitch between presets keeps its exact value and reads as Custom.
         let mut preset = match a.voice_pitch {
@@ -1398,12 +1461,15 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         panel::slider(ui, "Pitch", &mut a.voice_pitch, -3.0..=3., 0.1, " st");
         percentage(ui, "Warmth", &mut a.voice_warmth, 0., 100.);
-    }
+    });
     panel::section(ui, "Voice-over");
-    if narration && (mic_on || system_on) {
+    let ducking_available = narration && (mic_on || system_on);
+    super::motion::collapse(ui, ui.id().with("voiceover-ducking"), ducking_available, |ui| {
         panel::toggle_row(ui, "Lower recorded audio", &mut a.duck_under_voiceover);
-        if a.duck_under_voiceover { percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.); }
-    }
+        super::motion::collapse(ui, ui.id().with("voiceover-ducking-level"), a.duck_under_voiceover, |ui| {
+            percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.);
+        });
+    });
     let mut remove = None;
     for vo in &mut d.timeline.voiceovers {
         ui.add_space(8.);
@@ -1504,33 +1570,35 @@ fn zoom_panel(ui: &mut Ui, ed: &Editor, d: &mut Project, id: u64) {
     let Some(z) = d.timeline.zooms.iter_mut().find(|z| z.id == id) else { return };
     let mut enabled = !z.disabled;
     if panel::switch(ui, "Zoom", &mut enabled, true).changed() { z.disabled = !enabled; }
-    if !enabled { return; }
-    let current = match z.mode {
-        ZoomMode::Auto => 0,
-        ZoomMode::Manual { .. } => 1,
-        ZoomMode::FollowMouse => 2,
-    };
-    let mut mode = current;
-    panel::segments(ui, "", &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Cursor")]);
-    caption(ui, "Click the preview to choose where to zoom.");
-    panel::slider(ui, "Level", &mut z.scale, 1.0..=5., 0.01, "×");
-    panel::section(ui, "Focus");
-    let time = ed.source_at_playhead().max(z.start).min(z.end);
-    let mut target = ed.preview.scene.zoom_target(z, time);
-    if mode != current {
-        z.mode = match mode {
-            1 => ZoomMode::Manual { target },
-            2 => ZoomMode::FollowMouse,
-            _ => ZoomMode::Auto,
+    super::motion::collapse(ui, ui.id().with(("zoom-options", id)), enabled, |ui| {
+        let current = match z.mode {
+            ZoomMode::Auto => 0,
+            ZoomMode::Manual { .. } => 1,
+            ZoomMode::FollowMouse => 2,
         };
-    }
-    if panel::coordinates(ui, &mut target.x, &mut target.y, false) {
-        z.mode = ZoomMode::Manual { target };
-    }
-    panel::toggle_row(ui, "Instant zoom", &mut z.instant);
-    if !matches!(z.mode, ZoomMode::Manual { .. }) {
-        percentage(ui, "Edge snapping", &mut z.snap_edges, 0., 50.);
-    }
+        let mut mode = current;
+        panel::segments(ui, "", &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Cursor")]);
+        caption(ui, "Click the preview to choose where to zoom.");
+        panel::slider(ui, "Level", &mut z.scale, 1.0..=5., 0.01, "×");
+        panel::section(ui, "Focus");
+        let time = ed.source_at_playhead().max(z.start).min(z.end);
+        let mut target = ed.preview.scene.zoom_target(z, time);
+        if mode != current {
+            z.mode = match mode {
+                1 => ZoomMode::Manual { target },
+                2 => ZoomMode::FollowMouse,
+                _ => ZoomMode::Auto,
+            };
+        }
+        if panel::coordinates(ui, &mut target.x, &mut target.y, false) {
+            z.mode = ZoomMode::Manual { target };
+        }
+        panel::toggle_row(ui, "Instant zoom", &mut z.instant);
+        let snapping = !matches!(z.mode, ZoomMode::Manual { .. });
+        super::motion::collapse(ui, ui.id().with(("zoom-edge-snapping", id)), snapping, |ui| {
+            percentage(ui, "Edge snapping", &mut z.snap_edges, 0., 50.);
+        });
+    });
 }
 
 fn selection_timing(ui: &mut Ui, timing: &str) {
@@ -1564,10 +1632,11 @@ fn layout_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     let Some(l) = d.timeline.layouts.iter_mut().find(|l| l.id == id) else { return };
     panel::title(ui, "Camera layout");
     panel::segments(ui, "", &mut l.kind, &[(LayoutKind::Both, "Both"), (LayoutKind::ScreenOnly, "Screen"), (LayoutKind::CameraOnly, "Camera")]);
-    if l.kind == LayoutKind::Both {
+    let both = l.kind == LayoutKind::Both;
+    super::motion::collapse(ui, ui.id().with(("camera-size", id)), both, |ui| {
         let mut size = l.camera_size.unwrap_or(d.style.camera.size);
         if percentage(ui, "Camera size", &mut size, 10., 80.) { l.camera_size = Some(size); }
-    }
+    });
 }
 
 fn mask_panel(ui: &mut Ui, d: &mut Project, id: u64) {
