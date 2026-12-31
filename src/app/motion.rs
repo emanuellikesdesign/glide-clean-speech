@@ -146,9 +146,12 @@ pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui
         .id_salt(id)
         .max_rect(Rect::from_min_size(top, vec2(width, available_height)))
         .layout(*ui.layout()));
-    let clip_height = if opening { stored_height * amount } else { available_height };
-    let clip = Rect::from_min_size(top, vec2(width, clip_height));
-    child.set_clip_rect(child.clip_rect().intersect(clip));
+    // The layout bounds scroll with the content. Once open, inherit the
+    // viewport clip so controls below the initial fold can scroll into view.
+    if opening {
+        let reveal = Rect::from_min_size(top, vec2(width, stored_height * amount));
+        child.set_clip_rect(child.clip_rect().intersect(reveal));
+    }
     if amount < 1.0 {
         // Moving targets should not accept input until fully revealed.
         let opacity = child.opacity();
@@ -298,6 +301,31 @@ mod tests {
             content_id
         };
         assert_ne!(render(Id::new("zoom-a")), render(Id::new("zoom-b")));
+    }
+
+    #[test]
+    fn scrolled_camera_shadow_keeps_the_bottom_row_visible() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let mut camera = crate::project::model::CameraStyle { shadow: true, ..Default::default() };
+        for frame in 0..3 {
+            let output = crate::app::test_frame(&ctx, input(frame as f64), |ui| {
+                egui::ScrollArea::vertical().vertical_scroll_offset(260.0).show(ui, |ui| {
+                    collapse(ui, Id::new("camera"), true, |ui| {
+                        ui.add_space(180.0);
+                        crate::app::panel::camera_shadow(ui, &mut camera);
+                    });
+                });
+            });
+            if frame == 2 {
+                let (row, clip) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Blur" =>
+                        Some((Rect::from_min_size(t.pos, t.galley.size()), shape.clip_rect)),
+                    _ => None,
+                }).expect("camera shadow Blur label");
+                assert!(clip.contains_rect(row), "shadow row {row:?} clipped by {clip:?}");
+            }
+        }
     }
 
     #[test]
