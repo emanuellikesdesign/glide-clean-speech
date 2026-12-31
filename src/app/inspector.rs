@@ -406,6 +406,42 @@ mod tests {
     }
 
     #[test]
+    fn smoothing_folds_away_and_reopens_with_the_selected_preset() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        let mut cursor = CursorStyle::default();
+        let render = |time: f64, cursor: &mut CursorStyle| {
+            let mut height = 0.;
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 500.))),
+                time: Some(time), ..Default::default()
+            }, |ui| {
+                panel::begin(ui);
+                smoothing(ui, cursor);
+                height = ui.cursor().top();
+            });
+            let has = |label| output.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == label));
+            (height, has("Tilt"), has("Rigidity"), has("Smoothing"))
+        };
+        cursor.smoothing = Some(SpringConfig::CURSOR_SMOOTH);
+        let full = render(0., &mut cursor);
+        cursor.smoothing = None;
+        render(0.01, &mut cursor);
+        let closing = render(0.08, &mut cursor);
+        let off = render(0.21, &mut cursor);
+        assert!(closing.0 > off.0 && closing.0 < full.0 && closing.1 && closing.2);
+        assert!(!off.1 && !off.2 && off.3 && cursor.smoothing.is_none());
+        cursor.smoothing = Some(SpringConfig::CURSOR_RAPID);
+        render(0.22, &mut cursor);
+        let opening = render(0.30, &mut cursor);
+        assert!(opening.0 > off.0 && opening.0 < full.0);
+        assert_eq!(render(0.45, &mut cursor), full);
+        assert_eq!(cursor.smoothing, Some(SpringConfig::CURSOR_RAPID));
+    }
+
+    #[test]
     fn inspector_widget_ids_are_isolated_by_project_root() {
         let dir = tempfile::tempdir().unwrap();
         let a_path = dir.path().join("A.glide");
@@ -992,9 +1028,10 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             }
         }
         // Blurring a flat colour or a gradient changes nothing.
-        if matches!(s.background, Background::Wallpaper { .. } | Background::Image { .. }) {
-            panel::slider(ui, "Blur", &mut s.background_blur, 0.0..=60.0, 1., "px");
-        }
+        let blur = matches!(s.background, Background::Wallpaper { .. } | Background::Image { .. });
+        super::motion::settings(ui, ui.id().with("background-blur"), blur.then_some(&mut s.background_blur), |ui, blur| {
+            panel::slider(ui, "Blur", blur, 0.0..=60.0, 1., "px");
+        });
     }
     panel::section(ui, "Frame");
     use crate::project::model::DeviceFrame as D;
@@ -1248,13 +1285,19 @@ fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
     });
     super::motion::collapse(ui, ui.id().with("cursor-movement"), show, |ui| {
         panel::section(ui, "Movement");
-        if c.smoothing.is_some() { percentage(ui, "Tilt", &mut c.tilt, 0., 100.); }
-        let mut options = vec![(None, "Off"), (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
-            (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"), (Some(SpringConfig::CURSOR_MEDIUM), "Gentle")];
-        if !options.iter().any(|(v,_)| *v == c.smoothing) { options.push((c.smoothing, "Custom")); }
-        panel::dropdown(ui, "Smoothing", &mut c.smoothing, &options);
-        if let Some(cfg) = &mut c.smoothing { spring_controls(ui, cfg); }
+        smoothing(ui, c);
     });
+}
+
+fn smoothing(ui: &mut Ui, c: &mut CursorStyle) {
+    super::motion::settings(ui, ui.id().with("cursor-tilt"), c.smoothing.is_some().then_some(&mut c.tilt), |ui, tilt| {
+        percentage(ui, "Tilt", tilt, 0., 100.);
+    });
+    let mut options = vec![(None, "Off"), (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
+        (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"), (Some(SpringConfig::CURSOR_MEDIUM), "Gentle")];
+    if !options.iter().any(|(v,_)| *v == c.smoothing) { options.push((c.smoothing, "Custom")); }
+    panel::dropdown(ui, "Smoothing", &mut c.smoothing, &options);
+    super::motion::settings(ui, ui.id().with("cursor-spring"), c.smoothing.as_mut(), spring_controls);
 }
 
 fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
@@ -1264,35 +1307,28 @@ fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
     panel::size_menu(ui, "Size", &mut c.size, 4.);
     let mut idle = c.hide_idle_ms.is_some();
     if panel::toggle_row(ui, "Hide when idle", &mut idle) { c.hide_idle_ms = idle.then_some(2000.); }
-    let idle_visible = c.hide_idle_ms.is_some();
-    let mut idle_ms = c.hide_idle_ms.unwrap_or(2000.);
-    super::motion::collapse(ui, ui.id().with("cursor-hide-idle-slider"), idle_visible, |ui| {
-        panel::slider(ui, "Hide after", &mut idle_ms, 500.0..=10_000., 1., "ms");
+    super::motion::settings(ui, ui.id().with("cursor-hide-idle-slider"), c.hide_idle_ms.as_mut(), |ui, idle_ms| {
+        panel::slider(ui, "Hide after", idle_ms, 500.0..=10_000., 1., "ms");
     });
-    c.hide_idle_ms = idle_visible.then_some(idle_ms);
     let mut looping = c.loop_ms.is_some();
     if panel::toggle_row(ui, "Loop position at end", &mut looping) { c.loop_ms = looping.then_some(1000.); }
-    let loop_visible = c.loop_ms.is_some();
-    let mut loop_ms = c.loop_ms.unwrap_or(1000.);
-    super::motion::collapse(ui, ui.id().with("cursor-loop-slider"), loop_visible, |ui| {
-        panel::slider(ui, "Loop over", &mut loop_ms, 300.0..=5000., 1., "ms");
+    super::motion::settings(ui, ui.id().with("cursor-loop-slider"), c.loop_ms.as_mut(), |ui, loop_ms| {
+        panel::slider(ui, "Loop over", loop_ms, 300.0..=5000., 1., "ms");
     });
-    c.loop_ms = loop_visible.then_some(loop_ms);
     let mut freeze = c.freeze_ms > 0.;
     if panel::toggle_row(ui, "Freeze at end", &mut freeze) { c.freeze_ms = if freeze { 1000. } else { 0. }; }
     let freeze_visible = c.freeze_ms > 0.;
-    let mut freeze_ms = if freeze_visible { c.freeze_ms } else { 1000. };
-    super::motion::collapse(ui, ui.id().with("cursor-freeze-slider"), freeze_visible, |ui| {
-        panel::slider(ui, "Freeze for", &mut freeze_ms, 200.0..=5000., 1., "ms");
+    super::motion::settings(ui, ui.id().with("cursor-freeze-slider"), freeze_visible.then_some(&mut c.freeze_ms), |ui, freeze_ms| {
+        panel::slider(ui, "Freeze for", freeze_ms, 200.0..=5000., 1., "ms");
     });
-    if freeze_visible { c.freeze_ms = freeze_ms; }
     panel::section(ui, "Click effects");
     click_effect_picker(ui, &mut c.click_effect);
-    let ripple = matches!(c.click_effect, ClickEffect::Ripple { .. });
-    super::motion::collapse(ui, ui.id().with("click-ripple-strength"), ripple, |ui| {
-        if let ClickEffect::Ripple { strength } = &mut c.click_effect {
-            panel::slider(ui, "Strength", strength, 0.5..=5., 0.01, "");
-        }
+    let ripple = match &mut c.click_effect {
+        ClickEffect::Ripple { strength } => Some(strength),
+        _ => None,
+    };
+    super::motion::settings(ui, ui.id().with("click-ripple-strength"), ripple, |ui, strength| {
+        panel::slider(ui, "Strength", strength, 0.5..=5., 0.01, "");
     });
 }
 
@@ -1517,12 +1553,13 @@ pub(super) fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {
     let s = &mut d.style.shortcuts;
     panel::begin(ui);
     panel::switch(ui, "Keystrokes", &mut s.show, true);
-    if !s.show { return; }
-    panel::dropdown(ui, "Show", &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
-    panel::key_size(ui, &mut s.size);
-    if keys == 0 {
-        caption(ui, "No keystrokes were recorded. For your next recording, enable Record keystrokes and allow Input Monitoring in System Settings.");
-    }
+    super::motion::settings(ui, ui.id().with("keystroke-options"), s.show.then_some(s), |ui, s| {
+        panel::dropdown(ui, "Show", &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
+        panel::key_size(ui, &mut s.size);
+        if keys == 0 {
+            caption(ui, "No keystrokes were recorded. For your next recording, enable Record keystrokes and allow Input Monitoring in System Settings.");
+        }
+    });
 }
 
 fn motion_blur(ui: &mut Ui, m: &mut MotionBlur) {
@@ -1596,8 +1633,8 @@ fn zoom_panel(ui: &mut Ui, ed: &Editor, d: &mut Project, id: u64) {
         }
         panel::toggle_row(ui, "Instant zoom", &mut z.instant);
         let snapping = !matches!(z.mode, ZoomMode::Manual { .. });
-        super::motion::collapse(ui, ui.id().with(("zoom-edge-snapping", id)), snapping, |ui| {
-            percentage(ui, "Edge snapping", &mut z.snap_edges, 0., 50.);
+        super::motion::settings(ui, ui.id().with(("zoom-edge-snapping", id)), snapping.then_some(&mut z.snap_edges), |ui, edges| {
+            percentage(ui, "Edge snapping", edges, 0., 50.);
         });
     });
 }
@@ -1634,9 +1671,9 @@ fn layout_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     panel::title(ui, "Camera layout");
     panel::segments(ui, "", &mut l.kind, &[(LayoutKind::Both, "Both"), (LayoutKind::ScreenOnly, "Screen"), (LayoutKind::CameraOnly, "Camera")]);
     let both = l.kind == LayoutKind::Both;
-    super::motion::collapse(ui, ui.id().with(("camera-size", id)), both, |ui| {
-        let mut size = l.camera_size.unwrap_or(d.style.camera.size);
-        if percentage(ui, "Camera size", &mut size, 10., 80.) { l.camera_size = Some(size); }
+    super::motion::settings(ui, ui.id().with(("camera-size", id)), both.then_some(&mut l.camera_size), |ui, camera_size| {
+        let mut size = camera_size.unwrap_or(d.style.camera.size);
+        if percentage(ui, "Camera size", &mut size, 10., 80.) { *camera_size = Some(size); }
     });
 }
 

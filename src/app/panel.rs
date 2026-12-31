@@ -172,18 +172,22 @@ pub fn icon_segments<T: Copy + PartialEq>(
             response
         })
         .collect();
+    if let Some(index) = options.iter().position(|(v, _)| v == value) {
+        let id = responses[0].id.with("selected-segment");
+        let offset = super::motion::value(ui, id, index as f32);
+        let rect = responses[0].rect.translate(vec2(pitch * offset, 0.));
+        let (fill, edge) = if ui.visuals().dark_mode {
+            (Color32::from_rgb(92, 92, 96), Color32::from_rgb(108, 108, 112))
+        } else {
+            (p.separator, p.control_border)
+        };
+        ui.painter().rect(rect, 6, fill, Stroke::new(0.5, edge), StrokeKind::Inside);
+    }
     for (&(v, name), response) in options.iter().zip(responses) {
         let rect = response.rect;
         let active = *value == v;
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, name));
-        if active {
-            let (fill, edge) = if ui.visuals().dark_mode {
-                (Color32::from_rgb(92, 92, 96), Color32::from_rgb(108, 108, 112))
-            } else {
-                (p.separator, p.control_border)
-            };
-            ui.painter().rect(rect, 6, fill, Stroke::new(0.5, edge), StrokeKind::Inside);
-        } else if response.hovered() {
+        if !active && response.hovered() {
             ui.painter().rect_filled(rect, 6, p.hover);
         }
         focus(ui, &response);
@@ -602,7 +606,8 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
         other => other,
     };
     segments(ui, "", &mut c.shape, &[(S::Circle, "Circle"), (S::Squircle, "Squircle"), (custom, "Custom")]);
-    if !matches!(c.shape, S::Circle | S::Squircle) {
+    let dimensions = !matches!(c.shape, S::Circle | S::Squircle);
+    super::motion::settings(ui, ui.id().with("custom-shape"), dimensions.then_some(&mut *c), |ui, c| {
         let row = block(ui, ROW);
         let pitch = (row.width() + 8.) / 3.;
         let field = |i: f32| Rect::from_min_size(row.min + vec2(i * pitch, 0.), vec2(pitch - 8., ROW));
@@ -629,13 +634,15 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
             }
             c.roundness = radius / 2.;
         }
-    } else if c.shape.uses_roundness() {
+    });
+    let roundness = !dimensions && c.shape.uses_roundness();
+    super::motion::settings(ui, ui.id().with("shape-radius"), roundness.then_some(&mut c.roundness), |ui, roundness| {
         let row = block(ui, ROW);
-        let mut radius = c.roundness * 2.;
+        let mut radius = *roundness * 2.;
         if percent(ui, row, "Roundness", &mut radius, 0. ..=100., 1.) {
-            c.roundness = radius / 2.;
+            *roundness = radius / 2.;
         }
-    }
+    });
     divider(ui);
     heading(ui, "Size");
     let [normal, zoom] = pair(ui);
@@ -865,6 +872,7 @@ mod tests {
             })
             .count();
         assert_eq!(selected, 1);
+        for _ in 0..12 { render(vec![]); }
         for (x, raw) in [(40., "140"), (135., "91"), (230., "80")] {
             render(vec![]);
             click(pos2(x, 175.), |events| {

@@ -1523,6 +1523,7 @@ pub fn start_view(
         .show(ui, |ui| {
             widgets::set_slider_background(ui, p.sidebar);
             widgets::inspector_scroll_style(ui);
+            super::motion::tab_content(ui, egui::Id::new(*show_script));
             egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false).show(ui, |ui| {
                 widgets::inspector_content(ui);
                 if *show_script {

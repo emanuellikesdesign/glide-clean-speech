@@ -243,9 +243,48 @@ fn surrender_focus(ctx: &Context, id: Id) {
     ctx.data_mut(|data| data.remove::<Id>(key));
 }
 
+/// Fade in a new tab without moving its hit targets or running the previous tab.
+pub fn tab_content(ui: &mut Ui, tab: Id) {
+    let key = ui.id().with("active-tab");
+    let previous = ui.data_mut(|data| {
+        let previous = data.get_temp::<Id>(key);
+        data.insert_temp(key, tab);
+        previous
+    });
+    if previous.is_some_and(|prev| prev != tab) {
+        set_value(ui, key, 0.);
+    }
+    let progress = value(ui, key, 1.);
+    ui.multiply_opacity(0.2 + 0.8 * progress);
+}
+
+/// Keep a copy of the last settings for the closing frames. The disabled
+/// controls paint that copy without writing back to the project.
+pub fn settings<T: Clone + Send + Sync + 'static>(
+    ui: &mut Ui, id: Id, current: Option<&mut T>, draw: impl FnOnce(&mut Ui, &mut T),
+) {
+    let key = id.with("closing-settings");
+    collapse_inner(ui, id, current.is_some(), true, |ui| {
+        if let Some(current) = current {
+            if ui.is_enabled() {
+                draw(ui, current);
+            } else {
+                draw(ui, &mut current.clone());
+            }
+            ui.data_mut(|d| d.insert_temp(key, current.clone()));
+        } else if let Some(mut last) = ui.data(|d| d.get_temp::<T>(key)) {
+            draw(ui, &mut last);
+        }
+    });
+}
+
 /// Reveal optional controls and reserve their height while they open.
 /// Hidden closures are not run, so they cannot retain focus or mutate state.
 pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui)) {
+    collapse_inner(ui, id, visible, false, content);
+}
+
+fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, paint_closing: bool, content: impl FnOnce(&mut Ui)) {
     let ctx = ui.ctx().clone();
     let seen_id = id.with("seen");
     let seen = ctx.data(|data| data.get_temp::<bool>(seen_id).unwrap_or(false));
@@ -265,7 +304,7 @@ pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui
 
     let spacing = ui.spacing().item_spacing.y;
     let stored_height = ctx.data(|data| data.get_temp::<f32>(id).unwrap_or(0.0));
-    if !visible {
+    if !visible && !paint_closing {
         let height = stored_height * amount;
         ui.spacing_mut().item_spacing.y = spacing * amount;
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -279,29 +318,29 @@ pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui
     let top = ui.next_widget_position();
     let width = ui.available_width();
     let available_height = ui.available_height();
-    let opening = seen && duration > 0.0 && amount < 1.0;
+    let transitioning = seen && duration > 0.0 && amount < 1.0;
     let mut child = ui.new_child(egui::UiBuilder::new()
         .id_salt(id)
         .max_rect(Rect::from_min_size(top, vec2(width, available_height)))
         .layout(*ui.layout()));
     // The layout bounds scroll with the content. Once open, inherit the
     // viewport clip so controls below the initial fold can scroll into view.
-    if opening {
+    if transitioning {
         let reveal = Rect::from_min_size(top, vec2(width, stored_height * amount));
         child.set_clip_rect(child.clip_rect().intersect(reveal));
     }
-    if amount < 1.0 {
+    if !visible || amount < 1.0 {
         // Moving targets should not accept input until fully revealed.
         let opacity = child.opacity();
         child.disable();
-        child.set_opacity(opacity);
+        child.set_opacity(opacity * amount);
     }
     content(&mut child);
 
     let content_height = child.min_size().y;
-    // Opening clip and cursor allocation share one height basis. The new
+    // Clip and cursor allocation share one height basis. The new
     // measurement takes effect on the next frame, including in nested collapses.
-    let measured_height = if opening { stored_height } else { content_height };
+    let measured_height = if transitioning { stored_height } else { content_height };
     // Keep trailing spacing outside the measured rect so nested groups count it once.
     let height = measured_height * amount;
     let content_rect = Rect::from_min_size(top, vec2(width, content_height));
@@ -309,10 +348,10 @@ pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui
     ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.spacing_mut().item_spacing.y = spacing;
     ctx.data_mut(|data| {
-        data.insert_temp(id, content_height);
+        if visible { data.insert_temp(id, content_height); }
         data.insert_temp(seen_id, true);
     });
-    if amount >= 1.0 {
+    if visible && amount >= 1.0 {
         store_focus(&ctx, id, content_rect);
     }
 }
@@ -448,6 +487,28 @@ mod tests {
         assert_eq!(sample(98., 100., 0.75), (99., 100., 0.5));
         assert_eq!(sample(1.12, 1.10, 0.75), (1.11, 1.10, 0.5));
         assert_eq!(sample(0., 1500., 0.5), (500., 1000., 0.5));
+    }
+
+    #[test]
+    fn switching_tabs_fades_only_on_change_and_respects_reduce_motion() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        set_reduced_motion(&ctx, false);
+        let render = |time, tab| {
+            let mut opacity = 0.;
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                tab_content(ui, Id::new(tab));
+                opacity = ui.opacity();
+            });
+            opacity
+        };
+        assert_eq!(render(0., "cursor"), 1.);
+        let start = render(0.01, "audio");
+        let mid = render(0.08, "audio");
+        assert!(0. < start && start < mid && mid < 1.);
+        assert_eq!(render(0.25, "audio"), 1.);
+        set_reduced_motion(&ctx, true);
+        assert_eq!(render(0.26, "cursor"), 1.);
     }
 
     #[test]

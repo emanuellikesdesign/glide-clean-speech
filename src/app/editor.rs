@@ -929,6 +929,8 @@ impl Editor {
             .show(ui, |ui| {
                 widgets::set_slider_background(ui, p.inspector);
                 widgets::inspector_scroll_style(ui);
+                let tab = (self.selection == Selection::None).then_some(self.tab);
+                super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
                 if self.selection == Selection::None && self.tab == Tab::Teleprompter {
                     egui::ScrollArea::vertical().id_salt("editor-script")
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)

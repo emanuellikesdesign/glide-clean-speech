@@ -2569,15 +2569,16 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), sel, *label)
                     });
-                    let fill_color = if sel {
-                        if ui.visuals().dark_mode { Color32::from_rgb(0x5c, 0x5c, 0x60) } else { Color32::WHITE }
-                    } else if response.is_pointer_button_down_on() {
+                    let amount = super::motion::toggle(ui, response.id.with("selected"), sel);
+                    let selected_fill = if ui.visuals().dark_mode { Color32::from_rgb(0x5c, 0x5c, 0x60) } else { Color32::WHITE };
+                    let base = if response.is_pointer_button_down_on() {
                         p.pressed
                     } else if response.hovered() {
                         p.hover
                     } else {
                         Color32::TRANSPARENT
                     };
+                    let fill_color = lerp_color(base, selected_fill, amount);
                     if fill_color != Color32::TRANSPARENT {
                         ui.painter().rect_filled(rect, CornerRadius::same(5), fill_color);
                     }
@@ -2586,7 +2587,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                     ui.painter().rect_stroke(
                         rect,
                         CornerRadius::same(5),
-                        Stroke::new(0.5, if sel { p.control_border } else { Color32::TRANSPARENT }),
+                        Stroke::new(0.5, p.control_border.gamma_multiply(amount)),
                         egui::StrokeKind::Inside,
                     );
                     if response.has_focus() {
@@ -2597,7 +2598,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                         egui::Align2::CENTER_CENTER,
                         *label,
                         segment_font.clone(),
-                        if sel { p.accent_text } else { p.text },
+                        lerp_color(p.text, p.accent_text, amount),
                     );
                     if response.clicked() && !sel {
                         *value = *v;
