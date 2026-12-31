@@ -910,19 +910,25 @@ pub fn recents(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
         let size = vec2((ui.available_width() - theme::ROW_GAP) / 2.0, theme::CONTROL_H);
-        let open = ui.add_sized(size, egui::Button::new("Open recording…").stroke(Stroke::NONE));
+        let open = ui.add_sized(size, recording_button(ui, "Open recording…"));
         if open.on_hover_text("Choose a recording on disk").clicked() {
             ui.close();
             if let Some(f) = rfd::FileDialog::new().set_directory(dir).pick_folder() {
                 action = Action::Open(f);
             }
         }
-        if ui.add_sized(size, egui::Button::new("Show in Finder").stroke(Stroke::NONE)).on_hover_text("Show the recordings folder").clicked() {
+        if ui.add_sized(size, recording_button(ui, "Show in Finder")).on_hover_text("Show the recordings folder").clicked() {
             super::macos::open_folder(dir);
             ui.close();
         }
     });
     action
+}
+
+fn recording_button(ui: &Ui, label: &str) -> egui::Button<'static> {
+    let p = pal(ui);
+    egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, p.window))
+        .fill(p.text).corner_radius(8).stroke(Stroke::NONE)
 }
 
 /// Empty state for the recordings menu: what is missing and what fills it.
@@ -1331,8 +1337,7 @@ fn capture_strip(ui: &mut Ui, s: &mut Settings, dev: &Devices, live: &LiveView) 
         SourceKind::Display => "Record display",
         SourceKind::Device => "Record device",
     };
-    let button = egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, format!("     {title}"), p.window))
-        .fill(p.text).corner_radius(8).stroke(Stroke::NONE);
+    let button = recording_button(ui, &format!("     {title}"));
     let response = ui.put(record, button);
     let center = response.rect.center();
     let width = painter.layout_no_wrap(title.to_owned(), theme::TypeRole::PrimaryButton.font(), p.window).size().x;
