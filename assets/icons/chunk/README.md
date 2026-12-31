@@ -18,4 +18,4 @@ These interface icons have individual SVG Repo source records (public domain):
 - `vector-square.png`: https://www.svgrepo.com/svg/535720/vector-square
 - `video-camera.png`: https://www.svgrepo.com/svg/535721/video-camera
 
-The native `angle-down`, `angle-left` and `angle-right` masks use a 2-unit stroke on the original 16-unit grid, with square-cut ends and a miter join. The down chevron follows `(2,5) → (8,11) → (14,5)`; rotate it 90° clockwise for left and counterclockwise for right.
+The native `angle-down`, `angle-left`, `angle-right` and `checkmark` masks use a 2-unit stroke on the original 16-unit grid, with square-cut ends and a miter join. The down chevron follows `(2,5) → (8,11) → (14,5)`; rotate it 90° clockwise for left and counterclockwise for right. The checkmark follows `(2,7.5) → (6,11.5) → (14,3.5)`.
