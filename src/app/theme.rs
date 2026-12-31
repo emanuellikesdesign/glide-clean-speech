@@ -378,6 +378,7 @@ pub fn apply(ctx: &egui::Context) {
     });
     ctx.style_mut_of(egui::Theme::Light, |s| style_for(s, false));
     ctx.style_mut_of(egui::Theme::Dark, |s| style_for(s, true));
+    super::motion::sync(ctx);
 }
 
 #[cfg(test)]

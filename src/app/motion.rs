@@ -1,0 +1,405 @@
+//! Shared interface motion. Durations come from egui's style so the system's
+//! reduced-motion preference can disable every transition in one place.
+
+use egui::{Context, Id, Rect, Sense, Ui, vec2};
+use egui_animation::{animate_bool_eased, easing};
+
+pub const DURATION: f32 = 0.16;
+
+fn set_reduced_motion(ctx: &Context, reduced: bool) {
+    let duration = if reduced { 0.0 } else { DURATION };
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        if (ctx.style_of(theme).animation_time - duration).abs() > f32::EPSILON {
+            ctx.style_mut_of(theme, |style| style.animation_time = duration);
+        }
+    }
+}
+
+/// Keep native and crate-driven transitions on the current system preference.
+pub fn sync(ctx: &Context) {
+    set_reduced_motion(ctx, super::macos::prefers_reduced_motion());
+}
+
+/// Ease a binary control without changing its interaction bounds.
+pub fn toggle(ui: &Ui, id: impl egui::AsId, target: bool) -> f32 {
+    animate_bool_eased(ui.ctx(), id, target, easing::cubic_in_out, ui.style().animation_time)
+}
+
+#[derive(Clone, Copy)]
+struct ValueMotion {
+    from: f32,
+    to: f32,
+    started: f64,
+    value: f32,
+}
+
+/// Ease a scalar from its currently rendered value, including on reversal.
+pub fn value(ui: &Ui, id: impl egui::AsId, target: f32) -> f32 {
+    let id = Id::new(id).with("value-motion");
+    let ctx = ui.ctx();
+    let duration = ui.style().animation_time;
+    let now = ui.input(|input| input.time);
+    if duration <= 0.0 {
+        set_value_id(ui, id, target);
+        return target;
+    }
+    let mut state = ctx.data(|data| data.get_temp::<ValueMotion>(id)).unwrap_or(ValueMotion {
+        from: target,
+        to: target,
+        started: now,
+        value: target,
+    });
+    if state.to != target {
+        state.from = state.value;
+        state.to = target;
+        state.started = now;
+    }
+    let progress = ((now - state.started) as f32 / duration).clamp(0.0, 1.0);
+    state.value = state.from + (state.to - state.from) * easing::cubic_out(progress);
+    state.value = state.value.clamp(state.from.min(state.to), state.from.max(state.to));
+    if progress >= 1.0 {
+        state.from = target;
+        state.value = target;
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|data| data.insert_temp(id, state));
+    state.value
+}
+
+fn set_value_id(ui: &Ui, id: Id, target: f32) {
+    let now = ui.input(|input| input.time);
+    ui.ctx().data_mut(|data| data.insert_temp(id, ValueMotion {
+        from: target,
+        to: target,
+        started: now,
+        value: target,
+    }));
+}
+
+/// Keep the animation's starting point aligned with direct manipulation.
+pub fn set_value(ui: &Ui, id: impl egui::AsId, target: f32) {
+    set_value_id(ui, Id::new(id).with("value-motion"), target);
+}
+
+fn store_focus(ctx: &Context, id: Id, rect: Rect) {
+    let focused = ctx.memory(|memory| memory.focused());
+    let inside = focused.filter(|focused| {
+        ctx.read_response(*focused).is_some_and(|response| rect.contains_rect(response.rect))
+    });
+    let key = id.with("focus");
+    ctx.data_mut(|data| {
+        if let Some(focused) = inside {
+            data.insert_temp(key, focused);
+        } else {
+            data.remove::<Id>(key);
+        }
+    });
+}
+
+fn surrender_focus(ctx: &Context, id: Id) {
+    let key = id.with("focus");
+    if let Some(focused) = ctx.data(|data| data.get_temp::<Id>(key)) {
+        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    }
+    ctx.data_mut(|data| data.remove::<Id>(key));
+}
+
+/// Reveal optional controls and reserve their height while they open.
+/// Hidden closures are not run, so they cannot retain focus or mutate state.
+pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui)) {
+    let ctx = ui.ctx().clone();
+    let seen_id = id.with("seen");
+    let seen = ctx.data(|data| data.get_temp::<bool>(seen_id).unwrap_or(false));
+    let duration = ui.style().animation_time;
+    // Always advance the boolean manager, including at zero duration, so an old
+    // transition cannot resume when reduced motion is turned off again.
+    let amount = toggle(ui, id, visible);
+    if !visible {
+        surrender_focus(&ctx, id);
+    }
+    if amount <= 0.0 {
+        // Match the two parent IDs used by the visible path without allocating space.
+        ui.skip_ahead_auto_ids(2);
+        ctx.data_mut(|data| data.insert_temp(seen_id, true));
+        return;
+    }
+
+    let spacing = ui.spacing().item_spacing.y;
+    let stored_height = ctx.data(|data| data.get_temp::<f32>(id).unwrap_or(0.0));
+    if !visible {
+        let height = (stored_height + spacing) * amount;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        ui.spacing_mut().item_spacing.y = spacing;
+        // The blank allocation uses one ID; keep the visible path's total at two.
+        ui.skip_ahead_auto_ids(1);
+        ctx.data_mut(|data| data.insert_temp(seen_id, true));
+        return;
+    }
+
+    let top = ui.next_widget_position();
+    let width = ui.available_width();
+    let available_height = ui.available_height();
+    let opening = seen && duration > 0.0 && amount < 1.0;
+    let mut child = ui.new_child(egui::UiBuilder::new()
+        .id_salt(id)
+        .max_rect(Rect::from_min_size(top, vec2(width, available_height)))
+        .layout(*ui.layout()));
+    let clip_height = if opening { stored_height * amount } else { available_height };
+    let clip = Rect::from_min_size(top, vec2(width, clip_height));
+    child.set_clip_rect(child.clip_rect().intersect(clip));
+    if amount < 1.0 {
+        // Moving targets should not accept input until fully revealed.
+        let opacity = child.opacity();
+        child.disable();
+        child.set_opacity(opacity);
+    }
+    content(&mut child);
+
+    let content_height = child.min_size().y;
+    // Opening clip and cursor allocation share one height basis. The new
+    // measurement takes effect on the next frame, including in nested collapses.
+    let measured_height = if opening { stored_height } else { content_height };
+    let height = (measured_height + spacing) * amount;
+    let content_rect = Rect::from_min_size(top, vec2(width, content_height));
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    ui.spacing_mut().item_spacing.y = spacing;
+    ctx.data_mut(|data| {
+        data.insert_temp(id, content_height);
+        data.insert_temp(seen_id, true);
+    });
+    if amount >= 1.0 {
+        store_focus(&ctx, id, content_rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, RawInput, vec2};
+    use std::cell::Cell;
+
+    fn input(time: f64) -> RawInput {
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240., 200.))),
+            time: Some(time),
+            ..Default::default()
+        }
+    }
+
+    fn frame(ctx: &Context, time: f64, visible: bool) -> egui::FullOutput {
+        crate::app::test_frame(ctx, input(time), |ui| {
+            collapse(ui, Id::new("optional"), visible, |ui| {
+                ui.label("Optional controls");
+            });
+        })
+    }
+
+    #[test]
+    fn toggle_eases_and_reduced_motion_snaps() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let render = |time: f64, target: bool| {
+            let mut amount = 0.0;
+            crate::app::test_frame(&ctx, input(time), |ui| amount = toggle(ui, Id::new("switch"), target));
+            amount
+        };
+        assert_eq!(render(0.0, false), 0.0);
+        assert_eq!(render(0.0, true), 0.0);
+        let midpoint = render(0.08, true);
+        assert!((midpoint - 0.5).abs() < 0.001, "midpoint was {midpoint}");
+        assert_eq!(render(0.2, true), 1.0);
+        set_reduced_motion(&ctx, true);
+        assert_eq!(render(0.3, false), 0.0);
+        set_reduced_motion(&ctx, false);
+        assert_eq!(render(0.4, false), 0.0);
+    }
+
+    #[test]
+    fn slider_values_retarget_without_jumping() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let id = Id::new("slider");
+        let render = |time: f64, target: f32, direct: bool| {
+            let mut value = 0.0;
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                if direct {
+                    set_value(ui, id, target);
+                    value = target;
+                } else {
+                    value = super::value(ui, id, target);
+                }
+            });
+            value
+        };
+        assert_eq!(render(0.0, 0.2, false), 0.2);
+        assert_eq!(render(0.01, 0.8, false), 0.2);
+        let moving = render(0.02, 0.8, false);
+        assert!(moving > 0.2 && moving < 0.8, "value was {moving}");
+        assert_eq!(render(0.03, 0.8, true), 0.8);
+        assert_eq!(render(0.04, 0.8, false), 0.8);
+
+        let before_reversal = render(0.05, 0.1, false);
+        let reversal_start = render(0.06, 0.9, false);
+        assert_eq!(reversal_start, before_reversal);
+        let reversed = render(0.07, 0.9, false);
+        assert!(reversed >= before_reversal.min(0.9) && reversed <= before_reversal.max(0.9));
+        assert!((0.0..=1.0).contains(&reversed));
+        set_reduced_motion(&ctx, true);
+        assert_eq!(render(0.08, 0.4, false), 0.4);
+        set_reduced_motion(&ctx, false);
+        assert_eq!(render(0.09, 0.4, false), 0.4);
+    }
+
+    #[test]
+    fn collapse_preserves_ids_and_skips_hidden_content() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let runs = Cell::new(0);
+        let render = |time: f64, visible: bool, reduced: bool| {
+            set_reduced_motion(&ctx, reduced);
+            let mut following = Id::NULL;
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                collapse(ui, Id::new("optional"), visible, |ui| {
+                    runs.set(runs.get() + 1);
+                    ui.label("Optional controls");
+                });
+                following = ui.auto_id_with("after");
+                ui.label("After");
+            });
+            following
+        };
+        let ids = [
+            render(0.0, true, false),
+            render(0.01, true, false),
+            render(0.02, false, false),
+            render(0.03, false, true),
+            render(0.04, true, true),
+        ];
+        assert!(ids.windows(2).all(|pair| pair[0] == pair[1]), "following IDs changed: {ids:?}");
+        assert_eq!(runs.get(), 3, "hidden content ran");
+    }
+
+    #[test]
+    fn collapse_salts_content_by_id() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let render = |id: Id| {
+            let mut content_id = Id::NULL;
+            crate::app::test_frame(&ctx, input(0.0), |ui| {
+                collapse(ui, id, true, |ui| {
+                    content_id = ui.id();
+                    ui.label("Content");
+                });
+            });
+            content_id
+        };
+        assert_ne!(render(Id::new("zoom-a")), render(Id::new("zoom-b")));
+    }
+
+    #[test]
+    fn collapse_animates_trailing_spacing_with_height() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let id = Id::new("optional");
+        let render = |time: f64, visible: bool| {
+            let mut base = 0.0;
+            let mut after = 0.0;
+            let mut amount = 0.0;
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                ui.label("Before");
+                base = ui.cursor().top();
+                collapse(ui, id, visible, |ui| {
+                    ui.label("Optional controls");
+                });
+                after = ui.cursor().top();
+                amount = toggle(ui, id, visible);
+            });
+            (amount, after - base)
+        };
+        let mut samples = vec![render(0.0, true)];
+        let full_height = samples[0].1;
+        samples.extend([
+            render(0.01, true),
+            render(0.02, false),
+            render(0.10, false),
+            render(0.20, false),
+        ]);
+        for (amount, height) in samples {
+            assert!((height - amount * full_height).abs() < 0.75,
+                "height {height} did not track amount {amount} against {full_height}");
+        }
+    }
+
+    #[test]
+    fn opening_clip_does_not_overlap_following_controls_when_content_shrinks() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let id = Id::new("optional");
+        let render = |time: f64, visible: bool, tall: bool| {
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                collapse(ui, id, visible, |ui| {
+                    ui.label("Content");
+                    if tall {
+                        ui.add_space(80.0);
+                    }
+                });
+                ui.label("After");
+            })
+        };
+        render(0.0, true, true);
+        render(0.01, false, true);
+        render(0.20, false, true);
+        render(0.21, true, false);
+        let output = render(0.22, true, false);
+        let content = output.shapes.iter().find(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Content")).expect("content");
+        let after = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "After" => Some(text.pos.y),
+            _ => None,
+        }).expect("following control");
+        assert!(content.clip_rect.bottom() <= after + 0.75,
+            "clip {:?} overlaps following control at {after}", content.clip_rect);
+    }
+
+    #[test]
+    fn concealing_surrenders_contained_focus() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let render = |time: f64, visible: bool| {
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                collapse(ui, Id::new("optional"), visible, |ui| {
+                    let button = ui.button("Inside");
+                    if time == 0.0 {
+                        button.request_focus();
+                    }
+                });
+            });
+        };
+        render(0.0, true);
+        render(0.01, true);
+        assert!(ctx.memory(|memory| memory.focused()).is_some());
+        render(0.02, false);
+        assert_eq!(ctx.memory(|memory| memory.focused()), None);
+    }
+
+    #[test]
+    fn first_visible_render_and_reduced_motion_are_immediate() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        let first = frame(&ctx, 0.0, true);
+        assert!(first.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Optional controls")));
+
+        let reduced = Context::default();
+        crate::app::theme::apply(&reduced);
+        set_reduced_motion(&reduced, true);
+        assert_eq!(reduced.style_of(egui::Theme::Light).animation_time, 0.0);
+        assert_eq!(reduced.style_of(egui::Theme::Dark).animation_time, 0.0);
+        assert!(frame(&reduced, 0.0, false).shapes.is_empty());
+        assert!(frame(&reduced, 0.1, true).shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Optional controls")));
+    }
+}

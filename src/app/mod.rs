@@ -14,6 +14,7 @@ pub mod icons;
 pub mod inspector;
 pub mod macos;
 pub mod menubar;
+mod motion;
 pub mod player;
 pub mod preview;
 pub mod prompter;
@@ -39,6 +40,14 @@ fn test_frame(ctx: &egui::Context, input: egui::RawInput, draw: impl FnMut(&mut 
     let mut out = ctx.run_ui(input, draw);
     out.textures_delta.clear();
     out
+}
+
+/// Exact paint and geometry tests describe settled frames, not transition frames.
+#[cfg(test)]
+pub(crate) fn disable_animations(ctx: &egui::Context) {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.style_mut_of(theme, |style| style.animation_time = 0.0);
+    }
 }
 
 use std::path::PathBuf;
@@ -2042,6 +2051,7 @@ impl App {
         }
         let input = win.egui.take_egui_input(&win.window);
         let ctx = win.ctx.clone();
+        motion::sync(&ctx);
         let renderer = &mut win.renderer;
         // The overlay may close itself while drawing; remember that.
         let mut keep = true;
