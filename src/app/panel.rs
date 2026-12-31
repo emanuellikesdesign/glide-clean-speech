@@ -206,7 +206,7 @@ fn icon(ui: &Ui, center: egui::Pos2, name: &str) {
     let glyph = match name {
         "Display" | "Screen" => Some(Icon::Desktop),
         "Window" => Some(Icon::Window),
-        "Area" => Some(Icon::Crop),
+        "Area" => Some(Icon::VectorSquare),
         "iPhone/iPad" => Some(Icon::Mobile),
         "Camera" => Some(Icon::VideoCamera),
         "Both" => Some(Icon::Images),
@@ -777,7 +777,7 @@ mod tests {
         for (name, slug) in [
             ("Display", "desktop"),
             ("Window", "window"),
-            ("Area", "crop"),
+            ("Area", "vector-square"),
             ("iPhone/iPad", "mobile"),
             ("Camera", "video-camera"),
             ("Both", "images"),

@@ -62,6 +62,7 @@ pub enum Icon {
     Text,
     TriangleExclamation,
     Trash,
+    VectorSquare,
     Video,
     VideoCamera,
     VolumeHigh,
@@ -130,6 +131,7 @@ impl Icon {
             Self::Text => "text",
             Self::TriangleExclamation => "triangle-exclamation",
             Self::Trash => "trash",
+            Self::VectorSquare => "vector-square",
             Self::Video => "video",
             Self::VideoCamera => "video-camera",
             Self::VolumeHigh => "volume-high",
@@ -206,6 +208,7 @@ impl Icon {
             Text => "text",
             TriangleExclamation => "triangle-exclamation",
             Trash => "trash",
+            VectorSquare => "vector-square",
             Video => "video",
             VideoCamera => "video-camera",
             VolumeHigh => "volume-high",
@@ -310,6 +313,13 @@ mod tests {
     }
 
     #[test]
+    fn capture_icons_match_their_svg_repo_sources() {
+        // FNV-1a over the RGBA pixels of the white 64px masks from:
+        assert_eq!(fnv1a_rgba(Icon::VectorSquare), 0xab41b62307224b8d, "https://www.svgrepo.com/svg/535720/vector-square");
+        assert_eq!(fnv1a_rgba(Icon::VideoCamera), 0xeda28e9f10a1d825, "https://www.svgrepo.com/svg/535721/video-camera");
+    }
+
+    #[test]
     fn every_icon_decodes_to_a_64_pixel_mask() {
         for icon in [
             Icon::Ban, Icon::Bolt, Icon::Camera, Icon::CardStack, Icon::CursorClick, Icon::Palette, Icon::GaugeHigh,
@@ -320,7 +330,7 @@ mod tests {
             Icon::Layers, Icon::Cursor, Icon::Desktop, Icon::EyeSlash, Icon::Flashlight, Icon::Hand, Icon::Image, Icon::Images,
             Icon::Keyboard, Icon::Mobile, Icon::Moon, Icon::Pause, Icon::Play, Icon::Robot, Icon::Scissors, Icon::Screencast,
             Icon::SkipBackward, Icon::SquarePlus, Icon::Stop, Icon::Stopwatch, Icon::Sun, Icon::Text,
-            Icon::TriangleExclamation, Icon::Trash, Icon::Video, Icon::VideoCamera, Icon::VolumeHigh,
+            Icon::TriangleExclamation, Icon::Trash, Icon::VectorSquare, Icon::Video, Icon::VideoCamera, Icon::VolumeHigh,
             Icon::VolumeX, Icon::Waveform, Icon::Window, Icon::X, Icon::ZoomIn, Icon::ZoomOut,
         ] {
             let img = image::load_from_memory(icon.png()).unwrap_or_else(|e| panic!("{}: {e}", icon.slug()));

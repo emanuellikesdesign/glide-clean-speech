@@ -51,7 +51,7 @@ pub fn editor(ui: &mut Ui, selected: Option<Tab>) -> Option<Tab> {
 
 pub(super) const fn icon(tab: Option<Tab>) -> Icon {
     match tab {
-        None => Icon::Screencast,
+        None => Icon::VideoCamera,
         Some(Tab::Background) => Icon::Video,
         Some(Tab::Cursor) => Icon::Cursor,
         Some(Tab::Camera) => Icon::Camera,
@@ -135,6 +135,25 @@ mod tests {
             }).unwrap();
             assert_eq!(rail.top(), 800. - rail.right());
         }
+    }
+
+    #[test]
+    fn capture_setup_rail_paints_its_navigation_glyphs() {
+        let ctx = egui::Context::default();
+        super::super::theme::apply(&ctx);
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800., 600.))),
+            ..Default::default()
+        }, |ui| { setup(ui, &mut false); });
+        let painted: std::collections::BTreeSet<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.texture_id),
+            _ => None,
+        }).collect();
+        let expected: std::collections::BTreeSet<_> = ["video-camera", "card-stack"].iter().map(|slug| {
+            ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", *slug))))
+                .unwrap_or_else(|| panic!("rail did not load the {slug} mask")).id()
+        }).collect();
+        assert_eq!(painted, expected);
     }
 
     #[test]
