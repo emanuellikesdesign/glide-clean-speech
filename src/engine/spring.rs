@@ -57,16 +57,22 @@ impl SpringConfig {
         }
         let mut s = NumberSpring::new(0.0, *self);
         s.set_target(1000.0);
-        let step = 1000.0 / 60.0;
+        let step = if self.needs_substep(1000. / 60.) { 1. } else { 1000. / 60. };
         let mut t = 0.0;
         while !s.is_at_rest() {
-            s.step_raw(step);
+            s.step(step);
             t += step;
             if t > MAX_SETTLE_MS || s.value.is_nan() {
                 break;
             }
         }
         t
+    }
+
+    // Semi-implicit Euler is stable while k*h² + 2*c*h < 4*m.
+    fn needs_substep(&self, ms: f64) -> bool {
+        let h = ms / 1000.;
+        self.stiffness * h * h + 2. * self.damping * h >= 4. * self.mass
     }
 }
 
@@ -140,14 +146,24 @@ impl NumberSpring {
         }
         let whole = dt.floor() as usize;
         for _ in 0..whole {
-            self.step_raw(1.0);
+            self.step(1.0);
             if self.is_at_rest() {
                 return;
             }
         }
         let rest = dt - whole as f64;
         if rest > 1e-9 {
-            self.step_raw(rest);
+            self.step(rest);
+        }
+    }
+
+    fn step(&mut self, ms: f64) {
+        // At minimum momentum and maximum damping even 1 ms is too long.
+        if self.config.needs_substep(ms) {
+            self.step_raw(ms / 2.);
+            self.step_raw(ms / 2.);
+        } else {
+            self.step_raw(ms);
         }
     }
 
@@ -170,6 +186,19 @@ impl NumberSpring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_momentum_stays_bounded_at_maximum_damping() {
+        for fps in [10, 25, 30, 50, 60] {
+            let mut s = NumberSpring::new(0., SpringConfig::new(1500., 200., 0.1));
+            s.set_target(1000.);
+            for _ in 0..fps * 6 {
+                s.advance(1000. / fps as f64);
+                assert!((0. ..=1001.).contains(&s.value), "{fps} fps: {}", s.value);
+            }
+            assert!(s.is_at_rest(), "{fps} fps: {}", s.value);
+        }
+    }
 
     #[test]
     fn reaches_target_and_rests() {

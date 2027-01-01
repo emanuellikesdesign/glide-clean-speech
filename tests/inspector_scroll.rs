@@ -45,24 +45,28 @@ fn scrolled_inspector(events: Vec<Vec<Event>>) -> egui::FullOutput {
     output.unwrap()
 }
 
-/// The gradient a scroll scrim paints at the top and bottom of the panel.
+/// The eased scrim a scroll surface paints at the top and bottom of the panel.
 fn scrim(out: &egui::FullOutput) -> [Option<(f32, f32, f32)>; 2] {
     let mut result = [None, None];
     for clipped in &out.shapes {
         let egui::Shape::Mesh(mesh) = &clipped.shape else { continue };
-        if mesh.vertices.len() != 4 || mesh.vertices.iter().any(|v| v.color.is_opaque()) {
+        if mesh.vertices.len() < 5 {
             continue;
         }
         let bounds = mesh.calc_bounds();
         let x = (bounds.left() - 20.0).abs() < 0.5 && (bounds.right() - 300.0).abs() < 0.5;
-        if !x || (bounds.height() - 20.0).abs() > 0.5 || (bounds.width() - 280.0).abs() > 0.5 {
+        if !x || (bounds.height() - theme::SCRIM_SIZE).abs() > 0.5 || (bounds.width() - 280.0).abs() > 0.5 {
             continue;
         }
-        let alphas: Vec<u8> = mesh.vertices.iter().map(|v| v.color.a()).collect();
+        let first = mesh.vertices.first().unwrap().color.a();
+        let last = mesh.vertices.last().unwrap().color.a();
+        if first != 255 || last != 0 {
+            continue;
+        }
         if (bounds.top() - 20.0).abs() < 0.5 {
-            result[0] = Some((bounds.height(), alphas[0] as f32, alphas[3] as f32));
+            result[0] = Some((bounds.height(), first as f32, last as f32));
         } else if (bounds.bottom() - 220.0).abs() < 0.5 {
-            result[1] = Some((bounds.height(), alphas[0] as f32, alphas[2] as f32));
+            result[1] = Some((bounds.height(), first as f32, last as f32));
         }
     }
     result

@@ -36,7 +36,9 @@ pub(super) fn edits(ui: &mut Ui, ed: &mut Editor) {
     let fit = super::timeline::fit_scale(ui.available_width(), ed.duration());
     let mut scale = if ed.px_per_sec == 0. { fit } else { ed.px_per_sec };
     let before = scale;
-    let command = tools(ui, ed.rec.meta.camera.is_some(), ed.is_playing(), ed.looping, &mut scale, fit / 2.5..=(fit * 8.).max(400.));
+    let limits = fit / 2.5..=(fit * 8.).max(400.);
+    scale = scale.clamp(*limits.start(), *limits.end());
+    let command = tools(ui, ed.rec.meta.camera.is_some(), ed.is_playing(), ed.looping, &mut scale, limits);
     if before != scale {
         ed.px_per_sec = if (scale / fit - 1.).abs() < 0.001 { 0. } else { scale };
         ed.speech.scroll_timeline = true;
@@ -215,18 +217,18 @@ fn loop_button(ui: &mut Ui, looping: bool) -> egui::Response {
     let hovered = response.hovered() || preview == Some(Preview::Hover);
     let focused = response.has_focus() || preview == Some(Preview::Focus);
     let p = pal(ui);
+    let selection = super::motion::toggle(ui, response.id.with("selection"), looping && enabled);
+    let hover = super::motion::toggle(ui, response.id.with("hover"), hovered && enabled && !looping);
+    let resting = widgets::lerp_color(Color32::TRANSPARENT, p.hover, hover);
     let fill = if !enabled {
         Color32::TRANSPARENT
     } else if pressed {
         theme::accent()
-    } else if looping {
-        if hovered { theme::blend(p.pressed, p.hover) } else { p.pressed }
-    } else if hovered {
-        p.hover
     } else {
-        Color32::TRANSPARENT
+        let selected_fill = if hovered { theme::blend(p.pressed, p.hover) } else { p.pressed };
+        widgets::lerp_color(resting, selected_fill, selection)
     };
-    if fill != Color32::TRANSPARENT {
+    if fill.a() > 0 {
         ui.painter().rect_filled(rect, 6, fill);
     }
     if focused && enabled {
@@ -237,10 +239,8 @@ fn loop_button(ui: &mut Ui, looping: bool) -> egui::Response {
         p.tertiary
     } else if pressed {
         theme::ON_YELLOW
-    } else if looping || hovered {
-        p.text
     } else {
-        p.secondary
+        widgets::lerp_color(p.secondary, p.text, selection.max(hover))
     };
     Icon::ArrowsRepeat.paint(ui, rect.center(), 16.0, ink);
     response
@@ -394,7 +394,11 @@ pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, sca
                         .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: theme::SLIDER_KNOB_ASPECT })
                         .logarithmic(true).show_value(false).smart_aim(false))
                 }).inner;
-                widgets::toolbar_tooltip(ui, &response, "Timeline zoom · Double-click to fit");
+                let fit = *range.start() * 2.5;
+                let zoom = 100. * *scale / fit;
+                let max = 100. * range.end() / fit;
+                let hint = format!("Timeline zoom {zoom:.0}% · 40% – {max:.0}%\nDouble-click to fit");
+                widgets::toolbar_tooltip(ui, &response, &hint);
                 if response.double_clicked() { *scale = *range.start() * 2.5; }
                 let limits = f64::from(*range.start())..=f64::from(*range.end());
                 widgets::repaint_compact_slider(ui, &response, f64::from(*scale), limits, true, slider_width, false);
@@ -660,6 +664,7 @@ mod tests {
         }
         let ctx = Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let (pressed, _) = render(&ctx, "pressed", false);
         assert!(pressed.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(r) if r.rect.width() == PLAY_W && r.fill != theme::accent() && r.fill != Color32::TRANSPARENT)));

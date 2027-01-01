@@ -7,7 +7,7 @@ use super::{panel, widgets};
 use crate::project::model::Shadow;
 
 const STAGE: f32 = 288.0;
-pub(super) const PAD_HEIGHT: f32 = 172.;
+pub(super) const PAD_HEIGHT: f32 = 172.0 * 0.8;
 const DIRECTIONS: [(&str, f64, f32, f32); 8] = [
     ("Top left", 225.0, 0., 0.),
     ("Top", 270.0, 0.5, 0.),
@@ -80,7 +80,7 @@ fn geometry(rect: Rect, shadow: &Shadow) -> Geometry {
 
 /// The stage the paint code and tests measure against: the widget's own size.
 fn stage_rect() -> Rect {
-    Rect::from_center_size(Pos2::ZERO, vec2(277.0, 172.0))
+    Rect::from_center_size(Pos2::ZERO, vec2(277.0, PAD_HEIGHT))
 }
 
 fn map_point(rect: Rect, offset: Vec2) -> Pos2 {
@@ -119,8 +119,12 @@ fn update_from_pointer(shadow: &mut Shadow, mode: DragMode, offset: Vec2) {
 }
 
 fn nudge(shadow: &mut Shadow, angle_delta: i32, distance_delta: f64) {
-    shadow.angle = (normalize_angle(shadow.angle) + angle_delta as f64).rem_euclid(360.0);
-    shadow.distance = (shadow.distance + distance_delta).clamp(0.0, 100.0);
+    if angle_delta != 0 {
+        shadow.angle = normalize_angle((shadow.angle + angle_delta as f64).round());
+    }
+    if distance_delta != 0. {
+        shadow.distance = (shadow.distance + distance_delta).round().clamp(0.0, 100.0);
+    }
 }
 
 pub(super) fn controls(ui: &mut Ui, shadow: &mut Shadow) {
@@ -561,14 +565,15 @@ mod tests {
             Shape::Rect(r) if r.fill.a() == 255 => Some(r.rect),
             _ => None,
         });
-        let stage = boxes.find(|r| r.size() == vec2(277., 172.)).unwrap();
+        let stage = boxes.find(|r| r.size() == vec2(277., PAD_HEIGHT)).unwrap();
         let mut fields: Vec<_> = boxes.filter(|r| r.height() == theme::CONTROL_H).collect();
         fields.sort_by_key(|r| (r.top() as i32, r.left() as i32));
         let [a, b, c, d] = fields[..] else { panic!("{fields:?}") };
-        assert_eq!(a.top() - stage.bottom(), theme::ROW_GAP);
+        let near = |actual: f32, expected: f32| (actual - expected).abs() < 0.01;
+        assert!(near(a.top() - stage.bottom(), theme::ROW_GAP));
         assert_eq!(b.left() - a.right(), theme::ROW_GAP);
         assert_eq!(c.top() - a.bottom(), theme::ROW_GAP);
-        assert_eq!(a.union(b).center().x, stage.center().x);
+        assert!(near(a.union(b).center().x, stage.center().x));
         assert_eq!(c.x_range(), a.x_range());
         assert_eq!(d.x_range(), b.x_range());
     }
@@ -750,7 +755,7 @@ mod tests {
     #[test]
     fn default_torch_hides_only_the_nearby_snap_dot() {
         let geometry = geometry(stage_rect(), &Shadow::default());
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(277., 172.));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(277., PAD_HEIGHT));
         for (name, _, x, y) in DIRECTIONS {
             let offset = pointer_offset(rect, snap_point(rect, x, y));
             assert_eq!((offset - geometry.torch).length() < 34., name == "Top");

@@ -117,18 +117,18 @@ pub fn switch(ui: &mut Ui, title: &str, value: &mut bool, bold: bool) -> Respons
         response.mark_changed();
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, title));
-    label(ui, row.with_max_x(row.right() - 42.), title, bold);
-    let pill = Rect::from_center_size(row.right_center() - vec2(18., 0.), vec2(34., 20.));
-    let (fill, edge, thumb) = if *value {
-        (theme::accent(), Color32::from_rgb(255, 221, 68), Color32::from_rgb(33, 28, 9))
-    } else {
-        (Color32::from_rgb(74, 74, 77), Color32::from_rgb(89, 89, 92), Color32::WHITE)
-    };
+    let t = super::motion::toggle(ui, response.id, *value);
+    let center = row.right_center() - vec2(widgets::SWITCH_WIDTH / 2. + 1., 0.);
+    let (pill, knob) = widgets::switch_rects(center, t);
+    label(ui, row.with_max_x(pill.left() - 7.), title, bold);
+    let fill = widgets::lerp_color(Color32::from_rgb(74, 74, 77), theme::accent(), t);
+    let edge = widgets::lerp_color(Color32::from_rgb(89, 89, 92), Color32::from_rgb(255, 221, 68), t);
+    let thumb = widgets::lerp_color(Color32::WHITE, Color32::from_rgb(33, 28, 9), t);
     ui.painter().rect(pill, 10, fill, Stroke::new(1., edge), StrokeKind::Inside);
     if response.hovered() {
         ui.painter().rect_filled(pill, 10, pal(ui).hover);
     }
-    ui.painter().circle_filled(pill.center() + vec2(if *value { 7. } else { -7. }, 0.), 8., thumb);
+    ui.painter().rect_filled(knob, 8, thumb);
     focus(ui, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -172,18 +172,22 @@ pub fn icon_segments<T: Copy + PartialEq>(
             response
         })
         .collect();
+    if let Some(index) = options.iter().position(|(v, _)| v == value) {
+        let id = responses[0].id.with("selected-segment");
+        let offset = super::motion::value(ui, id, index as f32);
+        let rect = responses[0].rect.translate(vec2(pitch * offset, 0.));
+        let (fill, edge) = if ui.visuals().dark_mode {
+            (Color32::from_rgb(92, 92, 96), Color32::from_rgb(108, 108, 112))
+        } else {
+            (p.separator, p.control_border)
+        };
+        ui.painter().rect(rect, 6, fill, Stroke::new(0.5, edge), StrokeKind::Inside);
+    }
     for (&(v, name), response) in options.iter().zip(responses) {
         let rect = response.rect;
         let active = *value == v;
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, name));
-        if active {
-            let (fill, edge) = if ui.visuals().dark_mode {
-                (Color32::from_rgb(92, 92, 96), Color32::from_rgb(108, 108, 112))
-            } else {
-                (p.separator, p.control_border)
-            };
-            ui.painter().rect(rect, 6, fill, Stroke::new(0.5, edge), StrokeKind::Inside);
-        } else if response.hovered() {
+        if !active && response.hovered() {
             ui.painter().rect_filled(rect, 6, p.hover);
         }
         focus(ui, &response);
@@ -243,19 +247,18 @@ pub fn dropdown<T: Clone + PartialEq, S: AsRef<str>>(ui: &mut Ui, title: &str, v
     let current = options.iter().find(|(v, _)| v == value).map_or("Unavailable", |(_, s)| s.as_ref());
     let rect = if title.is_empty() { block(ui, ROW) } else { trailing(ui, title, 172.) };
     menu(ui, rect, title, current, |ui| {
-        egui::ScrollArea::vertical()
-            .max_height(320.)
-            .show(ui, |ui| {
-                for (v, name) in options {
-                    if widgets::menu_item(ui, name.as_ref(), v == value).on_hover_text(name.as_ref()).clicked() {
-                        *value = v.clone();
-                        ui.close();
-                        return true;
-                    }
+        let area = egui::ScrollArea::vertical().max_height(320.);
+        let surface = pal(ui).popover;
+        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+            for (v, name) in options {
+                if widgets::menu_item(ui, name.as_ref(), v == value).on_hover_text(name.as_ref()).clicked() {
+                    *value = v.clone();
+                    ui.close();
+                    return true;
                 }
-                false
-            })
-            .inner
+            }
+            false
+        })
     })
 }
 
@@ -300,6 +303,12 @@ pub fn number(ui: &mut Ui, rect: Rect, title: &str, v: &mut f64, range: RangeInc
     number_field(ui, rect, (title, title), v, range, step, unit)
 }
 
+fn snap(n: f64, range: &RangeInclusive<f64>, step: f64) -> f64 {
+    let (lo, hi) = (*range.start(), *range.end());
+    if n <= lo || n >= hi { n.clamp(lo, hi) }
+    else { ((n / step).round() * step).clamp(lo, hi) }
+}
+
 pub fn number_field(
     ui: &mut Ui,
     rect: Rect,
@@ -317,12 +326,10 @@ pub fn number_field(
     let id = ui.auto_id_with((name, unit));
     ui.skip_ahead_auto_ids(1);
     let edit_id = id.with("edit");
-    let snap = |n: f64| {
-        if n <= *range.start() || n >= *range.end() { n.clamp(*range.start(), *range.end()) }
-        else { ((n / step).round() * step).clamp(*range.start(), *range.end()) }
-    };
-    let draft = ui.data_mut(|d| d.remove_temp::<(String, String)>(edit_id));
-    let response = if let Some((initial, mut draft)) = draft {
+    let snap = |n| snap(n, &range, step);
+    let draft = ui.data_mut(|d| d.remove_temp::<(f64, String, String)>(edit_id));
+    let response = if let Some((original, initial, mut draft)) = draft.filter(|(original, _, _)| *original == old) {
+        super::motion::reset_number(ui, id, unit);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let edit = egui::TextEdit::singleline(&mut draft)
             .id(edit_id)
@@ -340,18 +347,16 @@ pub fn number_field(
         });
         if response.lost_focus() || !response.has_focus() {
             if draft != initial && !ui.input(|i| i.key_pressed(egui::Key::Escape))
-                && let Ok(n) = draft.trim().parse::<f64>()
-                && n.is_finite()
+                && let Some(n) = widgets::parse_field_number(&draft, unit)
             {
                 *v = snap(n);
             }
         } else {
-            ui.data_mut(|d| d.insert_temp(edit_id, (initial, draft)));
+            ui.data_mut(|d| d.insert_temp(edit_id, (original, initial, draft)));
         }
         response
     } else {
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::slider(true, *v, name));
         if response.drag_started() {
             ui.data_mut(|d| d.insert_temp(id, old));
         }
@@ -360,40 +365,80 @@ pub fn number_field(
             *v = snap(origin + (delta.x - delta.y) as f64 * step);
         }
         if response.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
             let delta = ui.input(|i| i.num_presses(egui::Key::ArrowUp) as f64 - i.num_presses(egui::Key::ArrowDown) as f64);
             if delta != 0. {
                 *v = snap(*v + step * delta);
             }
         }
+        numeric_access(ui, &response, v, &range, step, name);
         let n = format!("{:.2}", *v);
         let raw = n.trim_end_matches('0').trim_end_matches('.');
         if response.clicked() {
             use egui::text::{CCursor, CCursorRange};
-            ui.data_mut(|d| d.insert_temp(edit_id, (raw.to_owned(), raw.to_owned())));
+            ui.data_mut(|d| d.insert_temp(edit_id, (*v, raw.to_owned(), raw.to_owned())));
             ui.memory_mut(|m| m.request_focus(edit_id));
             let mut state = egui::text_edit::TextEditState::default();
             state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(raw.len()))));
             state.store(ui.ctx(), edit_id);
         }
-        let value = format!("{raw}{unit}");
         let inner = rect.shrink2(vec2(8., 0.));
-        let width = ui.painter().layout_no_wrap(value.clone(), font.clone(), p.text).size().x;
         if !centered {
-            widgets::field_scale(ui, rect, *v, &range, unit, 7.);
+            widgets::field_scale(ui, id, &response, rect, *v, &range, 7.);
+        }
+        let bounds = if centered { rect } else { inner };
+        let align = if centered { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER };
+        let rolling = super::motion::rolling_number(ui, id, bounds, align, *v, unit, &font);
+        let value = format!("{raw}{unit}");
+        if !centered {
+            let width = rolling.map_or_else(
+                || ui.painter().layout_no_wrap(value.clone(), font.clone(), p.text).size().x,
+                |r| r.width(),
+            );
             text(ui, inner.with_max_x(inner.right() - width - 3.), Align2::LEFT_CENTER, title, FontId::proportional(13.), p.secondary);
         }
-        text(
-            ui,
-            if centered { rect } else { inner },
-            if centered { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER },
-            &value,
-            font,
-            p.text,
-        );
+        if rolling.is_none() {
+            text(ui, bounds, align, &value, font, p.text);
+        }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
     };
+    if step == 50. && unit == "%" && range == (0. ..=100.) {
+        widgets::input_hint(ui, &response, || "0%, 50% or 100%".into());
+    } else {
+        widgets::range_hint(ui, &response, &range, unit);
+    }
     focus(ui, &response);
     *v != old
+}
+
+fn numeric_access(ui: &Ui, response: &Response, value: &mut f64, range: &RangeInclusive<f64>, step: f64, label: &str) {
+    use egui::accesskit::{Action, ActionData};
+    let enabled = response.enabled();
+    if enabled {
+        ui.input(|input| {
+            let inc = input.num_accesskit_action_requests(response.id, Action::Increment);
+            let dec = input.num_accesskit_action_requests(response.id, Action::Decrement);
+            if inc != dec {
+                *value = snap(*value + (inc as f64 - dec as f64) * step, range, step);
+            }
+            for request in input.accesskit_action_requests(response.id, Action::SetValue) {
+                if let Some(ActionData::NumericValue(n)) = request.data && n.is_finite() {
+                    *value = snap(n, range, step);
+                }
+            }
+        });
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, *value, label));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_min_numeric_value(*range.start());
+        node.set_max_numeric_value(*range.end());
+        node.set_numeric_value_step(step);
+        if enabled {
+            node.add_action(Action::SetValue);
+            if *value > *range.start() { node.add_action(Action::Decrement); }
+            if *value < *range.end() { node.add_action(Action::Increment); }
+        }
+    });
 }
 
 pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>, step: f64, unit: &str) -> bool {
@@ -416,7 +461,7 @@ pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>,
     let (rail, travel) = widgets::slider_geometry(track);
     if let Some(pt) = r.interact_pointer_pos() && hi > lo {
         let raw = egui::remap_clamp(pt.x, travel, 0. ..=1.) as f64;
-        *v = if raw >= 1. { hi } else { (lo + (raw * (hi - lo) / step).round() * step).clamp(lo, hi) };
+        *v = if raw >= 1. { hi } else { snap(lo + raw * (hi - lo), &range, step) };
     }
     if r.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
@@ -426,14 +471,23 @@ pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>,
         } else if ui.input(|i| i.key_pressed(egui::Key::End)) {
             *v = hi;
         } else if delta != 0. {
-            *v = (*v + step * delta).clamp(lo, hi);
+            *v = snap(*v + step * delta, &range, step);
         }
     }
-    number_field(ui, field, ("", title), v, range, step, unit);
-    r.widget_info(|| egui::WidgetInfo::slider(true, *v, title));
+    numeric_access(ui, &r, v, &range, step, title);
+    number_field(ui, field, ("", title), v, range.clone(), step, unit);
+    widgets::range_hint(ui, &r, &range, unit);
     let t = if hi > lo { ((*v - lo) / (hi - lo)).clamp(0., 1.) as f32 } else { 0. };
+    let t = if r.dragged() || r.is_pointer_button_down_on() || r.drag_stopped() {
+        super::motion::set_value(ui, r.id.with("fraction"), t);
+        t
+    } else {
+        super::motion::value(ui, r.id.with("fraction"), t)
+    };
     let center = pos2(egui::lerp(travel, t), track.center().y);
-    ui.painter().rect_filled(rail, 2, pal(ui).control);
+    let hover = super::motion::toggle(ui, r.id.with("hover"), r.hovered());
+    let rail_color = widgets::lerp_color(pal(ui).control, pal(ui).hover, hover * 0.65);
+    ui.painter().rect_filled(rail, 2, rail_color);
     if t > 0. {
         ui.painter().rect_filled(rail.with_max_x(center.x), 2, theme::accent());
     }
@@ -472,7 +526,7 @@ pub fn coordinates(ui: &mut Ui, x: &mut f64, y: &mut f64, anchors_only: bool) ->
 }
 
 pub(super) fn bounded_coordinates(ui: &mut Ui, x: &mut f64, y: &mut f64, anchors_only: bool, room: (f64, f64)) -> bool {
-    let rect = block(ui, super::shadow::PAD_HEIGHT);
+    let rect = block(ui, crate::app::shadow::PAD_HEIGHT);
     pad(ui, rect);
     let mut changed = false;
     let dots = rect.shrink(18.);
@@ -590,7 +644,8 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
         other => other,
     };
     segments(ui, "", &mut c.shape, &[(S::Circle, "Circle"), (S::Squircle, "Squircle"), (custom, "Custom")]);
-    if !matches!(c.shape, S::Circle | S::Squircle) {
+    let dimensions = !matches!(c.shape, S::Circle | S::Squircle);
+    super::motion::settings(ui, ui.id().with("custom-shape"), dimensions.then_some(&mut *c), 0., |ui, c| {
         let row = block(ui, ROW);
         let pitch = (row.width() + 8.) / 3.;
         let field = |i: f32| Rect::from_min_size(row.min + vec2(i * pitch, 0.), vec2(pitch - 8., ROW));
@@ -617,13 +672,15 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
             }
             c.roundness = radius / 2.;
         }
-    } else if c.shape.uses_roundness() {
+    });
+    let roundness = !dimensions && c.shape.uses_roundness();
+    super::motion::settings(ui, ui.id().with("shape-radius"), roundness.then_some(&mut c.roundness), 0., |ui, roundness| {
         let row = block(ui, ROW);
-        let mut radius = c.roundness * 2.;
+        let mut radius = *roundness * 2.;
         if percent(ui, row, "Roundness", &mut radius, 0. ..=100., 1.) {
-            c.roundness = radius / 2.;
+            *roundness = radius / 2.;
         }
-    }
+    });
     divider(ui);
     heading(ui, "Size");
     let [normal, zoom] = pair(ui);
@@ -689,9 +746,10 @@ pub fn camera_shadow(
     camera: &mut crate::project::model::CameraStyle,
 ) {
     switch(ui, "Shadow", &mut camera.shadow, true);
-    if camera.shadow {
+    let visible = camera.shadow;
+    super::motion::collapse(ui, ui.id().with("camera-shadow-options"), visible, |ui| {
         shadow(ui, &mut camera.shadow_settings);
-    }
+    });
 }
 
 #[cfg(test)]
@@ -852,6 +910,7 @@ mod tests {
             })
             .count();
         assert_eq!(selected, 1);
+        for _ in 0..12 { render(vec![]); }
         for (x, raw) in [(40., "140"), (135., "91"), (230., "80")] {
             render(vec![]);
             click(pos2(x, 175.), |events| {
@@ -880,10 +939,11 @@ mod tests {
             };
             render(vec![]);
             if i < 9 {
-                click(pos2(18. + (i % 3) as f32 * 121.5, 41. + (i / 3) as f32 * 68.), render);
+                let step = (crate::app::shadow::PAD_HEIGHT - 36.) / 2.;
+                click(pos2(18. + (i % 3) as f32 * 121.5, 41. + (i / 3) as f32 * step), render);
                 assert_eq!((x, y), ((i % 3) as f64 / 2., (i / 3) as f64 / 2.));
             } else {
-                click(pos2(if i == 9 { 103. } else { 199. }, 256.), render);
+                click(pos2(if i == 9 { 103. } else { 199. }, 256. - (172. - crate::app::shadow::PAD_HEIGHT)), render);
                 assert_eq!(v, if i == 9 { 25. } else { 95. });
             }
         }
@@ -953,28 +1013,31 @@ mod tests {
         });
         render(vec![]);
         let cursor = |pt| render(vec![Event::PointerMoved(pt)]).platform_output.cursor_icon;
-        for y in [18., 86., 154.] {
+        let shift = 172. - crate::app::shadow::PAD_HEIGHT;
+        let row = (crate::app::shadow::PAD_HEIGHT - 36.) / 2.;
+        for y in [18., 18. + row, crate::app::shadow::PAD_HEIGHT - 18.] {
             for x in [18., WIDTH / 2., WIDTH - 18.] {
                 assert_eq!(cursor(pos2(x, y)), egui::CursorIcon::PointingHand);
             }
         }
-        assert_ne!(cursor(pos2(75., 86.)), egui::CursorIcon::PointingHand);
-        assert_eq!(cursor(pos2(WIDTH - 18., 233.)), egui::CursorIcon::PointingHand);
-        assert_eq!(cursor(pos2(18., 271.)), egui::CursorIcon::PointingHand);
+        assert_ne!(cursor(pos2(75., 18. + row / 2.)), egui::CursorIcon::PointingHand);
+        assert_eq!(cursor(pos2(WIDTH - 18., 233. - shift)), egui::CursorIcon::PointingHand);
+        assert_eq!(cursor(pos2(18., 271. - shift)), egui::CursorIcon::PointingHand);
     }
 
     #[test]
     fn numeric_fields_show_tenths_and_clip_the_fill_to_the_value() {
         let ctx = Context::default();
         theme::apply(&ctx);
-        for (value, max, unit, fraction) in [
-            (0., 100., "%", 0.), (25., 40., "%", 0.25), (150., 150., "%", 1.),
-            (180., 360., "°", 0.5), (15., 20., "px", 0.75),
+        for (value, min, max, unit, fraction) in [
+            (10., 10., 80., "%", 0.), (45., 10., 80., "%", 0.5), (80., 10., 80., "%", 1.),
+            (25., 0., 40., "%", 0.625), (150., 0., 200., "%", 0.75),
+            (180., 0., 360., "°", 0.5), (15., 0., 20., "px", 0.75),
         ] {
             let mut n = value;
             let out = frame(&ctx, vec![], |ui| {
                 let rect = block(ui, ROW);
-                number(ui, rect, "Amount", &mut n, 0. ..=max, 1., unit);
+                number(ui, rect, "Amount", &mut n, min..=max, 1., unit);
             });
             let input = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, ROW));
             let fill = out.shapes.iter().find_map(|s| match &s.shape {
@@ -993,10 +1056,7 @@ mod tests {
                 egui::Shape::LineSegment { points, .. } => Some(points),
                 _ => None,
             }).collect();
-            assert_eq!(marks.len(), 9);
-            for points in marks {
-                assert_eq!((points[0].y + points[1].y) / 2., input.center().y);
-            }
+            assert!(marks.is_empty(), "idle numeric field should not draw unit marks");
             assert_eq!(n, value);
         }
     }
@@ -1020,6 +1080,8 @@ mod tests {
             assert_eq!(rail.width(), width - 107. - GAP - 68.);
             for (point, expected) in [(rail.left_center(), "0%"), (rail.right_center(), "100%")] {
                 click(point + vec2(if expected == "0%" { 1. } else { -1. }, 0.), |events| { render(events); });
+                // Let the spring digits settle before matching the complete value string.
+                for _ in 0..120 { render(vec![]); }
                 let out = render(vec![]);
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected)));
                 let thumb = out.shapes.iter().find_map(|s| match &s.shape {
@@ -1054,6 +1116,29 @@ mod tests {
         render(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
         render(vec![]);
         assert_eq!(v, 99.125);
+    }
+
+    #[test]
+    fn bounded_percent_shows_limits_while_editing_and_clamps_input() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut value = 45.;
+        let mut render = |events| frame(&ctx, events, |ui| {
+            let rect = block(ui, ROW);
+            number(ui, rect, "Normal", &mut value, 10. ..=80., 1., "%");
+        });
+        let output = render(vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some("Normal")
+            && n.min_numeric_value() == Some(10.) && n.max_numeric_value() == Some(80.)));
+        click(pos2(100., 15.), |events| { render(events); });
+        render(vec![]);
+        let output = render(vec![Event::Text("95%".into())]);
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "10% – 80%")));
+        render(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert_eq!(value, 80.);
     }
 
     #[test]

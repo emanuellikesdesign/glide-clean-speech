@@ -76,7 +76,7 @@ pub struct TeleprompterSettings {
     pub wpm: f32,
     /// Script text size in points.
     pub font_size: f32,
-    /// Background opacity (0.20..=0.95) for seeing behind the prompter.
+    /// Background opacity (0.25..=0.95) for seeing behind the prompter.
     pub opacity: f32,
     /// Remembered bottom-left origin in screen points for Floating placement.
     pub custom_origin: Option<[f64; 2]>,
@@ -402,7 +402,10 @@ pub static CAPTURING_SHORTCUT: std::sync::atomic::AtomicBool = std::sync::atomic
 /// A shortcut button that records the next key combination when clicked.
 fn shortcut_row(ui: &mut Ui, label: &str, combo: &mut Option<Combo>) -> bool {
     let id = ui.id().with(("shortcut", label));
-    let capturing = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let capturing = ui.is_enabled() && ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if !capturing {
+        ui.data_mut(|d| d.insert_temp(id, false));
+    }
     if capturing {
         CAPTURING_SHORTCUT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -479,7 +482,8 @@ fn size_label((w, h): (u32, u32)) -> String {
 pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option<(u32, u32)> {
     use crate::capture::winsize::PRESETS;
     let current = (w.size.0.round() as u32, w.size.1.round() as u32);
-    let fits = |(a, b): (u32, u32)| a as f64 <= w.display.0 && b as f64 <= w.display.1 && (a, b) != current;
+    let max = (w.display.0.clamp(200., 10_000.) as u32, (w.display.1 - 25.).clamp(200., 10_000.) as u32);
+    let fits = |(a, b): (u32, u32)| a <= max.0 && b <= max.1 && (a, b) != current;
     let custom_id = ui.id().with("custom-window-size");
     let mut custom: Option<[u32; 2]> = ui.data(|d| d.get_temp(custom_id));
     let mut picked = None;
@@ -541,10 +545,9 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
     if let Some(c) = &mut custom {
         let mut done = false;
         ui.horizontal(|ui| {
-            let max = (w.display.0.min(10_000.0) as u32, w.display.1.min(10_000.0) as u32);
-            ui.add(egui::DragValue::new(&mut c[0]).range(200..=max.0).suffix(" w"));
+            widgets::integer_input(ui, &mut c[0], 200..=max.0, " pt", None);
             ui.label("×");
-            ui.add(egui::DragValue::new(&mut c[1]).range(200..=max.1).suffix(" h"));
+            widgets::integer_input(ui, &mut c[1], 200..=max.1, " pt", None);
             // Consume Return/Esc so a surrounding picker doesn't act on them too.
             if ui.button("Resize").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 picked = Some((c[0], c[1]));
@@ -581,6 +584,13 @@ const OPTION_W: f32 = 128.0;
 
 fn panel_button(ui: &mut Ui, label: &str) -> egui::Response {
     ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label))
+}
+
+fn fit_area(area: &mut [f64; 4], width: f64, height: f64) {
+    area[2] = area[2].clamp(8., width);
+    area[3] = area[3].clamp(8., height);
+    area[0] = area[0].clamp(0., width - area[2]);
+    area[1] = area[1].clamp(0., height - area[3]);
 }
 
 /// Capture sources shown in normal builds. The device implementation remains
@@ -672,21 +682,43 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             if panel_button(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
                 action = Action::SelectArea;
             }
-            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", s.area[2], s.area[3], s.area[0], s.area[1]);
+            let (_, _, _, width, height) = super::macos::display_frame(s.display);
+            let (width, height) = if width < 8. || height < 8. {
+                caption(ui, "Select an area on a connected display.");
+                let (_, _, _, w, h) = super::macos::display_frame(0);
+                (w.max(8.), h.max(8.))
+            } else { (width, height) };
+            // The picker intersects the saved rectangle with the display.
+            let mut area = s.area;
+            area[2] = area[2].min(width - area[0]);
+            area[3] = area[3].min(height - area[1]);
+            fit_area(&mut area, width, height);
+            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", area[2], area[3], area[0], area[1]);
             widgets::disclosure(summary).id_salt("area-dimensions").show(ui, |ui| {
                 for (i, label) in ["Left", "Top", "Width", "Height"].iter().enumerate() {
                     widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
-                        ui.add_sized([OPTION_W, theme::CONTROL_H], egui::DragValue::new(&mut s.area[i]).speed(1.0).suffix(" pt").range(0.0..=8000.0))
-                            .on_hover_text("Drag to adjust or click to type. Hold Shift while dragging for finer control.");
+                        let bounds = [0. ..=width - area[2], 0. ..=height - area[3], 8. ..=width, 8. ..=height];
+                        let input = egui::DragValue::new(&mut area[i]).speed(1.).suffix(" pt").range(bounds[i].clone())
+                            .custom_parser(|text| widgets::parse_field_number(text, "pt"));
+                        let response = ui.add_sized([OPTION_W, theme::CONTROL_H], input);
+                        widgets::scrub_hint(ui, &response, &bounds[i], " pt");
+                        if response.changed() {
+                            fit_area(&mut area, width, height);
+                            s.area = area;
+                        }
                     });
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding.x = 2.0;
-                    let width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
+                    let button_width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
                     for (name, w, h) in [("1280×720", 1280.0, 720.0), ("1920×1080", 1920.0, 1080.0), ("1080×1080", 1080.0, 1080.0)] {
-                        if ui.add_sized([width, theme::CONTROL_H], egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, pal(ui).text))).clicked() {
-                            s.area[2] = w;
-                            s.area[3] = h;
+                        let button = egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, pal(ui).text))
+                            .min_size(vec2(button_width, theme::CONTROL_H));
+                        if ui.add_enabled(w <= width && h <= height, button).on_disabled_hover_text("Larger than this display").clicked() {
+                            area[2] = w;
+                            area[3] = h;
+                            fit_area(&mut area, width, height);
+                            s.area = area;
                         }
                     }
                 });
@@ -713,14 +745,14 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         });
     }
     toggle_row(ui, "Microphone", &mut s.mic);
-    if s.mic {
+    super::motion::collapse(ui, ui.id().with("microphone-options"), s.mic, |ui| {
         let mut mics = vec![(None, "System default".to_string())];
         mics.extend(dev.mics.iter().map(|m| (Some(m.id.clone()), m.name.clone())));
         combo(ui, "mic", &mut s.mic_id, &mics);
         if crate::capture::camera::builtin_mic_off(s.mic_id.as_deref()) {
             widgets::description(ui, "The lid is closed, so the built-in microphone only records silence. Choose another microphone.");
         }
-    }
+    });
     toggle_row(ui, "System audio", &mut s.system_audio);
 
     recording_options(ui, s, action)
@@ -742,12 +774,12 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         tp.set_placement(if floating { Placement::Floating } else { Placement::Notch });
         changed = true;
     }
-    let mut size = f64::from(tp.font_size) / 20.;
+    let mut size = f64::from(tp.font_size.clamp(14., 34.)) / 20.;
     if panel::slider(ui, "Text size", &mut size, 0.7..=1.7, 0.05, "×") {
         tp.font_size = (size * 20.).round() as f32;
         changed = true;
     }
-    let mut opacity = (f64::from(tp.opacity) * 100.).round();
+    let mut opacity = (f64::from(tp.opacity) * 100.).round().clamp(25., 95.);
     if panel::slider(ui, "Opacity", &mut opacity, 25.0..=95.0, 1., "%") {
         tp.opacity = (opacity / 100.) as f32;
         changed = true;
@@ -771,8 +803,10 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
     }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 294.), Sense::hover());
     panel::pad(ui, rect);
+    let surface = pal(ui).field;
     let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.)));
-    let focused = egui::ScrollArea::vertical().id_salt("script-text").auto_shrink(false).show(&mut editor, |ui| {
+    let area = egui::ScrollArea::vertical().id_salt("script-text").auto_shrink(false);
+    let focused = widgets::scroll_with_fades_on(&mut editor, area, false, surface, |ui, _| {
         let edit = egui::TextEdit::multiline(&mut tp.script)
             .frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(17)
             .hint_text(RichText::new("Type or paste your script…").color(pal(ui).secondary))
@@ -780,7 +814,7 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         let response = ui.add(edit);
         changed |= response.changed();
         response.has_focus()
-    }).inner;
+    });
     if focused {
         ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, pal(ui).accent_line), egui::StrokeKind::Inside);
     }
@@ -817,15 +851,15 @@ fn recording_options(ui: &mut Ui, s: &mut Settings, mut action: Action) -> Actio
     if panel::switch(ui, "Keyboard shortcuts", &mut expanded, false).on_hover_text("Show shortcut settings").changed() {
         ui.data_mut(|d| d.insert_temp(id, expanded));
     }
-    if expanded {
-        let mut changed = false;
+    let mut changed = false;
+    super::motion::collapse(ui, ui.id().with("shortcut-settings-options"), expanded, |ui| {
         changed |= shortcut_row(ui, "Start / stop", &mut s.hotkeys.record);
         changed |= shortcut_row(ui, "Pause / resume", &mut s.hotkeys.pause);
         changed |= shortcut_row(ui, "Cancel recording", &mut s.hotkeys.cancel);
         widgets::description(ui, "Click a shortcut, then press the new keys (⌫ clears, ⎋ keeps it).");
-        if changed {
-            action = Action::HotkeysChanged;
-        }
+    });
+    if changed {
+        action = Action::HotkeysChanged;
     }
     if matches!(s.source, SourceKind::Display | SourceKind::Area) {
         panel::divider(ui);
@@ -901,7 +935,8 @@ pub fn recents(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
     if projects.is_empty() {
         recordings_empty(ui);
     } else {
-        egui::ScrollArea::vertical().id_salt("recordings-list").max_height(LIST_MAX_H).auto_shrink([false, true]).show(ui, |ui| {
+        let area = egui::ScrollArea::vertical().id_salt("recordings-list").max_height(LIST_MAX_H).auto_shrink([false, true]);
+        widgets::scroll_with_fades_on(ui, area, false, p.popover, |ui, _| {
             ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
             action = recent_list(ui, projects, thumbs, current, ui.available_width());
         });
@@ -955,8 +990,12 @@ fn recent_list(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
         let (rect, resp) = ui.allocate_exact_size(vec2(width, RECENT_ROW_H), Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, open, &e.name));
-        if resp.hovered() || open {
-            ui.painter().rect_filled(rect, CornerRadius::same(7), if open { p.pressed } else { p.hover });
+        let selection = super::motion::toggle(ui, resp.id.with("selection"), open);
+        let hover = super::motion::toggle(ui, resp.id.with("hover"), resp.hovered() && !open);
+        let resting = widgets::lerp_color(Color32::TRANSPARENT, p.hover, hover);
+        let fill = widgets::lerp_color(resting, p.pressed, selection);
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
         }
         if resp.has_focus() {
             ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.5, p.accent_line), egui::StrokeKind::Inside);
@@ -971,8 +1010,8 @@ fn recent_list(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
         // Reserve the same column on every row so opening a project never reflows its name.
         let check = rect.right_center() - vec2(16., 0.);
         let text_w = check.x - 8.0 - theme::ROW_GAP - x;
-        if open {
-            widgets::Icon::Checkmark.paint(ui, check, 16.0, p.accent_text);
+        if selection > 0.0 {
+            widgets::Icon::Checkmark.paint(ui, check, 12.0 + 4.0 * selection, p.accent_text.linear_multiply(selection));
         }
         let mut name_job = theme::singleline_job(theme::TypeRole::Button, e.name.clone(), p.text);
         name_job.wrap.max_width = text_w;
@@ -1182,15 +1221,22 @@ impl Chrome<'_> {
             (group.with_max_x(divider), CornerRadius { nw: 8, sw: 8, ..Default::default() }, &main, false),
             (group.with_min_x(divider), CornerRadius { ne: 8, se: 8, ..Default::default() }, &menu, options_open),
         ] {
-            if open || response.hovered() {
-                let fill = if open || response.is_pointer_button_down_on() { p.pressed } else { p.hover };
+            let selection = super::motion::toggle(ui, response.id.with("selection"), open);
+            let hover = super::motion::toggle(ui, response.id.with("hover"), response.hovered() && !open);
+            let resting = widgets::lerp_color(Color32::TRANSPARENT, p.hover, hover);
+            let fill = if response.is_pointer_button_down_on() {
+                p.pressed
+            } else {
+                widgets::lerp_color(resting, p.pressed, selection)
+            };
+            if fill.a() > 0 {
                 painter.rect_filled(rect, corners, fill);
             }
             if response.has_focus() {
                 painter.rect_stroke(rect, corners, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
             }
         }
-        painter.circle_filled(main_rect.left_center() + vec2(18., 0.), 6., RED);
+        painter.circle_filled(main_rect.left_center() + vec2(18., 0.), 4.5, RED);
         painter.text(main_rect.left_center() + vec2(32., 0.), egui::Align2::LEFT_CENTER, &label, theme::TypeRole::Button.font(), p.text);
         let arrow = group.with_min_x(divider).center();
         widgets::chevron(ui, arrow, 12., if options_open || menu.hovered() { p.text } else { p.secondary }, options_open);
@@ -1264,6 +1310,7 @@ fn audio_control(ui: &mut Ui, rect: egui::Rect, label: &str, on: &mut bool, leve
         response.mark_changed();
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, label));
+    let enabled_amount = super::motion::toggle(ui, response.id, *on);
     let painter = ui.painter();
     if response.hovered() || response.is_pointer_button_down_on() {
         painter.rect_filled(rect, 7, if response.is_pointer_button_down_on() { p.pressed } else { p.hover });
@@ -1271,13 +1318,14 @@ fn audio_control(ui: &mut Ui, rect: egui::Rect, label: &str, on: &mut bool, leve
     if response.has_focus() {
         painter.rect_stroke(rect, 7, Stroke::new(1.5, p.accent_line), egui::StrokeKind::Inside);
     }
-    let fg = if *on { p.text } else { p.secondary };
+    let fg = widgets::lerp_color(p.secondary, p.text, enabled_amount);
     painter.text(rect.left_center() + vec2(10., 0.), egui::Align2::LEFT_CENTER, label,
         theme::TypeRole::Body.font(), fg);
     let center = rect.right_center() - vec2(32., 0.);
-    if !*on {
-        painter.text(center, egui::Align2::CENTER_CENTER, "Off", theme::TypeRole::Caption.font(), p.secondary);
-    } else {
+    if enabled_amount < 1.0 {
+        painter.text(center, egui::Align2::CENTER_CENTER, "Off", theme::TypeRole::Caption.font(), p.secondary.linear_multiply(1.0 - enabled_amount));
+    }
+    if enabled_amount > 0.0 {
         let db = 20. * level.unwrap_or_default().max(1e-6).log10();
         for i in 0..11 {
             let threshold = -60. + i as f32 * 5.4;
@@ -1288,7 +1336,7 @@ fn audio_control(ui: &mut Ui, rect: egui::Rect, label: &str, on: &mut bool, leve
                 _ => Color32::from_rgb(48, 185, 111),
             };
             let pos = center + vec2((i as f32 - 5.) * 4., 0.);
-            painter.rect_filled(egui::Rect::from_center_size(pos, vec2(2.5, 12.)), 1, color);
+            painter.rect_filled(egui::Rect::from_center_size(pos, vec2(2.5, 12.)), 1, color.linear_multiply(enabled_amount));
         }
     }
     let verb = if *on { "Disable" } else { "Enable" };
@@ -1507,7 +1555,9 @@ pub fn start_view(
         .show(ui, |ui| {
             widgets::set_slider_background(ui, p.sidebar);
             widgets::inspector_scroll_style(ui);
-            egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false).show(ui, |ui| {
+            super::motion::tab_content(ui, egui::Id::new(*show_script));
+            let area = egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false);
+            widgets::scroll_with_fades_on(ui, area, false, p.sidebar, |ui, _| {
                 widgets::inspector_content(ui);
                 if *show_script {
                     ui.add_space(f32::from(theme::PANEL_INSET));
@@ -1600,6 +1650,16 @@ fn ago(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_inputs_respect_the_display_and_recording_minimum() {
+        let mut area = [300., 100., 1280., 720.];
+        fit_area(&mut area, 1440., 800.);
+        assert_eq!(area, [160., 80., 1280., 720.]);
+        area = [0., 0., 0., 1080.];
+        fit_area(&mut area, 1440., 800.);
+        assert_eq!(area, [0., 0., 8., 800.]);
+    }
 
     #[test]
     fn camera_drag_preserves_position_on_an_axis_without_room() {
@@ -1816,6 +1876,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut settings = Settings::default();
         let mut devices = Devices::default();
         let mut thumbs = Thumbs::default();
@@ -2000,6 +2061,7 @@ mod tests {
     fn record_split_preserves_non_pointer_clicks_beside_gap_pointer_events() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut settings = Settings::default();
         let mut devices = Devices::default();
         let mut thumbs = Thumbs::default();
@@ -2138,7 +2200,31 @@ mod tests {
                 let record_right = record.1.x + record.2.x + 8.0 + theme::ROW_GAP + theme::TOOLBAR_BUTTON;
                 let export_left = export.1.x - 16.0;
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c)
-                    if c.fill == RED && c.radius == 6. && c.center == egui::pos2(record_left + 18., 24.))));
+                    if c.fill == RED && c.radius == 4.5 && c.center == egui::pos2(record_left + 18., 24.))));
+                let p = theme::palette(false);
+                let title_rect = egui::Rect::from_min_max(
+                    egui::pos2(title_left, 8.),
+                    egui::pos2(title_right, 8. + theme::TOOLBAR_BUTTON),
+                );
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.rect == title_rect
+                        && r.fill == p.control
+                        && r.corner_radius == egui::CornerRadius::same(8)
+                        && r.stroke == egui::Stroke::new(1., p.control_border))),
+                    "the title button does not share Record's filled control surface");
+                let divider_inside_title = out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::LineSegment { points, stroke }
+                        if (points[0].x - points[1].x).abs() < 0.01
+                            && points[0].x > title_left
+                            && points[0].x < title_right
+                            && *stroke == egui::Stroke::new(1., p.control_border)));
+                assert!(!divider_inside_title, "the single title button must not draw a divider");
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.rect.size() == vec2(record_right - record_left, theme::TOOLBAR_BUTTON)
+                        && r.fill == p.control
+                        && r.corner_radius == egui::CornerRadius::same(8)
+                        && r.stroke == egui::Stroke::new(1., p.control_border))),
+                    "Record lost its filled control surface");
                 assert!((record_left - settings - half - 24.).abs() < 0.01);
                 assert!((export_left - record_right - 12.).abs() < 0.01);
                 assert!((width - 16. - (export.1.x + export.2.x + 16.)).abs() < 1.0);
@@ -2181,6 +2267,7 @@ mod tests {
     fn back_and_title_keep_their_actions() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut settings = Settings::default();
         let mut devices = Devices::default();
         let mut thumbs = Thumbs::default();
@@ -2491,6 +2578,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let width = theme::PANEL_W - 2.0 * f32::from(theme::PANEL_INSET);
         let mut dev = Devices {
             windows: vec![win(10, &"Long title ".repeat(30))],

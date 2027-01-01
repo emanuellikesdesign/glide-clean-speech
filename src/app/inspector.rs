@@ -11,28 +11,38 @@ use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
 
 pub fn ui(ui: &mut Ui, ed: &mut Editor) {
+    // Project roots isolate inspector widget, animation and focus state even
+    // when different projects reuse the same timeline item IDs.
+    let tab = (ed.selection == Selection::None).then_some(ed.tab);
+    let scope = (ed.package.root.clone(), tab, ed.selection);
+    ui.push_id(scope, |ui| ui_inner(ui, ed));
+}
+
+fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
     widgets::panel_spacing(ui);
     widgets::inspector_scroll_style(ui);
     if ed.selection == Selection::None && ed.tab == Tab::Transcript {
         let mut draft = ed.project.clone();
-        egui::ScrollArea::vertical()
+        let area = egui::ScrollArea::vertical()
             .id_salt("caption-options")
             .max_height(260.0)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let surface = pal(ui).inspector;
+        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
         ed.commit(draft);
         widgets::gap(ui, theme::GROUP_GAP);
         super::transcript::panel(ui, ed);
         return;
     }
     let panel = (ed.selection == Selection::None).then_some(ed.tab);
-    egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .id_salt(("inspector", panel, std::mem::discriminant(&ed.selection)))
         .auto_shrink(false)
         // Long panels fade at their edges instead of showing a scrollbar handle.
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    let surface = pal(ui).inspector;
+    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
         widgets::inspector_content(ui);
         let mut draft = ed.project.clone();
         if !matches!(ed.selection, Selection::Slice(_) | Selection::Mask(_)) {
@@ -212,6 +222,7 @@ mod tests {
         for (mut crop, dimensions) in [
             (crate::engine::geom::Rect::new(0.08, 0.12, 0.76, 0.68), "730 × 408"),
             (crate::engine::geom::Rect::new(0.45, 0.45, 0.1, 0.1), "96 × 60"),
+            (crate::engine::geom::Rect::new(0.45, 0., 0.05, 1.), "48 × 600"),
         ] {
             let output = render_crop(&ctx, &mut crop, vec![]);
             for label in [dimensions] {
@@ -223,6 +234,7 @@ mod tests {
         }
 
         let mut crop = crate::engine::geom::Rect::UNIT;
+        for _ in 0..120 { render_crop(&ctx, &mut crop, vec![]); }
         let output = render_crop(&ctx, &mut crop, vec![]);
         let pos = output.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == "0%" => Some(text.pos + text.galley.size() / 2.0),
@@ -335,14 +347,14 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A scroll scrim: a 20-point gradient from the panel colour to transparent.
+    /// A shared scroll scrim: an eased falloff from the panel colour to transparent.
     fn fades_at_an_edge(output: &egui::FullOutput) -> bool {
         output.shapes.iter().any(|shape| matches!(
             &shape.shape,
-            egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4
-                && mesh.vertices.iter().any(|v| v.color.a() > 0)
+            egui::Shape::Mesh(mesh) if mesh.vertices.len() > 4
+                && mesh.vertices.iter().any(|v| v.color.a() == 255)
                 && mesh.vertices.iter().any(|v| v.color.a() == 0)
-                && (mesh.calc_bounds().height() - 20.0).abs() < 0.5
+                && (mesh.calc_bounds().height() - theme::SCRIM_SIZE).abs() < 0.5
         ))
     }
 
@@ -395,6 +407,142 @@ mod tests {
             render(&mut tab, vec![click(false)]);
             assert_eq!(tab, *expected, "{label}");
         }
+    }
+
+    #[test]
+    fn voice_over_takes_unfold_when_added_and_fold_away_when_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Takes.glide");
+        crate::synth::write_package(&path, 2.0, 640, 400).unwrap();
+        let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        ed.tab = Tab::Audio;
+        ed.rec.meta.mic = Some(crate::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
+        let ids: Vec<u64> = (0..3).map(|_| ed.project.timeline.new_id()).collect();
+        let take = |id| VoiceOver { id, file: "take.wav".into(), duration: 1000., ..Default::default() };
+        let timings = std::cell::RefCell::new(Vec::new());
+        ed.project.timeline.voiceovers = vec![take(ids[0]), take(ids[1])];
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        // Each take paints one timing row. The record action sits below them all.
+        let render = |ed: &mut Editor, time: f64| {
+            let mut draft = ed.project.clone();
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 1000.0))),
+                time: Some(time),
+                ..Default::default()
+            }, |panel| audio(panel, ed, &mut draft));
+            ed.commit(draft);
+            *timings.borrow_mut() = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(" – ") => Some(t.galley.text().to_owned()),
+                _ => None,
+            }).collect();
+            let text = |label: &str| output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(label) => Some(t.pos.y),
+                _ => None,
+            }).collect::<Vec<_>>();
+            (text(" – ").len(), text("Record from playhead")[0])
+        };
+        // The caption under the takes depends on the system's microphone, which
+        // can take a frame to report. Measure only after the panel has settled.
+        for _ in 0..3 { render(&mut ed, 0.); }
+        let (rows, two) = render(&mut ed, 0.);
+        assert_eq!(rows, 2, "two takes paint two timing rows");
+        assert_eq!(render(&mut ed, 0.), (2, two), "a settled panel does not move between frames");
+        ed.project.timeline.voiceovers.pop();
+        let (rows, start) = render(&mut ed, 0.01);
+        assert_eq!(rows, 2);
+        assert!((start - two).abs() < 0.1, "the fold starts from the settled position: {start} {two}");
+        let (rows, closing) = render(&mut ed, 0.09);
+        let one = render(&mut ed, 0.3).1;
+        assert_eq!(rows, 2, "a deleted take folds away before it disappears");
+        assert!(one < closing && closing < two, "rows below a deleted take move up as it folds: {one} {closing} {two}");
+        ed.project.timeline.voiceovers.push(take(ids[2]));
+        render(&mut ed, 0.31);
+        let (_, opening) = render(&mut ed, 0.38);
+        assert!(one < opening && opening < two);
+        assert_eq!(render(&mut ed, 0.6), (2, two));
+        assert_eq!(ed.project.timeline.voiceovers.len(), 2);
+        ed.project.timeline.voiceovers.insert(1, VoiceOver { start: 500., ..take(ids[1]) });
+        render(&mut ed, 0.61);
+        render(&mut ed, 0.85);
+        let order = timings.borrow().clone();
+        assert_eq!(order.len(), 3);
+        assert_ne!(order[1], order[2]);
+        ed.project.timeline.voiceovers.remove(1);
+        render(&mut ed, 0.87);
+        assert_eq!(*timings.borrow(), order, "the closing row must stay between the other takes");
+    }
+
+    #[test]
+    fn smoothing_folds_away_and_reopens_with_the_selected_preset() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        let mut cursor = CursorStyle::default();
+        let render = |time: f64, cursor: &mut CursorStyle| {
+            let mut height = 0.;
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 500.))),
+                time: Some(time), ..Default::default()
+            }, |ui| {
+                panel::begin(ui);
+                smoothing(ui, cursor);
+                height = ui.cursor().top();
+            });
+            let has = |label| output.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == label));
+            (height, has("Tilt"), has("Rigidity"), has("Smoothing"))
+        };
+        cursor.smoothing = Some(SpringConfig::CURSOR_SMOOTH);
+        let full = render(0., &mut cursor);
+        cursor.smoothing = None;
+        render(0.01, &mut cursor);
+        let closing = render(0.08, &mut cursor);
+        let off = render(0.21, &mut cursor);
+        assert!(closing.0 > off.0 && closing.0 < full.0 && closing.1 && closing.2);
+        assert!(!off.1 && !off.2 && off.3 && cursor.smoothing.is_none());
+        cursor.smoothing = Some(SpringConfig::CURSOR_RAPID);
+        render(0.22, &mut cursor);
+        let opening = render(0.30, &mut cursor);
+        assert!(opening.0 > off.0 && opening.0 < full.0);
+        assert_eq!(render(0.45, &mut cursor), full);
+        assert_eq!(cursor.smoothing, Some(SpringConfig::CURSOR_RAPID));
+        cursor.smoothing = None;
+        render(0.46, &mut cursor);
+        for t in [0.5, 0.6, 0.7] {
+            crate::app::test_frame(&ctx, RawInput { time: Some(t), ..Default::default() }, |_| {});
+        }
+        assert_eq!(render(0.71, &mut cursor), off, "returning to the tab resumed a stale fold");
+    }
+
+    #[test]
+    fn inspector_widget_ids_are_isolated_by_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let a_path = dir.path().join("A.glide");
+        let b_path = dir.path().join("B.glide");
+        crate::synth::write_package(&a_path, 2.0, 640, 400).unwrap();
+        crate::synth::write_package(&b_path, 2.0, 640, 400).unwrap();
+        let mut a = Editor::open(&a_path, crate::render::Gpu::headless().unwrap()).unwrap();
+        let mut b = Editor::open(&b_path, crate::render::Gpu::headless().unwrap()).unwrap();
+        for ed in [&mut a, &mut b] {
+            ed.tab = Tab::Audio;
+            ed.rec.meta.mic = Some(crate::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
+        }
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let render = |ed: &mut Editor| {
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 800.0))),
+                ..Default::default()
+            }, |panel| super::ui(panel, ed));
+            output.platform_output.accesskit_update.expect("AccessKit tree").nodes.into_iter()
+                .find(|(_, node)| node.label() == Some("Master volume"))
+                .map(|(id, _)| id)
+                .expect("master volume slider")
+        };
+        assert_ne!(render(&mut a), render(&mut b));
     }
 
     #[test]
@@ -471,6 +619,8 @@ mod tests {
                 }
                 let output = crate::app::test_frame(&self.ctx, RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 1000.0))),
+                    // Allow the popup transition to settle between interactions.
+                    predicted_dt: 0.2,
                     events,
                     ..Default::default()
                 }, |panel| audio(panel, &mut self.ed, &mut draft));
@@ -531,6 +681,12 @@ mod tests {
         for name in ["Masculine", "Natural", "Feminine"] {
             assert!(text(&menu, name).is_some(), "{name} missing while the pitch is custom");
         }
+        let custom = menu.shapes.iter().rev().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Custom" => Some(t.pos + t.galley.size() / 2.),
+            _ => None,
+        }).unwrap();
+        rig.click(custom);
+        assert_eq!(rig.frame(vec![]).1, 1.5, "reselecting Custom changed the pitch");
     }
 
     #[test]
@@ -953,9 +1109,10 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             }
         }
         // Blurring a flat colour or a gradient changes nothing.
-        if matches!(s.background, Background::Wallpaper { .. } | Background::Image { .. }) {
-            panel::slider(ui, "Blur", &mut s.background_blur, 0.0..=60.0, 1., "px");
-        }
+        let blur = matches!(s.background, Background::Wallpaper { .. } | Background::Image { .. });
+        super::motion::settings(ui, ui.id().with("background-blur"), blur.then_some(&mut s.background_blur), 0., |ui, blur| {
+            panel::slider(ui, "Blur", blur, 0.0..=60.0, 1., "px");
+        });
     }
     panel::section(ui, "Frame");
     use crate::project::model::DeviceFrame as D;
@@ -997,7 +1154,9 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             s.shadow.intensity = 0.;
         }
     }
-    if enabled { panel::shadow(ui, &mut s.shadow); }
+    super::motion::collapse(ui, ui.id().with("canvas-shadow-options"), enabled, |ui| {
+        panel::shadow(ui, &mut s.shadow);
+    });
     if s.reveal_background(&before) {
         ed.status = Some(format!("Padding was 0 %, which hides the background, so it's now {} %.", Style::REVEAL_PADDING));
     }
@@ -1064,9 +1223,7 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
     if strength > 0.001 {
         painter.rect_stroke(inner, corners, Stroke::new(1.0, accent(96)), egui::StrokeKind::Inside);
     }
-    let kept_w = (100.0 - l - r).max(10.0) / 100.0;
-    let kept_h = (100.0 - t - b).max(10.0) / 100.0;
-    let dimensions = format!("{} × {}", (recording.x * kept_w).round() as u32, (recording.y * kept_h).round() as u32);
+    let dimensions = format!("{} × {}", (recording.x * crop.w).round() as u32, (recording.y * crop.h).round() as u32);
     painter.text(
         outer.center(),
         egui::Align2::CENTER_CENTER,
@@ -1075,19 +1232,19 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         p.text,
     );
 
-    let mut changed = false;
-    changed |= crop_value(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
-    changed |= crop_value(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
-    changed |= crop_value(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
-    changed |= crop_value(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
-    if changed {
-        l /= 100.0;
-        r /= 100.0;
-        t /= 100.0;
-        b /= 100.0;
-        *crop = crate::engine::geom::Rect::new(l, t, (1.0 - l - r).max(0.1), (1.0 - t - b).max(0.1));
+    let left = crop_value(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
+    let right = crop_value(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
+    let top = crop_value(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
+    let bottom = crop_value(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
+    if left || right {
+        crop.x = l / 100.;
+        crop.w = (1. - crop.x - r / 100.).max(0.1);
     }
-    changed
+    if top || bottom {
+        crop.y = t / 100.;
+        crop.h = (1. - crop.y - b / 100.).max(0.1);
+    }
+    left || right || top || bottom
 }
 
 fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut f64) -> bool {
@@ -1099,9 +1256,9 @@ fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut 
 fn spring_controls(ui: &mut Ui, c: &mut SpringConfig) {
     panel::slider(ui, "Rigidity", &mut c.stiffness, 5.0..=1500., 1., "");
     panel::slider(ui, "Smoothness", &mut c.damping, 5.0..=200., 1., "");
-    let mut momentum = c.mass * 100. / 15.;
-    if panel::slider(ui, "Momentum", &mut momentum, (0.1 * 100. / 15.)..=100., 0.01, "%") {
-        c.mass = (momentum * 15. / 100.).clamp(0.1, 15.);
+    let mut momentum = egui::remap_clamp(c.mass, 0.1..=15., 0. ..=100.);
+    if panel::slider(ui, "Momentum", &mut momentum, 0. ..=100., 0.01, "%") {
+        c.mass = egui::remap_clamp(momentum, 0. ..=100., 0.1..=15.);
     }
 }
 
@@ -1194,20 +1351,32 @@ fn click_effect_picker(ui: &mut Ui, value: &mut ClickEffect) {
 
 fn cursor(ui: &mut Ui, ed: &Editor, d: &mut Project) {
     let c = &mut d.style.cursor;
+    let a = &mut d.style.audio;
     let mut show = !c.hide;
     if panel::switch(ui, "Cursor", &mut show, true).changed() { c.hide = !show; }
-    if show { cursor_appearance(ui, ed, c); }
+    super::motion::collapse(ui, ui.id().with("cursor-appearance"), show, |ui| {
+        cursor_appearance(ui, ed, c);
+    });
     panel::divider(ui);
-    panel::switch(ui, "Click sounds", &mut d.style.audio.click_sounds, true);
-    if d.style.audio.click_sounds { percentage(ui, "Volume", &mut d.style.audio.click_volume, 0., 100.); }
-    if !show { return; }
-    panel::section(ui, "Movement");
-    if c.smoothing.is_some() { percentage(ui, "Tilt", &mut c.tilt, 0., 100.); }
+    panel::switch(ui, "Click sounds", &mut a.click_sounds, true);
+    super::motion::collapse(ui, ui.id().with("click-sound-volume"), a.click_sounds, |ui| {
+        percentage(ui, "Volume", &mut a.click_volume, 0., 100.);
+    });
+    super::motion::collapse(ui, ui.id().with("cursor-movement"), show, |ui| {
+        panel::section(ui, "Movement");
+        smoothing(ui, c);
+    });
+}
+
+fn smoothing(ui: &mut Ui, c: &mut CursorStyle) {
+    super::motion::settings(ui, ui.id().with("cursor-tilt"), c.smoothing.is_some().then_some(&mut c.tilt), 0., |ui, tilt| {
+        percentage(ui, "Tilt", tilt, 0., 100.);
+    });
     let mut options = vec![(None, "Off"), (Some(SpringConfig::CURSOR_RAPID), "Responsive"),
         (Some(SpringConfig::CURSOR_SMOOTH), "Balanced"), (Some(SpringConfig::CURSOR_MEDIUM), "Gentle")];
     if !options.iter().any(|(v,_)| *v == c.smoothing) { options.push((c.smoothing, "Custom")); }
     panel::dropdown(ui, "Smoothing", &mut c.smoothing, &options);
-    if let Some(cfg) = &mut c.smoothing { spring_controls(ui, cfg); }
+    super::motion::settings(ui, ui.id().with("cursor-spring"), c.smoothing.as_mut(), 0., spring_controls);
 }
 
 fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
@@ -1217,22 +1386,33 @@ fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
     panel::size_menu(ui, "Size", &mut c.size, 4.);
     let mut idle = c.hide_idle_ms.is_some();
     if panel::toggle_row(ui, "Hide when idle", &mut idle) { c.hide_idle_ms = idle.then_some(2000.); }
-    if let Some(ms) = &mut c.hide_idle_ms {
-        panel::slider(ui, "Hide after", ms, 500.0..=10_000., 1., "ms");
-    }
+    super::motion::settings(ui, ui.id().with("cursor-hide-idle-slider"), c.hide_idle_ms.as_mut(), 0., |ui, idle_ms| {
+        panel::slider(ui, "Hide after", idle_ms, 500.0..=10_000., 1., "ms");
+    });
     let mut looping = c.loop_ms.is_some();
     if panel::toggle_row(ui, "Loop position at end", &mut looping) { c.loop_ms = looping.then_some(1000.); }
-    if let Some(ms) = &mut c.loop_ms {
-        panel::slider(ui, "Loop over", ms, 300.0..=5000., 1., "ms");
-    }
-    let mut freeze = c.freeze_ms > 0.;
-    if panel::toggle_row(ui, "Freeze at end", &mut freeze) { c.freeze_ms = if freeze { 1000. } else { 0. }; }
-    if c.freeze_ms > 0. { panel::slider(ui, "Freeze for", &mut c.freeze_ms, 200.0..=5000., 1., "ms"); }
+    super::motion::settings(ui, ui.id().with("cursor-loop-slider"), c.loop_ms.as_mut(), 0., |ui, loop_ms| {
+        panel::slider(ui, "Loop over", loop_ms, 300.0..=5000., 1., "ms");
+    });
+    let mut freeze = !looping && c.freeze_ms > 0.;
+    let freeze_switch = ui.add_enabled_ui(!looping, |ui| {
+        panel::switch(ui, "Freeze at end", &mut freeze, false)
+            .on_disabled_hover_text("Turn off Loop position at end to freeze the cursor.")
+    }).inner;
+    if freeze_switch.changed() { c.freeze_ms = if freeze { 1000. } else { 0. }; }
+    let freeze_visible = !looping && c.freeze_ms > 0.;
+    super::motion::settings(ui, ui.id().with("cursor-freeze-slider"), freeze_visible.then_some(&mut c.freeze_ms), 0., |ui, freeze_ms| {
+        panel::slider(ui, "Freeze for", freeze_ms, 200.0..=5000., 1., "ms");
+    });
     panel::section(ui, "Click effects");
     click_effect_picker(ui, &mut c.click_effect);
-    if let ClickEffect::Ripple { strength } = &mut c.click_effect {
+    let ripple = match &mut c.click_effect {
+        ClickEffect::Ripple { strength } => Some(strength),
+        _ => None,
+    };
+    super::motion::settings(ui, ui.id().with("click-ripple-strength"), ripple, 0., |ui, strength| {
         panel::slider(ui, "Strength", strength, 0.5..=5., 0.01, "");
-    }
+    });
 }
 
 pub(super) fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
@@ -1245,17 +1425,18 @@ pub(super) fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
     let c = &mut d.style.camera;
     let mut show = !c.hide;
     if panel::switch(ui, "Camera", &mut show, true).changed() { c.hide = !show; }
-    if !show { return; }
-    panel::camera_look(ui, c);
-    panel::camera_shadow(ui, c);
+    super::motion::collapse(ui, ui.id().with("camera-options"), show, |ui| {
+        panel::camera_look(ui, c);
+        panel::camera_shadow(ui, c);
+    });
 }
 
 fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     widgets::heading_text(ui, "Captions");
     toggle_row(ui, "Show captions", &mut d.style.captions.show);
-    if d.style.captions.show {
+    super::motion::collapse(ui, ui.id().with("captions-text-size"), d.style.captions.show, |ui| {
         slider(ui, "Text size", &mut d.style.captions.size, 0.5..=2.0, "×");
-    }
+    });
     let title = if ed.rec.transcript.is_empty() { "Transcription" } else { "Edit captions" };
     divided_section(ui, title, |ui| {
         if ed.rec.transcript.is_empty() {
@@ -1369,7 +1550,9 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         if mic_on && silent(peaks.and_then(|p| p.mic)) { caption(ui, "The microphone track is silent."); }
     }
-    if mic_on || narration { panel::toggle_row(ui, "Enhance voice", &mut a.enhance_mic); }
+    super::motion::collapse(ui, ui.id().with("enhance-voice"), mic_on || narration, |ui| {
+        panel::toggle_row(ui, "Enhance voice", &mut a.enhance_mic);
+    });
     percentage(ui, "Master volume", &mut a.volume, 0., 200.);
     if system {
         let mut on = system_on;
@@ -1379,7 +1562,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         }
         if system_on && silent(peaks.and_then(|p| p.system)) { caption(ui, "The system audio track is silent."); }
     }
-    if mic_on || narration {
+    super::motion::collapse(ui, ui.id().with("voice-modulation"), mic_on || narration, |ui| {
         panel::section(ui, "Voice modulation");
         // Pitch between presets keeps its exact value and reads as Custom.
         let mut preset = match a.voice_pitch {
@@ -1393,29 +1576,21 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         if preset == -1 {
             options.push((-1, "Custom"));
         }
-        if panel::dropdown(ui, "Type", &mut preset, &options) {
+        if panel::dropdown(ui, "Type", &mut preset, &options) && preset != -1 {
             a.voice_pitch = f64::from(preset - 1) * 3.;
         }
         panel::slider(ui, "Pitch", &mut a.voice_pitch, -3.0..=3., 0.1, " st");
         percentage(ui, "Warmth", &mut a.voice_warmth, 0., 100.);
-    }
+    });
     panel::section(ui, "Voice-over");
-    if narration && (mic_on || system_on) {
+    let ducking_available = narration && (mic_on || system_on);
+    super::motion::collapse(ui, ui.id().with("voiceover-ducking"), ducking_available, |ui| {
         panel::toggle_row(ui, "Lower recorded audio", &mut a.duck_under_voiceover);
-        if a.duck_under_voiceover { percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.); }
-    }
-    let mut remove = None;
-    for vo in &mut d.timeline.voiceovers {
-        ui.add_space(8.);
-        ui.push_id(vo.id, |ui| {
-            let at = ed.preview.scene.map.to_playback_nearest(vo.start);
-            if panel::timing(ui, at, at + vo.playback_ms(), "Delete voice-over").clicked() {
-                remove = Some(vo.id);
-            }
-            percentage(ui, "Volume", &mut vo.volume, 0., 200.);
+        super::motion::collapse(ui, ui.id().with("voiceover-ducking-level"), a.duck_under_voiceover, |ui| {
+            percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.);
         });
-    }
-    if let Some(id) = remove { d.timeline.voiceovers.retain(|v| v.id != id); }
+    });
+    voice_rows(ui, ed, &mut d.timeline.voiceovers);
     if let Some(voice) = &ed.voice {
         if panel::action(ui, &format!("Stop recording · {}", widgets::fmt_time(voice.elapsed() * 1000.))).clicked() {
             ed.deferred = Some(Deferred::StopVoice);
@@ -1450,12 +1625,58 @@ pub(super) fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {
     let s = &mut d.style.shortcuts;
     panel::begin(ui);
     panel::switch(ui, "Keystrokes", &mut s.show, true);
-    if !s.show { return; }
-    panel::dropdown(ui, "Show", &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
-    panel::key_size(ui, &mut s.size);
-    if keys == 0 {
-        caption(ui, "No keystrokes were recorded. For your next recording, enable Record keystrokes and allow Input Monitoring in System Settings.");
+    super::motion::settings(ui, ui.id().with("keystroke-options"), s.show.then_some(s), 0., |ui, s| {
+        panel::dropdown(ui, "Show", &mut s.single_keys, &[(false, "Shortcuts only"), (true, "All keys")]);
+        panel::key_size(ui, &mut s.size);
+        if keys == 0 {
+            caption(ui, "No keystrokes were recorded. For your next recording, enable Record keystrokes and allow Input Monitoring in System Settings.");
+        }
+    });
+}
+
+/// Narration takes. A new take unfolds and a deleted one folds away while
+/// the rows below it move up.
+fn voice_rows(ui: &mut Ui, ed: &Editor, voiceovers: &mut Vec<VoiceOver>) {
+    let rows_id = ui.id().with("voiceover-rows");
+    let seen_id = rows_id.with("seen");
+    let seen = ui.ctx().data(|data| data.get_temp::<bool>(seen_id)).unwrap_or(false);
+    let previous: Vec<u64> = ui.ctx().data(|data| data.get_temp(rows_id)).unwrap_or_default();
+    let map = &ed.preview.scene.map;
+    let mut remove = None;
+    let mut rows: Vec<u64> = Vec::new();
+    // Returns how visible the row is once this frame is drawn.
+    let mut draw = |ui: &mut Ui, id: u64, take: Option<&mut VoiceOver>| {
+        // The gap above a row grows and shrinks with the row.
+        ui.push_id(id, |ui| {
+            let row = ui.id().with("voiceover-row");
+            if seen && !previous.contains(&id) {
+                super::motion::insert(ui, row);
+            }
+            super::motion::settings(ui, row, take, 8., |ui, take| {
+                let at = map.to_playback_nearest(take.start);
+                if panel::timing(ui, at, at + take.playback_ms(), "Delete voice-over").clicked() {
+                    remove = Some(take.id);
+                }
+                percentage(ui, "Volume", &mut take.volume, 0., 200.);
+            })
+        }).inner
+    };
+    let mut order: Vec<_> = voiceovers.iter().map(|v| v.id).collect();
+    for (index, &id) in previous.iter().enumerate() {
+        if !order.contains(&id) {
+            order.insert(index.min(order.len()), id);
+        }
     }
+    for id in order {
+        let take = voiceovers.iter_mut().find(|v| v.id == id);
+        let present = take.is_some();
+        if draw(ui, id, take) > 0. || present { rows.push(id); }
+    }
+    if let Some(id) = remove { voiceovers.retain(|v| v.id != id); }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(rows_id, rows);
+        data.insert_temp(seen_id, true);
+    });
 }
 
 fn motion_blur(ui: &mut Ui, m: &mut MotionBlur) {
@@ -1504,33 +1725,35 @@ fn zoom_panel(ui: &mut Ui, ed: &Editor, d: &mut Project, id: u64) {
     let Some(z) = d.timeline.zooms.iter_mut().find(|z| z.id == id) else { return };
     let mut enabled = !z.disabled;
     if panel::switch(ui, "Zoom", &mut enabled, true).changed() { z.disabled = !enabled; }
-    if !enabled { return; }
-    let current = match z.mode {
-        ZoomMode::Auto => 0,
-        ZoomMode::Manual { .. } => 1,
-        ZoomMode::FollowMouse => 2,
-    };
-    let mut mode = current;
-    panel::segments(ui, "", &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Cursor")]);
-    caption(ui, "Click the preview to choose where to zoom.");
-    panel::slider(ui, "Level", &mut z.scale, 1.0..=5., 0.01, "×");
-    panel::section(ui, "Focus");
-    let time = ed.source_at_playhead().max(z.start).min(z.end);
-    let mut target = ed.preview.scene.zoom_target(z, time);
-    if mode != current {
-        z.mode = match mode {
-            1 => ZoomMode::Manual { target },
-            2 => ZoomMode::FollowMouse,
-            _ => ZoomMode::Auto,
+    super::motion::collapse(ui, ui.id().with(("zoom-options", id)), enabled, |ui| {
+        let current = match z.mode {
+            ZoomMode::Auto => 0,
+            ZoomMode::Manual { .. } => 1,
+            ZoomMode::FollowMouse => 2,
         };
-    }
-    if panel::coordinates(ui, &mut target.x, &mut target.y, false) {
-        z.mode = ZoomMode::Manual { target };
-    }
-    panel::toggle_row(ui, "Instant zoom", &mut z.instant);
-    if !matches!(z.mode, ZoomMode::Manual { .. }) {
-        percentage(ui, "Edge snapping", &mut z.snap_edges, 0., 50.);
-    }
+        let mut mode = current;
+        panel::segments(ui, "", &mut mode, &[(0, "Auto"), (1, "Manual"), (2, "Cursor")]);
+        caption(ui, "Click the preview to choose where to zoom.");
+        panel::slider(ui, "Level", &mut z.scale, 1.0..=5., 0.01, "×");
+        panel::section(ui, "Focus");
+        let time = ed.source_at_playhead().max(z.start).min(z.end);
+        let mut target = ed.preview.scene.zoom_target(z, time);
+        if mode != current {
+            z.mode = match mode {
+                1 => ZoomMode::Manual { target },
+                2 => ZoomMode::FollowMouse,
+                _ => ZoomMode::Auto,
+            };
+        }
+        if panel::coordinates(ui, &mut target.x, &mut target.y, false) {
+            z.mode = ZoomMode::Manual { target };
+        }
+        panel::toggle_row(ui, "Instant zoom", &mut z.instant);
+        let snapping = !matches!(z.mode, ZoomMode::Manual { .. });
+        super::motion::settings(ui, ui.id().with(("zoom-edge-snapping", id)), snapping.then_some(&mut z.snap_edges), 0., |ui, edges| {
+            percentage(ui, "Edge snapping", edges, 0., 50.);
+        });
+    });
 }
 
 fn selection_timing(ui: &mut Ui, timing: &str) {
@@ -1564,10 +1787,11 @@ fn layout_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     let Some(l) = d.timeline.layouts.iter_mut().find(|l| l.id == id) else { return };
     panel::title(ui, "Camera layout");
     panel::segments(ui, "", &mut l.kind, &[(LayoutKind::Both, "Both"), (LayoutKind::ScreenOnly, "Screen"), (LayoutKind::CameraOnly, "Camera")]);
-    if l.kind == LayoutKind::Both {
-        let mut size = l.camera_size.unwrap_or(d.style.camera.size);
-        if percentage(ui, "Camera size", &mut size, 10., 80.) { l.camera_size = Some(size); }
-    }
+    let both = l.kind == LayoutKind::Both;
+    super::motion::settings(ui, ui.id().with(("camera-size", id)), both.then_some(&mut l.camera_size), 0., |ui, camera_size| {
+        let mut size = camera_size.unwrap_or(d.style.camera.size);
+        if percentage(ui, "Camera size", &mut size, 10., 80.) { *camera_size = Some(size); }
+    });
 }
 
 fn mask_panel(ui: &mut Ui, d: &mut Project, id: u64) {
@@ -1593,7 +1817,7 @@ fn mask_panel(ui: &mut Ui, d: &mut Project, id: u64) {
                 &mut m.rect.y,
                 &mut m.rect.w,
                 &mut m.rect.h,
-                0.01,
+                0.005,
             );
         });
         selection_timing(ui, &format!("{} – {}", widgets::fmt_time(m.start), widgets::fmt_time(m.end)));

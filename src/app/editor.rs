@@ -20,7 +20,7 @@ use crate::project::recording::Recording;
 use crate::project::Package;
 use crate::render::Gpu;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Selection {
     None,
     Slice(u64),
@@ -563,7 +563,7 @@ impl Editor {
                     R::new(x, y, orig.w, orig.h)
                 }
             };
-            if rect.w > 0.005 && rect.h > 0.005 {
+            if rect.w >= 0.005 && rect.h >= 0.005 {
                 let mut draft = self.project.clone();
                 if let Some(m) = draft.timeline.masks.iter_mut().find(|m| m.id == id) {
                     m.rect = rect;
@@ -929,10 +929,13 @@ impl Editor {
             .show(ui, |ui| {
                 widgets::set_slider_background(ui, p.inspector);
                 widgets::inspector_scroll_style(ui);
+                let tab = (self.selection == Selection::None).then_some(self.tab);
+                super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
                 if self.selection == Selection::None && self.tab == Tab::Teleprompter {
-                    egui::ScrollArea::vertical().id_salt("editor-script")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
+                    let area = egui::ScrollArea::vertical().id_salt("editor-script")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                    let surface = pal(ui).inspector;
+                    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
                         widgets::inspector_content(ui);
                         chrome.script_panel(ui);
                     });
@@ -944,8 +947,9 @@ impl Editor {
         // Timeline.
         const SEPARATOR_GAP: f32 = 12.0;
         const TOOL_INSET: i8 = SEPARATOR_GAP as i8;
+        let (warns, speech, voice) = timeline::animated_extra(ui, &self);
         egui::Panel::bottom("timeline")
-            .exact_size(timeline::panel_height(self, SEPARATOR_GAP))
+            .exact_size(timeline::panel_height(self, SEPARATOR_GAP, warns + speech + voice))
             .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin {
                 top: TOOL_INSET, bottom: theme::DETAIL_GAP as i8,
                 left: theme::GROUP_GAP as i8, right: theme::GROUP_GAP as i8,

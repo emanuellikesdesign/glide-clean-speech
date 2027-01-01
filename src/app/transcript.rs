@@ -89,12 +89,13 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     let mut followed = false;
     let text_height = (ui.available_height() - theme::TASK_GAP - theme::CONTROL_H).max(0.);
     ui.set_max_width(scroll_width);
-    egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .id_salt("transcript-text")
         .max_height(text_height)
         .auto_shrink(false)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    let surface = pal(ui).inspector;
+    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
             widgets::inspector_content(ui);
             for (track, words) in tracks.iter().enumerate() {
                 if tracks.len() > 1 {

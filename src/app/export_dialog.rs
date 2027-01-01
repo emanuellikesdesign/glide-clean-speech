@@ -44,11 +44,12 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
             };
             ui.label(theme::text(theme::TypeRole::Title, title, pal(ui).text));
             let max_content_h = (ctx.content_rect().height() - 220.0).clamp(120.0, 480.0);
-            egui::ScrollArea::vertical()
+            let area = egui::ScrollArea::vertical()
                 .id_salt("export-content")
                 .max_height(max_content_h)
-                .auto_shrink([false, true])
-                .show(ui, |ui| content(ui, ed));
+                .auto_shrink([false, true]);
+            let surface = pal(ui).popover;
+            widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| content(ui, ed));
             footer(ui, ed);
         });
     if ed.export.running.is_none() && !modal.any_popup_open && modal.should_close() {
@@ -195,23 +196,17 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
             Field::TargetSize => {
                 if let Some(mb) = s.target_mb.as_mut() {
                     let width = ui.available_width();
-                    ui.add_sized([width, theme::CONTROL_H], egui::DragValue::new(mb).range(1..=4000).suffix(" MB"));
+                    widgets::integer_input(ui, mb, 1..=4000, " MB", Some(width));
                 }
             }
             Field::KeyframeInterval => {
                 let width = ui.available_width();
-                ui.add_sized(
-                    [width, theme::CONTROL_H],
-                    egui::DragValue::new(&mut s.keyframe_interval_secs).range(1..=60).suffix(" s"),
-                );
+                widgets::integer_input(ui, &mut s.keyframe_interval_secs, 1..=60, " s", Some(width));
             }
             Field::AudioBitrate => {
                 let mut kbps = s.encoder_audio_bitrate() / 1000;
                 let width = ui.available_width();
-                let response = ui.add_sized(
-                    [width, theme::CONTROL_H],
-                    egui::DragValue::new(&mut kbps).range(ExportSettings::AAC_KBPS).suffix(" kbps"),
-                );
+                let response = widgets::integer_input(ui, &mut kbps, ExportSettings::AAC_KBPS, " kbps", Some(width));
                 if response.changed() {
                     s.audio_bitrate = kbps * 1000;
                 }

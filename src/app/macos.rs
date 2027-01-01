@@ -120,6 +120,14 @@ pub fn inset_traffic_lights(window: &Window, x: f64, bar_h: f64) {
 }
 
 
+/// Ask AppKit on the main thread; headless tests have no window server context.
+pub fn prefers_reduced_motion() -> bool {
+    if objc2::MainThreadMarker::new().is_none() {
+        return false;
+    }
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Bring the app (an accessory app without a Dock icon) to the front.
 pub fn activate() {
     if let Some(mtm) = objc2::MainThreadMarker::new() {

@@ -20,15 +20,31 @@ fn panel(ui: &mut Ui, id: &'static str, contents: impl FnOnce(&mut Ui)) {
             let height = ui.available_height();
             egui::Frame::new().fill(p.inspector).corner_radius(22).inner_margin(3).stroke(Stroke::new(1., p.separator)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                egui::ScrollArea::vertical().max_height((height - 8.).max(36.))
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, contents);
+                let area = egui::ScrollArea::vertical().max_height((height - 8.).max(36.))
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                super::widgets::scroll_with_fades_on(ui, area, false, p.inspector, |ui, _| contents(ui));
             });
         });
 }
 
+fn highlight(ui: &Ui, index: Option<usize>) {
+    let id = ui.id().with("rail-highlight");
+    let Some(index) = index else {
+        ui.data_mut(|d| d.remove::<bool>(id));
+        return;
+    };
+    if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+        super::motion::set_value(ui, id, index as f32);
+        ui.data_mut(|d| d.insert_temp(id, true));
+    }
+    let y = super::motion::value(ui, id, index as f32) * (36. + ui.spacing().item_spacing.y);
+    let rect = egui::Rect::from_min_size(ui.next_widget_position() + vec2(0., y), vec2(36., 36.));
+    ui.painter().rect_filled(rect, 18, pal(ui).pressed);
+}
+
 pub fn setup(ui: &mut Ui, script: &mut bool) {
     panel(ui, "capture-rail", |ui| {
+        highlight(ui, Some(usize::from(*script)));
         let capture = button(ui, None, "Capture", !*script);
         let prompter = button(ui, Some(Tab::Teleprompter), "Teleprompter", *script);
         if capture || prompter {
@@ -40,6 +56,7 @@ pub fn setup(ui: &mut Ui, script: &mut bool) {
 pub fn editor(ui: &mut Ui, selected: Option<Tab>) -> Option<Tab> {
     let mut next = None;
     panel(ui, "editor-rail", |ui| {
+        highlight(ui, Tab::ALL.iter().position(|(tab, _)| Some(*tab) == selected));
         for (tab, label) in Tab::ALL {
             if button(ui, Some(tab), label, selected == Some(tab)) {
                 next = Some(tab);
@@ -70,15 +87,16 @@ fn button(ui: &mut Ui, tab: Option<Tab>, label: &str, selected: bool) -> bool {
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
     let p = pal(ui);
     let painter = ui.painter();
-    if selected || response.is_pointer_button_down_on() {
+    if response.is_pointer_button_down_on() {
         painter.rect_filled(rect, 18, p.pressed);
-    } else if response.hovered() {
+    } else if !selected && response.hovered() {
         painter.rect_filled(rect, 18, p.hover);
     }
     if response.has_focus() {
         painter.rect_stroke(rect, 18, Stroke::new(1.5, p.text), StrokeKind::Inside);
     }
-    let color = if selected { p.accent_text } else if response.hovered() { p.text } else { p.secondary };
+    let amount = super::motion::toggle(ui, response.id.with("selected"), selected);
+    let color = super::widgets::lerp_color(if response.hovered() { p.text } else { p.secondary }, p.accent_text, amount);
     icon(tab).paint(ui, rect.center(), ICON_SIZE, color);
     if response.clicked() {
         ui.ctx().request_repaint();
@@ -92,6 +110,32 @@ fn button(ui: &mut Ui, tab: Option<Tab>, label: &str, selected: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_moves_between_tabs_and_snaps_with_reduced_motion() {
+        let ctx = egui::Context::default();
+        super::super::theme::apply(&ctx);
+        let render = |time, selected, duration| {
+            let out = crate::app::test_frame(&ctx, egui::RawInput {
+                time: Some(time), ..Default::default()
+            }, |ui| {
+                ui.style_mut().animation_time = duration;
+                ui.spacing_mut().item_spacing.y = 2.;
+                highlight(ui, Some(selected));
+            });
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.size() == vec2(36., 36.) => Some(r.rect.top()),
+                _ => None,
+            }).unwrap()
+        };
+        let start = render(0., 0, 0.16);
+        assert_eq!(render(0.01, 2, 0.16), start);
+        let mid = render(0.09, 2, 0.16);
+        let end = render(0.2, 2, 0.16);
+        assert!(start < mid && mid < end);
+        assert_eq!(end - start, 76.);
+        assert_eq!(render(0.21, 0, 0.), start);
+    }
 
     #[test]
     fn transcript_tooltip_has_compact_balanced_padding() {

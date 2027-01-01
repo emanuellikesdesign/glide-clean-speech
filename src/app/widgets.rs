@@ -42,8 +42,110 @@ pub fn inspector_scroll_style(ui: &mut Ui) {
         bar_inner_margin: 4.0,
         bar_outer_margin: 0.0,
         floating_allocated_width: 0.0,
+        fade: egui::style::ScrollFadeStyle { strength: theme::SCRIM_STRENGTH, size: theme::SCRIM_SIZE },
         ..egui::style::ScrollStyle::floating()
     };
+}
+
+/// One eased falloff shared by every scrolling surface, panel, popup or track.
+const SCRIM_STEPS: usize = 24;
+
+/// Opacity of the scrim from its outer edge (`0`) to its inner edge (`1`).
+/// The smoothstep complement keeps the clipped edge fully covered and tapers
+/// to zero without a visible seam on either end.
+pub fn scrim_alpha(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let s = t * t * (3. - 2. * t);
+    1. - s
+}
+
+fn scrim_mesh(strip: egui::Rect, direction: egui::Direction, color: Color32, strength: f32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=SCRIM_STEPS {
+        let t = i as f32 / SCRIM_STEPS as f32;
+        let tint = color.gamma_multiply(scrim_alpha(t) * strength);
+        let (a, b) = match direction {
+            egui::Direction::LeftToRight => {
+                let x = egui::lerp(strip.left()..=strip.right(), t);
+                (egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom()))
+            }
+            egui::Direction::RightToLeft => {
+                let x = egui::lerp(strip.right()..=strip.left(), t);
+                (egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom()))
+            }
+            egui::Direction::TopDown => {
+                let y = egui::lerp(strip.top()..=strip.bottom(), t);
+                (egui::pos2(strip.left(), y), egui::pos2(strip.right(), y))
+            }
+            egui::Direction::BottomUp => {
+                let y = egui::lerp(strip.bottom()..=strip.top(), t);
+                (egui::pos2(strip.left(), y), egui::pos2(strip.right(), y))
+            }
+        };
+        mesh.colored_vertex(a, tint);
+        mesh.colored_vertex(b, tint);
+        if i > 0 {
+            let base = (i as u32 - 1) * 2;
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 3, base + 2);
+        }
+    }
+    mesh
+}
+
+/// egui updates its offset after drawing the contents. Use the offset that
+/// positioned this frame's content so the scrims never lead it by one frame.
+pub fn scroll_with_fades<R>(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, draw: impl FnOnce(&mut Ui, egui::Rect) -> R,
+) -> R {
+    let surface = ui.stack().bg_color();
+    scroll_scrimmed(ui, area, horizontal, surface, draw)
+}
+
+/// Like [`scroll_with_fades`], over an explicitly painted surface.
+pub fn scroll_with_fades_on<R>(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, surface: Color32,
+    draw: impl FnOnce(&mut Ui, egui::Rect) -> R,
+) -> R {
+    scroll_scrimmed(ui, area, horizontal, surface, draw)
+}
+
+fn scroll_scrimmed<R>(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, surface: Color32,
+    draw: impl FnOnce(&mut Ui, egui::Rect) -> R,
+) -> R {
+    let fade = ui.spacing().scroll.fade;
+    ui.spacing_mut().scroll.fade.strength = 0.;
+    let output = area.show_viewport(ui, |ui, view| {
+        ui.spacing_mut().scroll.fade = fade;
+        let value = draw(ui, view);
+        // Reserve the paint position before egui draws its scrollbar.
+        let slots = [ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop)];
+        (view.min, (value, slots))
+    });
+    ui.spacing_mut().scroll.fade = fade;
+    let rect = output.inner_rect;
+    let (origin, (value, slots)) = output.inner;
+    let axis = usize::from(!horizontal);
+    let overflow = output.content_size[axis] - rect.size()[axis];
+    if overflow <= 0. || fade.size <= 0. || fade.strength <= 0. { return value; }
+    let offset = origin[axis].clamp(0., overflow);
+    use egui::Direction::*;
+    let directions = if horizontal { [LeftToRight, RightToLeft] } else { [TopDown, BottomUp] };
+    for ((distance, direction), slot) in [offset, overflow - offset].into_iter().zip(directions).zip(slots) {
+        if distance <= 0. { continue; }
+        let mut strip = rect;
+        // The scrim grows with the hidden offset until it reaches its full size.
+        let size = fade.size.min(distance).min(rect.size()[axis] * 0.5);
+        if direction == LeftToRight || direction == TopDown {
+            strip.max[axis] = strip.min[axis] + size;
+        } else {
+            strip.min[axis] = strip.max[axis] - size;
+        }
+        let mesh = scrim_mesh(strip, direction, surface, fade.strength);
+        ui.painter().set(slot, egui::Shape::mesh(mesh));
+    }
+    value
 }
 
 /// The one hover bubble: compact padding, no shadow, placed beside or above its target.
@@ -151,6 +253,7 @@ pub fn divided_section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 pub fn disclosure(title: impl Into<egui::WidgetText>) -> egui::CollapsingHeader {
     egui::CollapsingHeader::new(title).icon(|ui, openness, response| {
         let color = if response.hovered() || response.has_focus() { pal(ui).text } else { pal(ui).secondary };
+        let openness = egui_animation::easing::cubic_in_out(openness);
         Icon::AngleRight.paint_rotated(
             ui,
             response.rect.center(),
@@ -280,11 +383,9 @@ fn menu_popup_style() -> egui::style::StyleModifier {
 }
 
 pub(super) fn chevron(ui: &Ui, center: egui::Pos2, size: f32, color: Color32, open: bool) {
-    if open {
-        Icon::AngleDown.paint_rotated(ui, center, size, color, std::f32::consts::PI);
-    } else {
-        Icon::AngleDown.paint(ui, center, size, color);
-    }
+    let id = ui.id().with(("chevron", center.x.to_bits(), center.y.to_bits()));
+    let openness = super::motion::toggle(ui, id, open);
+    Icon::AngleDown.paint_rotated(ui, center, size, color, openness * std::f32::consts::PI);
 }
 
 /// Combo boxes use the same Chunk chevron as every other disclosure.
@@ -378,39 +479,41 @@ fn text_button(
     let p = pal(ui);
     let menu = matches!(kind, TextButtonKind::Menu | TextButtonKind::MenuControl | TextButtonKind::MenuIcon);
     let leading_icon = matches!(kind, TextButtonKind::IconText | TextButtonKind::Toggle | TextButtonKind::MenuIcon);
-    let fill = if !enabled {
-        Color32::TRANSPARENT
-    } else if selected && (menu || kind == TextButtonKind::Toggle) {
-        // A selected menu row reads stronger than hover, like a checked toggle.
+    let selection = super::motion::toggle(ui, response.id.with("selection"), selected && enabled);
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hover = super::motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
+    let resting_fill = if pressed {
         p.pressed
-    } else if selected {
-        theme::accent()
-    } else if response.is_pointer_button_down_on() {
-        p.pressed
-    } else if response.hovered() {
-        p.hover
     } else {
-        Color32::TRANSPARENT
+        lerp_color(Color32::TRANSPARENT, p.hover, hover)
     };
-    if fill != Color32::TRANSPARENT {
+    let selected_fill = if menu || kind == TextButtonKind::Toggle { p.pressed } else { theme::accent() };
+    let fill = if enabled { lerp_color(resting_fill, selected_fill, selection) } else { Color32::TRANSPARENT };
+    if fill.a() > 0 {
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
     }
-    let color = if !enabled && menu {
+    let resting_color = if !enabled && menu {
         p.secondary
     } else if !enabled {
         p.tertiary
+    } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
+        lerp_color(p.secondary, p.text, hover)
+    } else {
+        p.text
+    };
+    let selected_color = if !enabled {
+        resting_color
     } else if selected && kind == TextButtonKind::Toggle {
         p.text
     } else if selected && !menu {
         theme::ON_YELLOW
-    } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
-        if response.hovered() { p.text } else { p.secondary }
     } else {
-        p.text
+        resting_color
     };
+    let color = lerp_color(resting_color, selected_color, selection);
     let icon_room = if leading_icon {
         0.0
     } else if icon.is_some() || menu {
@@ -439,8 +542,13 @@ fn text_button(
         } else {
             icon.paint(ui, center, size, color);
         }
-    } else if kind == TextButtonKind::Menu && selected {
-        Icon::Checkmark.paint(ui, egui::pos2(rect.right() - 14.0, rect.center().y), 12.0, p.accent_text);
+    } else if kind == TextButtonKind::Menu && selection > 0.0 {
+        Icon::Checkmark.paint(
+            ui,
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            8.0 + 4.0 * selection,
+            p.accent_text.linear_multiply(selection),
+        );
     }
     response
 }
@@ -498,7 +606,7 @@ pub(super) fn tool_button(ui: &mut Ui, icon: Icon, label: &str, icon_tint: Optio
 /// label was elided to fit `max_width`. The label yields before the chevron,
 /// and neither paint nor allocation exceeds the supplied width.
 pub(super) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32, selected: bool) -> (Response, bool) {
-    let title = |s: &str| theme::singleline_job(theme::TypeRole::PrimaryButton, s, pal(ui).text);
+    let title = |s: &str| theme::singleline_job(theme::TypeRole::Button, s, pal(ui).text);
     let natural = ui.painter().layout_job(title(label));
     let natural_width = natural.size().x + TOOL_MENU_CHROME;
     let width = natural_width.min(max_width.max(0.0));
@@ -515,27 +623,52 @@ pub(super) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32, selecte
     } else {
         None
     };
-    let response = symbol_button_state(ui, label, true, vec2(width, theme::TOOLBAR_BUTTON), true, Some(selected), |ui, center, color, open| {
-        let rect = egui::Rect::from_center_size(center, vec2(width, theme::TOOLBAR_BUTTON));
-        if let Some(galley) = galley && galley.size().x <= room + 0.01 {
-            ui.painter().galley(pos2(rect.left() + TOOL_PAD, center.y - galley.size().y / 2.0), galley, pal(ui).text);
-        }
-        let chevron_size = TOOL_CHEVRON_SIZE.min(width);
-        let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
-            TOOL_PAD
+    let (rect, response) = ui.allocate_exact_size(vec2(width, theme::TOOLBAR_BUTTON), Sense::click());
+    let response = hand(response, true);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    // Menu popups toggle after the button is painted. Derive the next state from
+    // the click so the opening and closing frames do not show stale paint.
+    let open = selected != response.clicked();
+    let p = pal(ui);
+    let selection = super::motion::toggle(ui, response.id.with("selection"), open);
+    let hover = super::motion::toggle(ui, response.id.with("hover"), response.hovered() && !open);
+    let resting = lerp_color(Color32::TRANSPARENT, p.hover, hover);
+    let fill = if response.is_pointer_button_down_on() {
+        p.pressed
+    } else {
+        lerp_color(resting, p.pressed, selection)
+    };
+    // The same filled toolbar control as Record, without the split divider.
+    ui.painter().rect(rect, 8, p.control, Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 8, fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    if let Some(galley) = galley && galley.size().x <= room + 0.01 {
+        ui.painter().galley(pos2(rect.left() + TOOL_PAD, rect.center().y - galley.size().y / 2.0), galley, p.text);
+    }
+    let chevron_size = TOOL_CHEVRON_SIZE.min(width);
+    let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
+        TOOL_PAD
+    } else {
+        ((width - chevron_size) / 2.0).max(0.0)
+    };
+    if chevron_size > 0.0 {
+        let color = if open || response.hovered() || response.is_pointer_button_down_on() {
+            p.text
         } else {
-            ((width - chevron_size) / 2.0).max(0.0)
+            p.secondary
         };
-        if chevron_size > 0.0 {
-            chevron(
-                ui,
-                pos2(rect.right() - chevron_pad - chevron_size / 2.0, center.y),
-                chevron_size,
-                color,
-                open,
-            );
-        }
-    });
+        chevron(
+            ui,
+            pos2(rect.right() - chevron_pad - chevron_size / 2.0, rect.center().y),
+            chevron_size,
+            color,
+            open,
+        );
+    }
     (response, elided)
 }
 
@@ -636,10 +769,11 @@ pub fn menu_radio<T: PartialEq + Copy>(ui: &mut Ui, label: &str, current: &mut T
     let mut response = menu_control_row(ui, label, selected);
     let p = pal(ui);
     let center = response.rect.right_center() - vec2(16.0, 0.0);
-    let color = if selected { p.accent_line } else { p.tertiary };
+    let selected_amount = super::motion::toggle(ui, response.id.with("radio"), selected);
+    let color = lerp_color(p.tertiary, p.accent_line, selected_amount);
     ui.painter().circle_stroke(center, 6.0, Stroke::new(1.5, color));
-    if selected {
-        ui.painter().circle_filled(center, 3.0, color);
+    if selected_amount > 0.0 {
+        ui.painter().circle_filled(center, 3.0 * selected_amount, color);
     }
     if response.clicked() && !selected {
         *current = value;
@@ -655,13 +789,14 @@ pub fn menu_checkbox(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     let p = pal(ui);
     let center = response.rect.right_center() - vec2(16.0, 0.0);
     let rect = egui::Rect::from_center_size(center, vec2(16.0, 16.0));
-    if *on {
-        ui.painter().rect_filled(rect, 4, theme::accent());
+    let checked = super::motion::toggle(ui, response.id.with("checkbox"), *on);
+    if checked > 0.0 {
+        ui.painter().rect_filled(rect, 4, theme::accent().linear_multiply(checked));
     }
-    let color = if *on { p.accent_line } else { p.tertiary };
+    let color = lerp_color(p.tertiary, p.accent_line, checked);
     ui.painter().rect_stroke(rect, 4, Stroke::new(1.5, color), egui::StrokeKind::Inside);
-    if *on {
-        Icon::Checkmark.paint(ui, center, 12.0, theme::ON_YELLOW);
+    if checked > 0.0 {
+        Icon::Checkmark.paint(ui, center, 12.0, theme::ON_YELLOW.linear_multiply(checked));
     }
     if response.clicked() {
         *on = !*on;
@@ -720,7 +855,6 @@ pub fn repaint_compact_slider(
     painter.rect_filled(track, 0.0, slider_background(ui));
     let center_y = track.center().y;
     let (rail, travel) = slider_geometry(track);
-    painter.rect_filled(rail, theme::SLIDER_RAIL_H / 2.0, ui.visuals().widgets.inactive.bg_fill);
 
     let (min, max) = (*range.start(), *range.end());
     let fraction = if min == max {
@@ -735,6 +869,19 @@ pub fn repaint_compact_slider(
         (value - min) / (max - min)
     };
     let fraction = fraction.clamp(0.0, 1.0) as f32;
+    let fraction = if response.dragged() || response.is_pointer_button_down_on() || response.drag_stopped() {
+        super::motion::set_value(ui, response.id.with("fraction"), fraction);
+        fraction
+    } else {
+        super::motion::value(ui, response.id.with("fraction"), fraction)
+    };
+    let hover = super::motion::toggle(ui, response.id.with("hover"), response.hovered());
+    let rail_color = lerp_color(
+        ui.visuals().widgets.inactive.bg_fill,
+        ui.visuals().widgets.hovered.bg_fill,
+        hover * 0.65,
+    );
+    painter.rect_filled(rail, theme::SLIDER_RAIL_H / 2.0, rail_color);
     let x = egui::lerp(travel, fraction);
     if fraction > 0.0 && min != max {
         let active = rail.with_max_x(x);
@@ -820,27 +967,39 @@ fn slider_impl(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeIncl
             ui.add(
                 (if step > 0. { slider.step_by(step) } else { slider })
                     .suffix(suffix)
+                    .custom_parser(|text| parse_field_number(text, suffix))
                     .max_decimals(2)
                     .custom_formatter(|n, _| format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_owned())
                     .trailing_fill(true),
             )
         }).inner;
+        range_hint(ui, &r, &value_range, suffix);
         repaint_compact_slider(ui, &r, *v, value_range, false, track_width, !show_value);
         changed = r.changed();
     });
     changed
 }
 
-/// Keep the track compact while giving the switch a full-height target.
+pub(super) const SWITCH_WIDTH: f32 = 44.;
+
+pub(super) fn switch_rects(center: egui::Pos2, t: f32) -> (egui::Rect, egui::Rect) {
+    let track = egui::Rect::from_center_size(center, vec2(SWITCH_WIDTH, 20.));
+    let inner = track.shrink(2.);
+    let x = egui::lerp(inner.left()..=inner.right() - 26., t);
+    let thumb = egui::Rect::from_min_size(egui::pos2(x, inner.top()), vec2(26., inner.height()));
+    (track, thumb)
+}
+
+/// Give the switch a full-height target.
 pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
-    let (target, mut resp) = ui.allocate_exact_size(vec2(36.0, theme::CONTROL_H), Sense::click());
-    let rect = egui::Rect::from_center_size(target.center(), vec2(34.0, 20.0));
+    let (target, mut resp) = ui.allocate_exact_size(vec2(SWITCH_WIDTH + 2., theme::CONTROL_H), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label));
-    let t = ui.ctx().animate_bool(resp.id, *on);
+    let t = super::motion::toggle(ui, resp.id, *on);
+    let (rect, thumb) = switch_rects(target.center(), t);
     let p = pal(ui);
     let off = if ui.visuals().dark_mode { Color32::from_rgb(0x4a, 0x4a, 0x4d) } else { Color32::from_rgb(0xd9, 0xd9, 0xdc) };
     let bg = lerp_color(off, theme::accent(), t);
@@ -850,8 +1009,8 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     if resp.has_focus() {
         ui.painter().rect_stroke(rect.expand(2.0), 12, Stroke::new(1.5, p.text), egui::StrokeKind::Outside);
     }
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
-    ui.painter().circle(egui::pos2(x, rect.center().y), 8.0, lerp_color(Color32::WHITE, theme::ON_YELLOW, t), Stroke::new(0.5, p.control_border));
+    ui.painter().rect(thumb, 8, lerp_color(Color32::WHITE, theme::ON_YELLOW, t),
+        Stroke::new(0.5, p.control_border), egui::StrokeKind::Inside);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -874,12 +1033,120 @@ pub fn gradient_polygon(painter: &egui::Painter, points: [egui::Pos2; 4], near: 
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_fade_tracks_the_rendered_offset() {
+        let ctx = egui::Context::default();
+        let frame = |jump| {
+            let mut y = 0.;
+            let out = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 200.))),
+                ..Default::default()
+            }, |ui| {
+                inspector_scroll_style(ui);
+                scroll_with_fades(ui, egui::ScrollArea::vertical().animated(false), false, |ui, view| {
+                    y = view.top();
+                    ui.set_height(600.);
+                    if jump { ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::BOTTOM)); }
+                });
+            });
+            let scrim = out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Mesh(m) if m.calc_bounds().top() == 0. && m.calc_bounds().height() == theme::SCRIM_SIZE
+            ));
+            assert_eq!(scrim, y > 0., "top scrim out of sync with visible offset {y}");
+            y
+        };
+        frame(false);
+        frame(true);
+        assert!(frame(false) > 0.);
+    }
+
+    #[test]
+    fn scrim_curve_stays_opaque_at_the_edge_and_smooth_to_zero() {
+        assert_eq!(scrim_alpha(0.), 1.);
+        assert_eq!(scrim_alpha(1.), 0.);
+        assert!((scrim_alpha(0.5) - 0.5).abs() < 1e-6);
+        assert!(scrim_alpha(0.1) > 0.95, "the clipped edge must be fully covered");
+        for t in [0.05, 0.1, 0.2] {
+            assert!(scrim_alpha(t) > 1. - t, "edge should stay covered at {t}");
+        }
+        for t in [0.8, 0.9, 0.95] {
+            assert!(scrim_alpha(t) < 1. - t, "tail should taper softly at {t}");
+        }
+        let mut previous = 1.;
+        for i in 1..=100 {
+            let alpha = scrim_alpha(i as f32 / 100.);
+            assert!(alpha <= previous + 1e-6 && alpha >= 0.);
+            previous = alpha;
+        }
+    }
+
+    #[test]
+    fn shared_scrim_matches_the_painted_surface_on_every_overflowing_edge() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let surface = Color32::from_rgb(37, 37, 39);
+        let scrims = |out: &egui::FullOutput| -> Vec<_> {
+            out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.len() == 2 * (SCRIM_STEPS + 1) => {
+                    Some(mesh.clone())
+                }
+                _ => None,
+            }).collect()
+        };
+        // Vertical content overflows both edges once scrolled into the middle.
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(120., 80.))),
+            ..Default::default()
+        }, |ui| {
+            let area = egui::ScrollArea::vertical().vertical_scroll_offset(40.).animated(false);
+            scroll_with_fades_on(ui, area, false, surface, |ui, _| { ui.set_height(300.); });
+        });
+        let vertical = scrims(&out);
+        assert_eq!(vertical.len(), 2, "both vertical edges need a scrim");
+        for mesh in &vertical {
+            assert_eq!(mesh.calc_bounds().height(), theme::SCRIM_SIZE);
+            assert_eq!(mesh.vertices.first().unwrap().color, surface);
+            assert_eq!(mesh.vertices.last().unwrap().color.a(), 0);
+        }
+        assert!(vertical.iter().any(|mesh| (mesh.calc_bounds().top()).abs() < 0.01));
+        assert!(vertical.iter().any(|mesh| (mesh.calc_bounds().bottom() - 80.).abs() < 0.01));
+
+        // Horizontal content paints the matching left and right scrims.
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(120., 80.))),
+            ..Default::default()
+        }, |ui| {
+            let area = egui::ScrollArea::horizontal().horizontal_scroll_offset(40.).animated(false);
+            scroll_with_fades_on(ui, area, true, surface, |ui, _| { ui.set_width(300.); });
+        });
+        let horizontal = scrims(&out);
+        assert_eq!(horizontal.len(), 2, "both horizontal edges need a scrim");
+        for mesh in &horizontal {
+            assert_eq!(mesh.calc_bounds().width(), theme::SCRIM_SIZE);
+            assert_eq!(mesh.vertices.first().unwrap().color, surface);
+            assert_eq!(mesh.vertices.last().unwrap().color.a(), 0);
+        }
+        assert!(horizontal.iter().any(|mesh| (mesh.calc_bounds().left()).abs() < 0.01));
+        assert!(horizontal.iter().any(|mesh| (mesh.calc_bounds().right() - 120.).abs() < 0.01));
+
+        // A small offset grows the scrim from the edge instead of dimming the whole strip.
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(120., 80.))),
+            ..Default::default()
+        }, |ui| {
+            let area = egui::ScrollArea::vertical().vertical_scroll_offset(4.).animated(false);
+            scroll_with_fades_on(ui, area, false, surface, |ui, _| { ui.set_height(300.); });
+        });
+        let small = scrims(&out);
+        assert!(small.iter().any(|mesh| (mesh.calc_bounds().height() - 4.).abs() < 0.01));
+    }
 
     fn press_key(key: egui::Key) -> egui::Event {
         egui::Event::Key {
@@ -921,6 +1188,18 @@ mod tests {
                 assert!(response.interact_rect.height() >= theme::CONTROL_H);
             },
         )
+    }
+
+    #[test]
+    fn color_lerp_preserves_premultiplied_endpoints() {
+        for color in [Color32::from_white_alpha(30), Color32::from_black_alpha(24), theme::accent()] {
+            assert_eq!(lerp_color(Color32::TRANSPARENT, color, 1.0), color);
+            assert_eq!(lerp_color(color, Color32::TRANSPARENT, 0.0), color);
+        }
+        assert_eq!(
+            lerp_color(Color32::TRANSPARENT, Color32::from_white_alpha(30), 0.5),
+            Color32::from_rgba_premultiplied(15, 15, 15, 15),
+        );
     }
 
     #[test]
@@ -988,6 +1267,7 @@ mod tests {
     fn menu_chevrons_flip_on_open_and_close() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let id = egui::Id::new("chevron-test");
         let render = |events| {
             let out = crate::app::test_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
@@ -1029,7 +1309,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 100.0))),
                 ..Default::default()
             }, |ui| {
-                ellipsis_width = ui.painter().layout_job(theme::singleline_job(theme::TypeRole::PrimaryButton, "…", pal(ui).text)).size().x;
+                ellipsis_width = ui.painter().layout_job(theme::singleline_job(theme::TypeRole::Button, "…", pal(ui).text)).size().x;
                 let (response, elided) = tool_menu_button(ui, label, max_width, false);
                 button = Some(response.rect);
                 returned_elided = elided;
@@ -1075,6 +1355,7 @@ mod tests {
     fn toolbar_buttons_keep_quiet_hover_pressed_and_open_paint() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let render = |events, selected| {
             let mut tool = None;
             let mut menu = None;
@@ -1103,10 +1384,10 @@ mod tests {
         assert_eq!((pressed_tool.min, pressed_tool.max), (tool.min, tool.max));
         assert_eq!((open_menu.min, open_menu.max), (menu.min, menu.max));
         let p = theme::palette(false);
-        let fill = |output: &egui::FullOutput, rect: egui::Rect| output.shapes.iter().find_map(|shape| match &shape.shape {
+        let fill = |output: &egui::FullOutput, rect: egui::Rect| output.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Rect(shape) if shape.rect == rect => Some(shape.fill),
             _ => None,
-        });
+        }).last();
         assert_eq!(fill(&idle, tool), None);
         assert_eq!(fill(&hovered, tool), Some(p.hover));
         assert_eq!(fill(&pressed, tool), Some(p.pressed));
@@ -1282,7 +1563,8 @@ mod tests {
                 egui::Shape::Rect(r) => Some(r),
                 _ => None,
             });
-            let pad = rects.find(|r| r.rect.size() == vec2(width, 172.)).unwrap().rect;
+            let pad = rects.find(|r| (r.rect.width() - width).abs() < 0.01
+                && (r.rect.height() - crate::app::shadow::PAD_HEIGHT).abs() < 0.01).unwrap().rect;
             let fields: Vec<_> = rects.filter(|r| r.rect.height() == theme::CONTROL_H && r.fill.a() == 255)
                 .map(|r| r.rect).collect();
             let [x, y, w, h] = fields[..] else { panic!("{fields:?}") };
@@ -1489,31 +1771,156 @@ mod tests {
     }
 
     #[test]
-    fn scrub_scale_fills_the_whole_field_and_centers_marks() {
+    fn numeric_hints_and_input_use_the_displayed_units() {
+        assert_eq!(range_text(&(-3. ..=3.), " st"), "-3 st – 3 st");
+        assert_eq!(range_text(&(0.5 ..=2.), "×"), "0.5× – 2×");
+        assert_eq!(range_text(&(0. ..=0.), "%"), "Fixed at 0%");
+        assert_eq!(parse_field_number("−1.5 st", " st"), Some(-1.5));
+        assert_eq!(parse_field_number(" 80% ", "%"), Some(80.));
+        assert_eq!(parse_field_number("80px", "%"), None);
+        assert_eq!(parse_field_number("NaN", ""), None);
+        assert_eq!(parse_field_number("inf MB", " MB"), None);
+    }
+
+    #[test]
+    fn scrub_scale_fills_the_whole_field_and_grows_marks_on_hover() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
         let input = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(136., theme::CONTROL_H));
-        let output = crate::app::test_frame(&ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, input.size())),
-            ..Default::default()
-        }, |ui| {
-            ui.set_width(input.width());
-            scrub(ui, "Width", &mut 25., 0.0..=100.0, "%");
-        });
-        let fill = output.shapes.iter().find_map(|s| match &s.shape {
+        let render = |time: f64, events| {
+            let mut output = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, input.size())),
+                time: Some(time),
+                events,
+                ..Default::default()
+            }, |ui| {
+                ui.set_width(input.width());
+                scrub(ui, "Width", &mut 25., 0.0..=100.0, "%");
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let vertical_marks = |output: &egui::FullOutput| -> Vec<(f32, u8)> {
+            output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if points[0].x == points[1].x
+                        && input.x_range().contains(points[0].x)
+                        && stroke.width == 1.0 =>
+                {
+                    Some(((points[0].y - points[1].y).abs(), stroke.color.a()))
+                }
+                _ => None,
+            }).collect()
+        };
+
+        let idle = render(0.0, vec![]);
+        let fill = idle.shapes.iter().find_map(|s| match &s.shape {
             egui::Shape::Rect(r) if r.rect == input && r.fill.a() < 255 => Some((r, s.clip_rect)),
             _ => None,
         }).unwrap();
         assert_eq!(fill.0.corner_radius, CornerRadius::same(6));
         assert_eq!(fill.1, input.with_max_x(input.left() + input.width() * 0.25));
-        let marks: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::LineSegment { points, .. } => Some(points),
-            _ => None,
-        }).collect();
-        assert_eq!(marks.len(), 9);
-        for points in marks {
-            assert_eq!((points[0].y + points[1].y) / 2., input.center().y);
+        assert!(vertical_marks(&idle).is_empty(), "idle scrub field should stay clean");
+
+        // The tallest mark is the center one; the other eight share a height.
+        let ends = |marks: &[(f32, u8)]| {
+            let shortest = marks.iter().copied().fold((f32::MAX, 0u8), |a, b| if b.0 < a.0 { b } else { a });
+            let tallest = marks.iter().copied().fold((f32::MIN, 0u8), |a, b| if b.0 > a.0 { b } else { a });
+            (shortest, tallest)
+        };
+        // Each mark fades in over its first 3 points and out over its last 3.
+        let check_fade = |marks: &[(f32, u8)]| {
+            for (h, a) in marks {
+                let expected = (46. * (h / 3.).min(1.)).round() as i32;
+                assert!((i32::from(*a) - expected).abs() <= 1, "mark {h} pt tall should have alpha {expected}, not {a}");
+            }
+        };
+
+        let center = input.center();
+        let mut now = 0.01;
+        let start = vertical_marks(&render(now, vec![egui::Event::PointerMoved(center)]));
+        assert!(start.iter().all(|(h, _)| *h < 2.), "marks should start as dots: {start:?}");
+        // Draw one frame at a time, the way the app does.
+        let mut heights = Vec::new();
+        for _ in 0..24 {
+            now += 1. / 60.;
+            let marks = vertical_marks(&render(now, vec![]));
+            assert_eq!(marks.len(), 9, "hovered scrub field should draw every unit mark");
+            check_fade(&marks);
+            heights.push(ends(&marks).1 .0);
         }
+        assert!(heights.windows(2).all(|w| w[0] <= w[1]), "marks should only grow: {heights:?}");
+        let growing = heights.iter().filter(|h| **h > 2.4 && **h < 9.6).count();
+        assert!(growing >= 5, "the center mark should be seen growing for several frames: {heights:?}");
+        let marks = vertical_marks(&render(now, vec![]));
+        assert_eq!(ends(&marks), ((8.5, 46), (12., 46)), "settled marks: {marks:?}");
+        for shape in &render(now, vec![]).shapes {
+            if let egui::Shape::LineSegment { points, .. } = &shape.shape {
+                assert!((points[0].y + points[1].y) / 2. == input.center().y);
+            }
+        }
+
+        let away = input.center() + vec2(0., input.height() + 10.);
+        now += 1. / 60.;
+        render(now, vec![egui::Event::PointerMoved(away)]);
+        let mut frames = 1;
+        loop {
+            let marks = vertical_marks(&render(now + frames as f64 / 60., vec![]));
+            if marks.is_empty() {
+                break;
+            }
+            check_fade(&marks);
+            assert!(marks.iter().all(|(h, a)| *h < 3. || *a == 46), "only marks under 3 points should fade: {marks:?}");
+            assert!(frames < 18, "marks should fold away within three tenths of a second");
+            frames += 1;
+        }
+
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let reduced = render(1.0, vec![egui::Event::PointerMoved(center)]);
+        assert_eq!(vertical_marks(&reduced).len(), 9, "reduced motion should show marks immediately");
+    }
+
+    #[test]
+    fn unit_marks_fold_from_the_height_they_reached() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        let input = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(136., theme::CONTROL_H));
+        let mut value = 25.;
+        let mut now = 0.;
+        let mut tallest = |events| {
+            now += 1. / 60.;
+            let output = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, input.size())),
+                time: Some(now),
+                events,
+                ..Default::default()
+            }, |ui| {
+                ui.set_width(input.width());
+                scrub(ui, "Width", &mut value, 0.0..=100.0, "%");
+            });
+            output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    Some((points[0].y - points[1].y).abs())
+                }
+                _ => None,
+            }).fold(0., f32::max)
+        };
+        let center = input.center();
+        let mut reached = 0.;
+        for _ in 0..4 {
+            reached = tallest(vec![egui::Event::PointerMoved(center)]);
+        }
+        assert!(reached > 1.5 && reached < 9.6, "marks should still be growing: {reached}");
+        let away = input.center() + vec2(0., input.height() + 10.);
+        let mut previous = reached;
+        for _ in 0..30 {
+            let height = tallest(vec![egui::Event::PointerMoved(away)]);
+            assert!(height <= previous && previous - height < reached * 0.2, "fold jumped from {previous} to {height}");
+            previous = height;
+        }
+        assert_eq!(previous, 0.);
     }
 
     #[test]
@@ -1859,6 +2266,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
             theme::apply(&ctx);
+            crate::app::disable_animations(&ctx);
             let render = |events| crate::app::test_frame(&ctx, egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 200.))),
                 system_theme: Some(if dark { egui::Theme::Dark } else { egui::Theme::Light }),
@@ -1941,6 +2349,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
             theme::apply(&ctx);
+            crate::app::disable_animations(&ctx);
             let id = egui::Id::new(("sized-menu-test", outer_width.to_bits()));
             egui::Popup::open_id(&ctx, id);
             let mut output = None;
@@ -1959,7 +2368,8 @@ mod tests {
             let area = ctx.memory(|memory| memory.area_rect(id)).expect("menu area");
             assert_eq!(area.width(), outer_width, "menu outer width {outer_width}: {area:?}");
             let row_width = outer_width - 2.0 * f32::from(MENU_INSET) - 2.0;
-            assert!(output.unwrap().shapes.iter().any(|shape| matches!(
+            let output = output.unwrap();
+            assert!(output.shapes.iter().any(|shape| matches!(
                 &shape.shape,
                 egui::Shape::Rect(rect) if rect.rect.height() == 26.0 && rect.rect.width() == row_width
             )), "row width {row_width} for menu {outer_width}");
@@ -2100,9 +2510,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_slider_release_frame_stays_at_the_pointer() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut value = 0.25f64;
+        let mut track_rect = egui::Rect::NOTHING;
+        render_compact_slider(&ctx, &mut value, &mut track_rect, vec![]);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let start = egui::pos2(track_rect.left() + 2.0, track_rect.center().y);
+        render_compact_slider(&ctx, &mut value, &mut track_rect, vec![
+            egui::Event::PointerMoved(start),
+            button(start, true),
+        ]);
+        let end = egui::pos2(track_rect.right() - 2.0, track_rect.center().y);
+        let output = render_compact_slider(&ctx, &mut value, &mut track_rect, vec![
+            egui::Event::PointerMoved(end),
+            button(end, false),
+        ]);
+        assert!(value > 0.9, "release value was {value}");
+        let expected_x = track_rect.right() - theme::SLIDER_KNOB_W / 2.0;
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.rect.size() == vec2(theme::SLIDER_KNOB_W, theme::SLIDER_KNOB_H)
+                && (rect.rect.center().x - expected_x).abs() < 0.01
+        )), "release frame eased away from the pointer");
+    }
+
+    #[test]
     fn compact_slider_paints_no_active_fill_at_zero() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        crate::app::disable_animations(&ctx);
         let mut value = 0.0;
         let mut track_rect = egui::Rect::NOTHING;
         let has_active_fill = |output: &egui::FullOutput| {
@@ -2357,6 +2799,7 @@ mod tests {
             key(egui::Key::Enter, true, egui::Modifiers::NONE),
             key(egui::Key::Enter, false, egui::Modifiers::NONE),
         ]);
+        for _ in 0..120 { render(&mut color, vec![]); }
         let restored = render(&mut color, vec![]);
         assert!(restored.shapes.iter().any(|shape| matches!(
             &shape.shape,
@@ -2374,6 +2817,7 @@ mod tests {
         render(&mut color, vec![egui::Event::PointerMoved(end)]);
         render(&mut color, vec![pointer(end, false)]);
         assert_eq!(color.0, [0xab, 0xcd, 0xef, 0]);
+        for _ in 0..120 { render(&mut color, vec![]); }
         let transparent = render(&mut color, vec![]);
         assert!(transparent.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(r) if r.rect.size() == vec2(8.0, 8.0) && r.fill == Color32::from_gray(150)
@@ -2498,15 +2942,16 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), sel, *label)
                     });
-                    let fill_color = if sel {
-                        if ui.visuals().dark_mode { Color32::from_rgb(0x5c, 0x5c, 0x60) } else { Color32::WHITE }
-                    } else if response.is_pointer_button_down_on() {
+                    let amount = super::motion::toggle(ui, response.id.with("selected"), sel);
+                    let selected_fill = if ui.visuals().dark_mode { Color32::from_rgb(0x5c, 0x5c, 0x60) } else { Color32::WHITE };
+                    let base = if response.is_pointer_button_down_on() {
                         p.pressed
                     } else if response.hovered() {
                         p.hover
                     } else {
                         Color32::TRANSPARENT
                     };
+                    let fill_color = lerp_color(base, selected_fill, amount);
                     if fill_color != Color32::TRANSPARENT {
                         ui.painter().rect_filled(rect, CornerRadius::same(5), fill_color);
                     }
@@ -2515,7 +2960,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                     ui.painter().rect_stroke(
                         rect,
                         CornerRadius::same(5),
-                        Stroke::new(0.5, if sel { p.control_border } else { Color32::TRANSPARENT }),
+                        Stroke::new(0.5, p.control_border.gamma_multiply(amount)),
                         egui::StrokeKind::Inside,
                     );
                     if response.has_focus() {
@@ -2526,7 +2971,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                         egui::Align2::CENTER_CENTER,
                         *label,
                         segment_font.clone(),
-                        if sel { p.accent_text } else { p.text },
+                        lerp_color(p.text, p.accent_text, amount),
                     );
                     if response.clicked() && !sel {
                         *value = *v;
@@ -2614,15 +3059,15 @@ fn color_opacity(ui: &mut Ui, alpha: &mut u8, rect: egui::Rect) -> Response {
         1.0,
         0,
         true,
-        parse_field_number,
     );
     if !outcome.editing {
-        field_value(ui, rect, format!("{percent}%"));
+        rolling_field(ui, outcome.response.id, rect, percent.into(), "%", format!("{percent}%"));
     }
     if outcome.changed {
         *alpha = (f32::from(percent) * 255.0 / 100.0).round() as u8;
     }
-    outcome.response.on_hover_text("Color opacity · Drag to adjust, Shift for precision, click to type")
+    scrub_hint(ui, &outcome.response, &(0. ..=100.), "%");
+    outcome.response
 }
 
 pub(super) fn color_hex(ui: &mut Ui, c: &mut crate::project::model::Color, width: f32) -> bool {
@@ -2831,8 +3276,15 @@ fn symbol_button_state(ui: &mut Ui, name: &str, enabled: bool, size: egui::Vec2,
     let selected = open.is_some_and(|open| open != response.clicked());
     let p = pal(ui);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    if enabled && (selected || response.hovered()) {
-        let fill = if selected || response.is_pointer_button_down_on() { p.pressed } else { p.hover };
+    let selection = super::motion::toggle(ui, response.id.with("selection"), selected && enabled);
+    let hover = super::motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
+    let resting = lerp_color(Color32::TRANSPARENT, p.hover, hover);
+    let fill = if response.is_pointer_button_down_on() {
+        p.pressed
+    } else {
+        lerp_color(resting, p.pressed, selection)
+    };
+    if enabled && fill.a() > 0 {
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     }
     if response.has_focus() {
@@ -2879,12 +3331,66 @@ pub fn bubble_outline(rect: egui::Rect, radius: f32, n: f32) -> Vec<egui::Pos2> 
 
 const FIELD_PAD: f32 = theme::ROW_GAP;
 
-pub(super) fn field_scale(ui: &Ui, rect: egui::Rect, value: f64, range: &std::ops::RangeInclusive<f64>, unit: &str, corner_radius: f32) {
+fn range_text(range: &std::ops::RangeInclusive<f64>, unit: &str) -> String {
+    let endpoint = |value: &f64| {
+        let n = format!("{value:.2}");
+        format!("{}{unit}", n.trim_end_matches('0').trim_end_matches('.'))
+    };
+    if range.start() == range.end() { return format!("Fixed at {}", endpoint(range.start())); }
+    format!("{} – {}", endpoint(range.start()), endpoint(range.end()))
+}
+
+pub(super) fn integer_input(
+    ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, unit: &str, width: Option<f32>,
+) -> Response {
+    let bounds = f64::from(*range.start())..=f64::from(*range.end());
+    let input = egui::DragValue::new(value).range(range).speed(1.).suffix(unit)
+        .custom_parser(|text| parse_field_number(text, unit).map(f64::round));
+    let response = match width {
+        Some(w) => ui.add_sized([w, theme::CONTROL_H], input),
+        None => ui.add(input),
+    };
+    scrub_hint(ui, &response, &bounds, unit);
+    response
+}
+
+/// Show bounds without taking space away from the editable value.
+pub(super) fn range_hint(ui: &Ui, response: &Response, range: &std::ops::RangeInclusive<f64>, unit: &str) {
+    input_hint(ui, response, || range_text(range, unit));
+}
+
+pub(super) fn input_hint(ui: &Ui, response: &Response, text: impl FnOnce() -> String) {
+    if !response.enabled() || !ui.is_rect_visible(response.rect) { return; }
+    if response.dragged() || response.is_pointer_button_down_on() || response.has_focus() {
+        tooltip(ui, response, &text(), egui::RectAlign::TOP, theme::ROW_GAP);
+    } else if response.hovered() {
+        response.clone().on_hover_text(text());
+    }
+}
+
+pub(super) fn scrub_hint(ui: &Ui, response: &Response, range: &std::ops::RangeInclusive<f64>, unit: &str) {
+    if response.hovered() && !response.has_focus() && !response.is_pointer_button_down_on() {
+        let bounds = range_text(range, unit);
+        response.clone().on_hover_text(format!("{bounds}\nDrag to adjust or click to type. Hold Shift for precision."));
+    } else {
+        range_hint(ui, response, range, unit);
+    }
+}
+
+pub(super) fn field_scale(
+    ui: &Ui,
+    id: egui::Id,
+    response: &Response,
+    rect: egui::Rect,
+    value: f64,
+    range: &std::ops::RangeInclusive<f64>,
+    corner_radius: f32,
+) {
     let span = range.end() - range.start();
     if !value.is_finite() || !span.is_finite() || span <= 0. {
         return;
     }
-    let fraction = if unit == "%" { value / 100. } else { (value - range.start()) / span };
+    let fraction = (value - range.start()) / span;
     let edge = egui::lerp(rect.x_range(), fraction.clamp(0., 1.) as f32);
     let (fill, mark) = if ui.visuals().dark_mode {
         (Color32::from_white_alpha(18), Color32::from_white_alpha(55))
@@ -2894,11 +3400,19 @@ pub(super) fn field_scale(ui: &Ui, rect: egui::Rect, value: f64, range: &std::op
     if edge > rect.left() {
         ui.painter_at(rect.with_max_x(edge)).rect_filled(rect, corner_radius, fill);
     }
+    // Unit marks unfold on hover and leave the idle field clean.
+    let grow = super::motion::unfold(ui, id.with("scale-marks"), response.hovered() || response.dragged());
+    if grow <= 0. {
+        return;
+    }
+    let y = rect.center().y;
     for i in 1..10 {
         let x = egui::lerp(rect.x_range(), i as f32 / 10.);
-        let half_height = if i == 5 { 2.5 } else { 1.5 };
-        let y = rect.center().y;
-        ui.painter().vline(x, y - half_height..=y + half_height, Stroke::new(1., mark));
+        let height = if i == 5 { 12. } else { 8.5 } * grow;
+        // A mark fades in over its first 3 points and out over its last, so it
+        // never appears or lingers as a bare dot.
+        let mark = mark.gamma_multiply((height / 3.).min(1.));
+        ui.painter().vline(x, (y - height / 2.)..=(y + height / 2.), Stroke::new(1., mark));
     }
 }
 
@@ -2911,6 +3425,14 @@ fn field_border(ui: &Ui, rect: egui::Rect, active: bool) {
 fn field_value(ui: &Ui, rect: egui::Rect, text: String) -> egui::Rect {
     ui.painter().text(rect.right_center() - vec2(FIELD_PAD, 0.), egui::Align2::RIGHT_CENTER,
         text, theme::TypeRole::Value.font(), pal(ui).text)
+}
+
+fn rolling_field(ui: &Ui, id: egui::Id, rect: egui::Rect, value: f64, unit: &str, text: String) -> egui::Rect {
+    let font = theme::TypeRole::Value.font();
+    let bounds = rect.shrink2(vec2(FIELD_PAD, 0.));
+    let align = egui::Align2::RIGHT_CENTER;
+    super::motion::rolling_number(ui, id, bounds, align, value, unit, &font)
+        .unwrap_or_else(|| field_value(ui, rect, text))
 }
 
 #[derive(Clone)]
@@ -2926,18 +3448,9 @@ struct FieldOutcome {
     changed: bool,
 }
 
-fn parse_field_number(text: &str) -> Option<f64> {
-    text.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| if c == '−' { '-' } else { c })
-        .collect::<String>()
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
-}
-
-fn parse_scrub_number(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+pub(super) fn parse_field_number(text: &str, unit: &str) -> Option<f64> {
+    let raw = text.trim().strip_suffix(unit.trim()).unwrap_or(text).trim();
+    raw.replace('−', "-").parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 fn clamp_field_number(value: f64, range: &std::ops::RangeInclusive<f64>) -> f64 {
@@ -2969,12 +3482,12 @@ fn commit_field_draft<Num: egui::emath::Numeric>(
     value: &mut Num,
     draft: &FieldDraft,
     range: &std::ops::RangeInclusive<f64>,
-    parse: fn(&str) -> Option<f64>,
+    unit: &str,
 ) -> bool {
     if draft.text == draft.initial_text || value.to_f64() != draft.original {
         return false;
     }
-    let Some(parsed) = parse(&draft.text) else { return false };
+    let Some(parsed) = parse_field_number(&draft.text, unit) else { return false };
     let converted = Num::from_f64(clamp_field_number(parsed, range));
     if converted.to_f64() == draft.original {
         return false;
@@ -2993,7 +3506,6 @@ fn field_drag<Num: egui::emath::Numeric>(
     speed: f64,
     max_decimals: usize,
     clamp_existing_to_range: bool,
-    parse: fn(&str) -> Option<f64>,
 ) -> FieldOutcome {
     let mut child = ui.new_child(egui::UiBuilder::new()
         .id_salt(("property", label))
@@ -3021,6 +3533,7 @@ fn field_drag<Num: egui::emath::Numeric>(
     let editing = focused && !escape && session.is_some();
     let mut input = rect;
     if editing {
+        super::motion::reset_number(ui, id, unit);
         // Keep the unit fixed even when the editor expands to fit a long draft.
         input.max.x = field_value(ui, rect, unit.to_owned()).left();
         input.min.x += FIELD_PAD;
@@ -3083,7 +3596,7 @@ fn field_drag<Num: egui::emath::Numeric>(
             response.mark_changed();
         }
         if response.lost_focus() {
-            if commit_field_draft(value, &draft, &range, parse) {
+            if commit_field_draft(value, &draft, &range, unit) {
                 changed = true;
                 response.mark_changed();
             }
@@ -3097,14 +3610,14 @@ fn field_drag<Num: egui::emath::Numeric>(
             .clamp_existing_to_range(clamp_existing_to_range)
             .speed(speed)
             .max_decimals(max_decimals)
-            .custom_parser(parse)
+            .custom_parser(|text| parse_field_number(text, unit))
             .update_while_editing(false);
         let mut response = child.add(drag);
         changed = response.changed() && !escape;
         if had_session && !focused && !escape {
             let draft = session.take().expect("finishing field has a draft");
             let lost_focus = response.lost_focus() || child.memory(|memory| memory.had_focus_last_frame(id));
-            if lost_focus && commit_field_draft(value, &draft, &range, parse) {
+            if lost_focus && commit_field_draft(value, &draft, &range, unit) {
                 changed = true;
                 response.mark_changed();
             }
@@ -3146,7 +3659,6 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
         (span / 180.).clamp(0.1, 1.),
         2,
         false,
-        parse_scrub_number,
     );
     let FieldOutcome { response, editing, changed } = outcome;
     if changed {
@@ -3158,10 +3670,10 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
     let fill = if hovered && !editing { p.hover } else { p.control };
     painter.set(background, egui::Shape::rect_filled(rect, 6, fill));
     if !editing {
-        field_scale(ui, rect, *value, &range, unit, 6.);
+        field_scale(ui, response.id, &response, rect, *value, &range, 6.);
         let number = format!("{value:.2}");
         let number = number.trim_end_matches('0').trim_end_matches('.');
-        let bounds = field_value(ui, rect, format!("{number}{unit}"));
+        let bounds = rolling_field(ui, response.id, rect, *value, unit, format!("{number}{unit}"));
         let start = rect.left_center() + vec2(FIELD_PAD, 0.);
         let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(),
             theme::TypeRole::Body.font(), p.secondary);
@@ -3171,7 +3683,7 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
     }
     field_border(ui, rect, active);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, ui.is_enabled(), label));
-    response.on_hover_text(format!("{label} · Drag to adjust, Shift for precision, click to type"));
+    scrub_hint(ui, &response, &range, unit);
     changed
 }
 
@@ -3195,8 +3707,9 @@ pub(super) fn control_pair<R>(ui: &mut Ui, fields: impl FnOnce(&mut [Ui]) -> R) 
 fn dimensions(ui: &mut Ui, width: &mut f64, height: &mut f64, min: f64, max: f64) -> bool {
     let [left, right] = super::panel::pair(ui);
     let range = min * 100. ..=max * 100.;
-    let w = super::panel::percent(ui, left, "Width", width, range.clone(), 1.);
-    let h = super::panel::percent(ui, right, "Height", height, range, 1.);
+    let step = (min * 100.).clamp(0.5, 1.);
+    let w = super::panel::percent(ui, left, "Width", width, range.clone(), step);
+    let h = super::panel::percent(ui, right, "Height", height, range, step);
     w || h
 }
 

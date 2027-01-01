@@ -14,6 +14,7 @@ pub mod icons;
 pub mod inspector;
 pub mod macos;
 pub mod menubar;
+mod motion;
 pub mod player;
 pub mod preview;
 pub mod prompter;
@@ -39,6 +40,14 @@ fn test_frame(ctx: &egui::Context, input: egui::RawInput, draw: impl FnMut(&mut 
     let mut out = ctx.run_ui(input, draw);
     out.textures_delta.clear();
     out
+}
+
+/// Exact paint and geometry tests describe settled frames, not transition frames.
+#[cfg(test)]
+pub(crate) fn disable_animations(ctx: &egui::Context) {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.style_mut_of(theme, |style| style.animation_time = 0.0);
+    }
 }
 
 use std::path::PathBuf;
@@ -918,9 +927,9 @@ impl App {
                 // trimmed to it.
                 let same_display = macos::display_frame(s.display).0 == id;
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(dw as f32, dh as f32));
-                let rect = (same_display && s.source == SourceKind::Area && s.area[2] > 8.0 && s.area[3] > 8.0)
+                let rect = (same_display && s.source == SourceKind::Area && s.area[2] >= 8.0 && s.area[3] >= 8.0)
                     .then(|| egui::Rect::from_min_size(egui::pos2(s.area[0] as f32, s.area[1] as f32), vec2(s.area[2] as f32, s.area[3] as f32)).intersect(screen))
-                    .filter(|r| r.width() > 8.0 && r.height() > 8.0);
+                    .filter(|r| r.width() >= 8.0 && r.height() >= 8.0);
                 self.area = AreaPick { rect, drag: None, record_after, display: id, closed: false, windows: None };
                 self.open_overlays(el, id);
             }
@@ -1730,7 +1739,7 @@ impl App {
         }
         if resp.drag_stopped() {
             a.drag = None;
-            if a.rect.is_some_and(|r| r.width() < 16.0 || r.height() < 16.0) {
+            if a.rect.is_some_and(|r| r.width() < 8.0 || r.height() < 8.0) {
                 a.rect = None;
             }
         }
@@ -2042,6 +2051,7 @@ impl App {
         }
         let input = win.egui.take_egui_input(&win.window);
         let ctx = win.ctx.clone();
+        motion::sync(&ctx);
         let renderer = &mut win.renderer;
         // The overlay may close itself while drawing; remember that.
         let mut keep = true;
