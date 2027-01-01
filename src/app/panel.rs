@@ -304,6 +304,12 @@ pub fn number(ui: &mut Ui, rect: Rect, title: &str, v: &mut f64, range: RangeInc
     number_field(ui, rect, (title, title), v, range, step, unit)
 }
 
+fn snap(n: f64, range: &RangeInclusive<f64>, step: f64) -> f64 {
+    let (lo, hi) = (*range.start(), *range.end());
+    if n <= lo || n >= hi { n.clamp(lo, hi) }
+    else { ((n / step).round() * step).clamp(lo, hi) }
+}
+
 pub fn number_field(
     ui: &mut Ui,
     rect: Rect,
@@ -321,12 +327,9 @@ pub fn number_field(
     let id = ui.auto_id_with((name, unit));
     ui.skip_ahead_auto_ids(1);
     let edit_id = id.with("edit");
-    let snap = |n: f64| {
-        if n <= *range.start() || n >= *range.end() { n.clamp(*range.start(), *range.end()) }
-        else { ((n / step).round() * step).clamp(*range.start(), *range.end()) }
-    };
-    let draft = ui.data_mut(|d| d.remove_temp::<(String, String)>(edit_id));
-    let response = if let Some((initial, mut draft)) = draft {
+    let snap = |n| snap(n, &range, step);
+    let draft = ui.data_mut(|d| d.remove_temp::<(f64, String, String)>(edit_id));
+    let response = if let Some((original, initial, mut draft)) = draft.filter(|(original, _, _)| *original == old) {
         super::motion::reset_number(ui, id, unit);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let edit = egui::TextEdit::singleline(&mut draft)
@@ -345,18 +348,16 @@ pub fn number_field(
         });
         if response.lost_focus() || !response.has_focus() {
             if draft != initial && !ui.input(|i| i.key_pressed(egui::Key::Escape))
-                && let Ok(n) = draft.trim().parse::<f64>()
-                && n.is_finite()
+                && let Some(n) = widgets::parse_field_number(&draft, unit)
             {
                 *v = snap(n);
             }
         } else {
-            ui.data_mut(|d| d.insert_temp(edit_id, (initial, draft)));
+            ui.data_mut(|d| d.insert_temp(edit_id, (original, initial, draft)));
         }
         response
     } else {
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::slider(true, *v, name));
         if response.drag_started() {
             ui.data_mut(|d| d.insert_temp(id, old));
         }
@@ -365,16 +366,18 @@ pub fn number_field(
             *v = snap(origin + (delta.x - delta.y) as f64 * step);
         }
         if response.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
             let delta = ui.input(|i| i.num_presses(egui::Key::ArrowUp) as f64 - i.num_presses(egui::Key::ArrowDown) as f64);
             if delta != 0. {
                 *v = snap(*v + step * delta);
             }
         }
+        numeric_access(ui, &response, v, &range, step, name);
         let n = format!("{:.2}", *v);
         let raw = n.trim_end_matches('0').trim_end_matches('.');
         if response.clicked() {
             use egui::text::{CCursor, CCursorRange};
-            ui.data_mut(|d| d.insert_temp(edit_id, (raw.to_owned(), raw.to_owned())));
+            ui.data_mut(|d| d.insert_temp(edit_id, (*v, raw.to_owned(), raw.to_owned())));
             ui.memory_mut(|m| m.request_focus(edit_id));
             let mut state = egui::text_edit::TextEditState::default();
             state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(raw.len()))));
@@ -382,7 +385,7 @@ pub fn number_field(
         }
         let inner = rect.shrink2(vec2(8., 0.));
         if !centered {
-            widgets::field_scale(ui, rect, *v, &range, unit, 7.);
+            widgets::field_scale(ui, rect, *v, &range, 7.);
         }
         let bounds = if centered { rect } else { inner };
         let align = if centered { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER };
@@ -400,8 +403,43 @@ pub fn number_field(
         }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
     };
+    if step == 50. && unit == "%" && range == (0. ..=100.) {
+        widgets::input_hint(ui, &response, || "0%, 50% or 100%".into());
+    } else {
+        widgets::range_hint(ui, &response, &range, unit);
+    }
     focus(ui, &response);
     *v != old
+}
+
+fn numeric_access(ui: &Ui, response: &Response, value: &mut f64, range: &RangeInclusive<f64>, step: f64, label: &str) {
+    use egui::accesskit::{Action, ActionData};
+    let enabled = response.enabled();
+    if enabled {
+        ui.input(|input| {
+            let inc = input.num_accesskit_action_requests(response.id, Action::Increment);
+            let dec = input.num_accesskit_action_requests(response.id, Action::Decrement);
+            if inc != dec {
+                *value = snap(*value + (inc as f64 - dec as f64) * step, range, step);
+            }
+            for request in input.accesskit_action_requests(response.id, Action::SetValue) {
+                if let Some(ActionData::NumericValue(n)) = request.data && n.is_finite() {
+                    *value = snap(n, range, step);
+                }
+            }
+        });
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, *value, label));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_min_numeric_value(*range.start());
+        node.set_max_numeric_value(*range.end());
+        node.set_numeric_value_step(step);
+        if enabled {
+            node.add_action(Action::SetValue);
+            if *value > *range.start() { node.add_action(Action::Decrement); }
+            if *value < *range.end() { node.add_action(Action::Increment); }
+        }
+    });
 }
 
 pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>, step: f64, unit: &str) -> bool {
@@ -424,7 +462,7 @@ pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>,
     let (rail, travel) = widgets::slider_geometry(track);
     if let Some(pt) = r.interact_pointer_pos() && hi > lo {
         let raw = egui::remap_clamp(pt.x, travel, 0. ..=1.) as f64;
-        *v = if raw >= 1. { hi } else { (lo + (raw * (hi - lo) / step).round() * step).clamp(lo, hi) };
+        *v = if raw >= 1. { hi } else { snap(lo + raw * (hi - lo), &range, step) };
     }
     if r.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
@@ -434,11 +472,12 @@ pub fn slider(ui: &mut Ui, title: &str, v: &mut f64, range: RangeInclusive<f64>,
         } else if ui.input(|i| i.key_pressed(egui::Key::End)) {
             *v = hi;
         } else if delta != 0. {
-            *v = (*v + step * delta).clamp(lo, hi);
+            *v = snap(*v + step * delta, &range, step);
         }
     }
-    number_field(ui, field, ("", title), v, range, step, unit);
-    r.widget_info(|| egui::WidgetInfo::slider(true, *v, title));
+    numeric_access(ui, &r, v, &range, step, title);
+    number_field(ui, field, ("", title), v, range.clone(), step, unit);
+    widgets::range_hint(ui, &r, &range, unit);
     let t = if hi > lo { ((*v - lo) / (hi - lo)).clamp(0., 1.) as f32 } else { 0. };
     let t = if r.dragged() || r.is_pointer_button_down_on() || r.drag_stopped() {
         super::motion::set_value(ui, r.id.with("fraction"), t);
@@ -988,14 +1027,15 @@ mod tests {
     fn numeric_fields_show_tenths_and_clip_the_fill_to_the_value() {
         let ctx = Context::default();
         theme::apply(&ctx);
-        for (value, max, unit, fraction) in [
-            (0., 100., "%", 0.), (25., 40., "%", 0.25), (150., 150., "%", 1.),
-            (180., 360., "°", 0.5), (15., 20., "px", 0.75),
+        for (value, min, max, unit, fraction) in [
+            (10., 10., 80., "%", 0.), (45., 10., 80., "%", 0.5), (80., 10., 80., "%", 1.),
+            (25., 0., 40., "%", 0.625), (150., 0., 200., "%", 0.75),
+            (180., 0., 360., "°", 0.5), (15., 0., 20., "px", 0.75),
         ] {
             let mut n = value;
             let out = frame(&ctx, vec![], |ui| {
                 let rect = block(ui, ROW);
-                number(ui, rect, "Amount", &mut n, 0. ..=max, 1., unit);
+                number(ui, rect, "Amount", &mut n, min..=max, 1., unit);
             });
             let input = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, ROW));
             let fill = out.shapes.iter().find_map(|s| match &s.shape {
@@ -1077,6 +1117,29 @@ mod tests {
         render(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
         render(vec![]);
         assert_eq!(v, 99.125);
+    }
+
+    #[test]
+    fn bounded_percent_shows_limits_while_editing_and_clamps_input() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut value = 45.;
+        let mut render = |events| frame(&ctx, events, |ui| {
+            let rect = block(ui, ROW);
+            number(ui, rect, "Normal", &mut value, 10. ..=80., 1., "%");
+        });
+        let output = render(vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some("Normal")
+            && n.min_numeric_value() == Some(10.) && n.max_numeric_value() == Some(80.)));
+        click(pos2(100., 15.), |events| { render(events); });
+        render(vec![]);
+        let output = render(vec![Event::Text("95%".into())]);
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "10% – 80%")));
+        render(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert_eq!(value, 80.);
     }
 
     #[test]

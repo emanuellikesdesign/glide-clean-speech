@@ -36,7 +36,9 @@ pub(super) fn edits(ui: &mut Ui, ed: &mut Editor) {
     let fit = super::timeline::fit_scale(ui.available_width(), ed.duration());
     let mut scale = if ed.px_per_sec == 0. { fit } else { ed.px_per_sec };
     let before = scale;
-    let command = tools(ui, ed.rec.meta.camera.is_some(), ed.is_playing(), ed.looping, &mut scale, fit / 2.5..=(fit * 8.).max(400.));
+    let limits = fit / 2.5..=(fit * 8.).max(400.);
+    scale = scale.clamp(*limits.start(), *limits.end());
+    let command = tools(ui, ed.rec.meta.camera.is_some(), ed.is_playing(), ed.looping, &mut scale, limits);
     if before != scale {
         ed.px_per_sec = if (scale / fit - 1.).abs() < 0.001 { 0. } else { scale };
         ed.speech.scroll_timeline = true;
@@ -392,7 +394,11 @@ pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, sca
                         .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: theme::SLIDER_KNOB_ASPECT })
                         .logarithmic(true).show_value(false).smart_aim(false))
                 }).inner;
-                widgets::toolbar_tooltip(ui, &response, "Timeline zoom · Double-click to fit");
+                let fit = *range.start() * 2.5;
+                let zoom = 100. * *scale / fit;
+                let max = 100. * range.end() / fit;
+                let hint = format!("Timeline zoom {zoom:.0}% · 40% – {max:.0}%\nDouble-click to fit");
+                widgets::toolbar_tooltip(ui, &response, &hint);
                 if response.double_clicked() { *scale = *range.start() * 2.5; }
                 let limits = f64::from(*range.start())..=f64::from(*range.end());
                 widgets::repaint_compact_slider(ui, &response, f64::from(*scale), limits, true, slider_width, false);

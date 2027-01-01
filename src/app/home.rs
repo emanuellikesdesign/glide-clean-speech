@@ -76,7 +76,7 @@ pub struct TeleprompterSettings {
     pub wpm: f32,
     /// Script text size in points.
     pub font_size: f32,
-    /// Background opacity (0.20..=0.95) for seeing behind the prompter.
+    /// Background opacity (0.25..=0.95) for seeing behind the prompter.
     pub opacity: f32,
     /// Remembered bottom-left origin in screen points for Floating placement.
     pub custom_origin: Option<[f64; 2]>,
@@ -482,7 +482,8 @@ fn size_label((w, h): (u32, u32)) -> String {
 pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option<(u32, u32)> {
     use crate::capture::winsize::PRESETS;
     let current = (w.size.0.round() as u32, w.size.1.round() as u32);
-    let fits = |(a, b): (u32, u32)| a as f64 <= w.display.0 && b as f64 <= w.display.1 && (a, b) != current;
+    let max = (w.display.0.clamp(200., 10_000.) as u32, (w.display.1 - 25.).clamp(200., 10_000.) as u32);
+    let fits = |(a, b): (u32, u32)| a <= max.0 && b <= max.1 && (a, b) != current;
     let custom_id = ui.id().with("custom-window-size");
     let mut custom: Option<[u32; 2]> = ui.data(|d| d.get_temp(custom_id));
     let mut picked = None;
@@ -544,10 +545,9 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
     if let Some(c) = &mut custom {
         let mut done = false;
         ui.horizontal(|ui| {
-            let max = (w.display.0.min(10_000.0) as u32, w.display.1.min(10_000.0) as u32);
-            ui.add(egui::DragValue::new(&mut c[0]).range(200..=max.0).suffix(" w"));
+            widgets::integer_input(ui, &mut c[0], 200..=max.0, " pt", None);
             ui.label("×");
-            ui.add(egui::DragValue::new(&mut c[1]).range(200..=max.1).suffix(" h"));
+            widgets::integer_input(ui, &mut c[1], 200..=max.1, " pt", None);
             // Consume Return/Esc so a surrounding picker doesn't act on them too.
             if ui.button("Resize").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 picked = Some((c[0], c[1]));
@@ -584,6 +584,13 @@ const OPTION_W: f32 = 128.0;
 
 fn panel_button(ui: &mut Ui, label: &str) -> egui::Response {
     ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label))
+}
+
+fn fit_area(area: &mut [f64; 4], width: f64, height: f64) {
+    area[2] = area[2].clamp(8., width);
+    area[3] = area[3].clamp(8., height);
+    area[0] = area[0].clamp(0., width - area[2]);
+    area[1] = area[1].clamp(0., height - area[3]);
 }
 
 /// Capture sources shown in normal builds. The device implementation remains
@@ -675,21 +682,43 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             if panel_button(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
                 action = Action::SelectArea;
             }
-            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", s.area[2], s.area[3], s.area[0], s.area[1]);
+            let (_, _, _, width, height) = super::macos::display_frame(s.display);
+            let (width, height) = if width < 8. || height < 8. {
+                caption(ui, "Select an area on a connected display.");
+                let (_, _, _, w, h) = super::macos::display_frame(0);
+                (w.max(8.), h.max(8.))
+            } else { (width, height) };
+            // The picker intersects the saved rectangle with the display.
+            let mut area = s.area;
+            area[2] = area[2].min(width - area[0]);
+            area[3] = area[3].min(height - area[1]);
+            fit_area(&mut area, width, height);
+            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", area[2], area[3], area[0], area[1]);
             widgets::disclosure(summary).id_salt("area-dimensions").show(ui, |ui| {
                 for (i, label) in ["Left", "Top", "Width", "Height"].iter().enumerate() {
                     widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
-                        ui.add_sized([OPTION_W, theme::CONTROL_H], egui::DragValue::new(&mut s.area[i]).speed(1.0).suffix(" pt").range(0.0..=8000.0))
-                            .on_hover_text("Drag to adjust or click to type. Hold Shift while dragging for finer control.");
+                        let bounds = [0. ..=width - area[2], 0. ..=height - area[3], 8. ..=width, 8. ..=height];
+                        let input = egui::DragValue::new(&mut area[i]).speed(1.).suffix(" pt").range(bounds[i].clone())
+                            .custom_parser(|text| widgets::parse_field_number(text, "pt"));
+                        let response = ui.add_sized([OPTION_W, theme::CONTROL_H], input);
+                        widgets::scrub_hint(ui, &response, &bounds[i], " pt");
+                        if response.changed() {
+                            fit_area(&mut area, width, height);
+                            s.area = area;
+                        }
                     });
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding.x = 2.0;
-                    let width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
+                    let button_width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
                     for (name, w, h) in [("1280×720", 1280.0, 720.0), ("1920×1080", 1920.0, 1080.0), ("1080×1080", 1080.0, 1080.0)] {
-                        if ui.add_sized([width, theme::CONTROL_H], egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, pal(ui).text))).clicked() {
-                            s.area[2] = w;
-                            s.area[3] = h;
+                        let button = egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, pal(ui).text))
+                            .min_size(vec2(button_width, theme::CONTROL_H));
+                        if ui.add_enabled(w <= width && h <= height, button).on_disabled_hover_text("Larger than this display").clicked() {
+                            area[2] = w;
+                            area[3] = h;
+                            fit_area(&mut area, width, height);
+                            s.area = area;
                         }
                     }
                 });
@@ -745,12 +774,12 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         tp.set_placement(if floating { Placement::Floating } else { Placement::Notch });
         changed = true;
     }
-    let mut size = f64::from(tp.font_size) / 20.;
+    let mut size = f64::from(tp.font_size.clamp(14., 34.)) / 20.;
     if panel::slider(ui, "Text size", &mut size, 0.7..=1.7, 0.05, "×") {
         tp.font_size = (size * 20.).round() as f32;
         changed = true;
     }
-    let mut opacity = (f64::from(tp.opacity) * 100.).round();
+    let mut opacity = (f64::from(tp.opacity) * 100.).round().clamp(25., 95.);
     if panel::slider(ui, "Opacity", &mut opacity, 25.0..=95.0, 1., "%") {
         tp.opacity = (opacity / 100.) as f32;
         changed = true;
@@ -1617,6 +1646,16 @@ fn ago(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_inputs_respect_the_display_and_recording_minimum() {
+        let mut area = [300., 100., 1280., 720.];
+        fit_area(&mut area, 1440., 800.);
+        assert_eq!(area, [160., 80., 1280., 720.]);
+        area = [0., 0., 0., 1080.];
+        fit_area(&mut area, 1440., 800.);
+        assert_eq!(area, [0., 0., 8., 800.]);
+    }
 
     #[test]
     fn camera_drag_preserves_position_on_an_axis_without_room() {

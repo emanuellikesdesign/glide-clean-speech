@@ -119,8 +119,12 @@ fn update_from_pointer(shadow: &mut Shadow, mode: DragMode, offset: Vec2) {
 }
 
 fn nudge(shadow: &mut Shadow, angle_delta: i32, distance_delta: f64) {
-    shadow.angle = (normalize_angle(shadow.angle) + angle_delta as f64).rem_euclid(360.0);
-    shadow.distance = (shadow.distance + distance_delta).clamp(0.0, 100.0);
+    if angle_delta != 0 {
+        shadow.angle = normalize_angle((shadow.angle + angle_delta as f64).round());
+    }
+    if distance_delta != 0. {
+        shadow.distance = (shadow.distance + distance_delta).round().clamp(0.0, 100.0);
+    }
 }
 
 pub(super) fn controls(ui: &mut Ui, shadow: &mut Shadow) {

@@ -220,6 +220,7 @@ mod tests {
         for (mut crop, dimensions) in [
             (crate::engine::geom::Rect::new(0.08, 0.12, 0.76, 0.68), "730 × 408"),
             (crate::engine::geom::Rect::new(0.45, 0.45, 0.1, 0.1), "96 × 60"),
+            (crate::engine::geom::Rect::new(0.45, 0., 0.05, 1.), "48 × 600"),
         ] {
             let output = render_crop(&ctx, &mut crop, vec![]);
             for label in [dimensions] {
@@ -678,6 +679,12 @@ mod tests {
         for name in ["Masculine", "Natural", "Feminine"] {
             assert!(text(&menu, name).is_some(), "{name} missing while the pitch is custom");
         }
+        let custom = menu.shapes.iter().rev().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Custom" => Some(t.pos + t.galley.size() / 2.),
+            _ => None,
+        }).unwrap();
+        rig.click(custom);
+        assert_eq!(rig.frame(vec![]).1, 1.5, "reselecting Custom changed the pitch");
     }
 
     #[test]
@@ -1214,9 +1221,7 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
     if strength > 0.001 {
         painter.rect_stroke(inner, corners, Stroke::new(1.0, accent(96)), egui::StrokeKind::Inside);
     }
-    let kept_w = (100.0 - l - r).max(10.0) / 100.0;
-    let kept_h = (100.0 - t - b).max(10.0) / 100.0;
-    let dimensions = format!("{} × {}", (recording.x * kept_w).round() as u32, (recording.y * kept_h).round() as u32);
+    let dimensions = format!("{} × {}", (recording.x * crop.w).round() as u32, (recording.y * crop.h).round() as u32);
     painter.text(
         outer.center(),
         egui::Align2::CENTER_CENTER,
@@ -1225,19 +1230,19 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         p.text,
     );
 
-    let mut changed = false;
-    changed |= crop_value(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
-    changed |= crop_value(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
-    changed |= crop_value(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
-    changed |= crop_value(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
-    if changed {
-        l /= 100.0;
-        r /= 100.0;
-        t /= 100.0;
-        b /= 100.0;
-        *crop = crate::engine::geom::Rect::new(l, t, (1.0 - l - r).max(0.1), (1.0 - t - b).max(0.1));
+    let left = crop_value(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
+    let right = crop_value(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
+    let top = crop_value(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
+    let bottom = crop_value(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
+    if left || right {
+        crop.x = l / 100.;
+        crop.w = (1. - crop.x - r / 100.).max(0.1);
     }
-    changed
+    if top || bottom {
+        crop.y = t / 100.;
+        crop.h = (1. - crop.y - b / 100.).max(0.1);
+    }
+    left || right || top || bottom
 }
 
 fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut f64) -> bool {
@@ -1249,9 +1254,9 @@ fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut 
 fn spring_controls(ui: &mut Ui, c: &mut SpringConfig) {
     panel::slider(ui, "Rigidity", &mut c.stiffness, 5.0..=1500., 1., "");
     panel::slider(ui, "Smoothness", &mut c.damping, 5.0..=200., 1., "");
-    let mut momentum = c.mass * 100. / 15.;
-    if panel::slider(ui, "Momentum", &mut momentum, (0.1 * 100. / 15.)..=100., 0.01, "%") {
-        c.mass = (momentum * 15. / 100.).clamp(0.1, 15.);
+    let mut momentum = egui::remap_clamp(c.mass, 0.1..=15., 0. ..=100.);
+    if panel::slider(ui, "Momentum", &mut momentum, 0. ..=100., 0.01, "%") {
+        c.mass = egui::remap_clamp(momentum, 0. ..=100., 0.1..=15.);
     }
 }
 
@@ -1387,9 +1392,13 @@ fn cursor_appearance(ui: &mut Ui, ed: &Editor, c: &mut CursorStyle) {
     super::motion::settings(ui, ui.id().with("cursor-loop-slider"), c.loop_ms.as_mut(), 0., |ui, loop_ms| {
         panel::slider(ui, "Loop over", loop_ms, 300.0..=5000., 1., "ms");
     });
-    let mut freeze = c.freeze_ms > 0.;
-    if panel::toggle_row(ui, "Freeze at end", &mut freeze) { c.freeze_ms = if freeze { 1000. } else { 0. }; }
-    let freeze_visible = c.freeze_ms > 0.;
+    let mut freeze = !looping && c.freeze_ms > 0.;
+    let freeze_switch = ui.add_enabled_ui(!looping, |ui| {
+        panel::switch(ui, "Freeze at end", &mut freeze, false)
+            .on_disabled_hover_text("Turn off Loop position at end to freeze the cursor.")
+    }).inner;
+    if freeze_switch.changed() { c.freeze_ms = if freeze { 1000. } else { 0. }; }
+    let freeze_visible = !looping && c.freeze_ms > 0.;
     super::motion::settings(ui, ui.id().with("cursor-freeze-slider"), freeze_visible.then_some(&mut c.freeze_ms), 0., |ui, freeze_ms| {
         panel::slider(ui, "Freeze for", freeze_ms, 200.0..=5000., 1., "ms");
     });
@@ -1565,7 +1574,7 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         if preset == -1 {
             options.push((-1, "Custom"));
         }
-        if panel::dropdown(ui, "Type", &mut preset, &options) {
+        if panel::dropdown(ui, "Type", &mut preset, &options) && preset != -1 {
             a.voice_pitch = f64::from(preset - 1) * 3.;
         }
         panel::slider(ui, "Pitch", &mut a.voice_pitch, -3.0..=3., 0.1, " st");
@@ -1806,7 +1815,7 @@ fn mask_panel(ui: &mut Ui, d: &mut Project, id: u64) {
                 &mut m.rect.y,
                 &mut m.rect.w,
                 &mut m.rect.h,
-                0.01,
+                0.005,
             );
         });
         selection_timing(ui, &format!("{} – {}", widgets::fmt_time(m.start), widgets::fmt_time(m.end)));

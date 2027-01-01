@@ -848,10 +848,12 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                         let hi = if i + 1 < slices.len() { slices[i + 1].start } else { dur_src };
                         let s = &mut slices[i];
                         let target = edge + (x - grab_x) as f64 / px_per_ms as f64 * s.speed;
+                        // A split or speech cut can leave a shorter clip. Let it
+                        // grow without forcing a jump to the usual trim minimum.
                         if left {
-                            s.start = clamp_or(target, lo, s.end - 200.0, s.start);
+                            s.start = clamp_or(target, lo, (s.end - 200.0).max(edge), s.start);
                         } else {
-                            s.end = clamp_or(target, s.start + 200.0, hi, s.end);
+                            s.end = clamp_or(target, (s.start + 200.0).min(edge), hi, s.end);
                         }
                     }
                     ed.commit(draft);

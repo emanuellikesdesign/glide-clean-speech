@@ -563,7 +563,7 @@ impl Editor {
                     R::new(x, y, orig.w, orig.h)
                 }
             };
-            if rect.w > 0.005 && rect.h > 0.005 {
+            if rect.w >= 0.005 && rect.h >= 0.005 {
                 let mut draft = self.project.clone();
                 if let Some(m) = draft.timeline.masks.iter_mut().find(|m| m.id == id) {
                     m.rect = rect;

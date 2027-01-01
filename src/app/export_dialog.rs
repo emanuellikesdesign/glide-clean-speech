@@ -195,23 +195,17 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
             Field::TargetSize => {
                 if let Some(mb) = s.target_mb.as_mut() {
                     let width = ui.available_width();
-                    ui.add_sized([width, theme::CONTROL_H], egui::DragValue::new(mb).range(1..=4000).suffix(" MB"));
+                    widgets::integer_input(ui, mb, 1..=4000, " MB", Some(width));
                 }
             }
             Field::KeyframeInterval => {
                 let width = ui.available_width();
-                ui.add_sized(
-                    [width, theme::CONTROL_H],
-                    egui::DragValue::new(&mut s.keyframe_interval_secs).range(1..=60).suffix(" s"),
-                );
+                widgets::integer_input(ui, &mut s.keyframe_interval_secs, 1..=60, " s", Some(width));
             }
             Field::AudioBitrate => {
                 let mut kbps = s.encoder_audio_bitrate() / 1000;
                 let width = ui.available_width();
-                let response = ui.add_sized(
-                    [width, theme::CONTROL_H],
-                    egui::DragValue::new(&mut kbps).range(ExportSettings::AAC_KBPS).suffix(" kbps"),
-                );
+                let response = widgets::integer_input(ui, &mut kbps, ExportSettings::AAC_KBPS, " kbps", Some(width));
                 if response.changed() {
                     s.audio_bitrate = kbps * 1000;
                 }

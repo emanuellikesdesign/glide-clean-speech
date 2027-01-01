@@ -877,11 +877,13 @@ fn slider_impl(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeIncl
             ui.add(
                 (if step > 0. { slider.step_by(step) } else { slider })
                     .suffix(suffix)
+                    .custom_parser(|text| parse_field_number(text, suffix))
                     .max_decimals(2)
                     .custom_formatter(|n, _| format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_owned())
                     .trailing_fill(true),
             )
         }).inner;
+        range_hint(ui, &r, &value_range, suffix);
         repaint_compact_slider(ui, &r, *v, value_range, false, track_width, !show_value);
         changed = r.changed();
     });
@@ -1584,6 +1586,18 @@ mod tests {
             assert!(name.right() + 4. <= value.left());
             assert!((value.right() - field.rect.right() + 8.).abs() < 1.);
         }
+    }
+
+    #[test]
+    fn numeric_hints_and_input_use_the_displayed_units() {
+        assert_eq!(range_text(&(-3. ..=3.), " st"), "-3 st – 3 st");
+        assert_eq!(range_text(&(0.5 ..=2.), "×"), "0.5× – 2×");
+        assert_eq!(range_text(&(0. ..=0.), "%"), "Fixed at 0%");
+        assert_eq!(parse_field_number("−1.5 st", " st"), Some(-1.5));
+        assert_eq!(parse_field_number(" 80% ", "%"), Some(80.));
+        assert_eq!(parse_field_number("80px", "%"), None);
+        assert_eq!(parse_field_number("NaN", ""), None);
+        assert_eq!(parse_field_number("inf MB", " MB"), None);
     }
 
     #[test]
@@ -2750,7 +2764,6 @@ fn color_opacity(ui: &mut Ui, alpha: &mut u8, rect: egui::Rect) -> Response {
         1.0,
         0,
         true,
-        parse_field_number,
     );
     if !outcome.editing {
         rolling_field(ui, outcome.response.id, rect, percent.into(), "%", format!("{percent}%"));
@@ -2758,7 +2771,8 @@ fn color_opacity(ui: &mut Ui, alpha: &mut u8, rect: egui::Rect) -> Response {
     if outcome.changed {
         *alpha = (f32::from(percent) * 255.0 / 100.0).round() as u8;
     }
-    outcome.response.on_hover_text("Color opacity · Drag to adjust, Shift for precision, click to type")
+    scrub_hint(ui, &outcome.response, &(0. ..=100.), "%");
+    outcome.response
 }
 
 pub(super) fn color_hex(ui: &mut Ui, c: &mut crate::project::model::Color, width: f32) -> bool {
@@ -3022,12 +3036,58 @@ pub fn bubble_outline(rect: egui::Rect, radius: f32, n: f32) -> Vec<egui::Pos2> 
 
 const FIELD_PAD: f32 = theme::ROW_GAP;
 
-pub(super) fn field_scale(ui: &Ui, rect: egui::Rect, value: f64, range: &std::ops::RangeInclusive<f64>, unit: &str, corner_radius: f32) {
+fn range_text(range: &std::ops::RangeInclusive<f64>, unit: &str) -> String {
+    let endpoint = |value: &f64| {
+        let n = format!("{value:.2}");
+        format!("{}{unit}", n.trim_end_matches('0').trim_end_matches('.'))
+    };
+    if range.start() == range.end() { return format!("Fixed at {}", endpoint(range.start())); }
+    format!("{} – {}", endpoint(range.start()), endpoint(range.end()))
+}
+
+pub(super) fn integer_input(
+    ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, unit: &str, width: Option<f32>,
+) -> Response {
+    let bounds = f64::from(*range.start())..=f64::from(*range.end());
+    let input = egui::DragValue::new(value).range(range).speed(1.).suffix(unit)
+        .custom_parser(|text| parse_field_number(text, unit).map(f64::round));
+    let response = match width {
+        Some(w) => ui.add_sized([w, theme::CONTROL_H], input),
+        None => ui.add(input),
+    };
+    scrub_hint(ui, &response, &bounds, unit);
+    response
+}
+
+/// Show bounds without taking space away from the editable value.
+pub(super) fn range_hint(ui: &Ui, response: &Response, range: &std::ops::RangeInclusive<f64>, unit: &str) {
+    input_hint(ui, response, || range_text(range, unit));
+}
+
+pub(super) fn input_hint(ui: &Ui, response: &Response, text: impl FnOnce() -> String) {
+    if !response.enabled() || !ui.is_rect_visible(response.rect) { return; }
+    if response.dragged() || response.is_pointer_button_down_on() || response.has_focus() {
+        tooltip(ui, response, &text(), egui::RectAlign::TOP, theme::ROW_GAP);
+    } else if response.hovered() {
+        response.clone().on_hover_text(text());
+    }
+}
+
+pub(super) fn scrub_hint(ui: &Ui, response: &Response, range: &std::ops::RangeInclusive<f64>, unit: &str) {
+    if response.hovered() && !response.has_focus() && !response.is_pointer_button_down_on() {
+        let bounds = range_text(range, unit);
+        response.clone().on_hover_text(format!("{bounds}\nDrag to adjust or click to type. Hold Shift for precision."));
+    } else {
+        range_hint(ui, response, range, unit);
+    }
+}
+
+pub(super) fn field_scale(ui: &Ui, rect: egui::Rect, value: f64, range: &std::ops::RangeInclusive<f64>, corner_radius: f32) {
     let span = range.end() - range.start();
     if !value.is_finite() || !span.is_finite() || span <= 0. {
         return;
     }
-    let fraction = if unit == "%" { value / 100. } else { (value - range.start()) / span };
+    let fraction = (value - range.start()) / span;
     let edge = egui::lerp(rect.x_range(), fraction.clamp(0., 1.) as f32);
     let (fill, mark) = if ui.visuals().dark_mode {
         (Color32::from_white_alpha(18), Color32::from_white_alpha(55))
@@ -3077,18 +3137,9 @@ struct FieldOutcome {
     changed: bool,
 }
 
-fn parse_field_number(text: &str) -> Option<f64> {
-    text.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| if c == '−' { '-' } else { c })
-        .collect::<String>()
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
-}
-
-fn parse_scrub_number(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+pub(super) fn parse_field_number(text: &str, unit: &str) -> Option<f64> {
+    let raw = text.trim().strip_suffix(unit.trim()).unwrap_or(text).trim();
+    raw.replace('−', "-").parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 fn clamp_field_number(value: f64, range: &std::ops::RangeInclusive<f64>) -> f64 {
@@ -3120,12 +3171,12 @@ fn commit_field_draft<Num: egui::emath::Numeric>(
     value: &mut Num,
     draft: &FieldDraft,
     range: &std::ops::RangeInclusive<f64>,
-    parse: fn(&str) -> Option<f64>,
+    unit: &str,
 ) -> bool {
     if draft.text == draft.initial_text || value.to_f64() != draft.original {
         return false;
     }
-    let Some(parsed) = parse(&draft.text) else { return false };
+    let Some(parsed) = parse_field_number(&draft.text, unit) else { return false };
     let converted = Num::from_f64(clamp_field_number(parsed, range));
     if converted.to_f64() == draft.original {
         return false;
@@ -3144,7 +3195,6 @@ fn field_drag<Num: egui::emath::Numeric>(
     speed: f64,
     max_decimals: usize,
     clamp_existing_to_range: bool,
-    parse: fn(&str) -> Option<f64>,
 ) -> FieldOutcome {
     let mut child = ui.new_child(egui::UiBuilder::new()
         .id_salt(("property", label))
@@ -3235,7 +3285,7 @@ fn field_drag<Num: egui::emath::Numeric>(
             response.mark_changed();
         }
         if response.lost_focus() {
-            if commit_field_draft(value, &draft, &range, parse) {
+            if commit_field_draft(value, &draft, &range, unit) {
                 changed = true;
                 response.mark_changed();
             }
@@ -3249,14 +3299,14 @@ fn field_drag<Num: egui::emath::Numeric>(
             .clamp_existing_to_range(clamp_existing_to_range)
             .speed(speed)
             .max_decimals(max_decimals)
-            .custom_parser(parse)
+            .custom_parser(|text| parse_field_number(text, unit))
             .update_while_editing(false);
         let mut response = child.add(drag);
         changed = response.changed() && !escape;
         if had_session && !focused && !escape {
             let draft = session.take().expect("finishing field has a draft");
             let lost_focus = response.lost_focus() || child.memory(|memory| memory.had_focus_last_frame(id));
-            if lost_focus && commit_field_draft(value, &draft, &range, parse) {
+            if lost_focus && commit_field_draft(value, &draft, &range, unit) {
                 changed = true;
                 response.mark_changed();
             }
@@ -3298,7 +3348,6 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
         (span / 180.).clamp(0.1, 1.),
         2,
         false,
-        parse_scrub_number,
     );
     let FieldOutcome { response, editing, changed } = outcome;
     if changed {
@@ -3310,7 +3359,7 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
     let fill = if hovered && !editing { p.hover } else { p.control };
     painter.set(background, egui::Shape::rect_filled(rect, 6, fill));
     if !editing {
-        field_scale(ui, rect, *value, &range, unit, 6.);
+        field_scale(ui, rect, *value, &range, 6.);
         let number = format!("{value:.2}");
         let number = number.trim_end_matches('0').trim_end_matches('.');
         let bounds = rolling_field(ui, response.id, rect, *value, unit, format!("{number}{unit}"));
@@ -3323,7 +3372,7 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
     }
     field_border(ui, rect, active);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, ui.is_enabled(), label));
-    response.on_hover_text(format!("{label} · Drag to adjust, Shift for precision, click to type"));
+    scrub_hint(ui, &response, &range, unit);
     changed
 }
 
@@ -3347,8 +3396,9 @@ pub(super) fn control_pair<R>(ui: &mut Ui, fields: impl FnOnce(&mut [Ui]) -> R) 
 fn dimensions(ui: &mut Ui, width: &mut f64, height: &mut f64, min: f64, max: f64) -> bool {
     let [left, right] = super::panel::pair(ui);
     let range = min * 100. ..=max * 100.;
-    let w = super::panel::percent(ui, left, "Width", width, range.clone(), 1.);
-    let h = super::panel::percent(ui, right, "Height", height, range, 1.);
+    let step = (min * 100.).clamp(0.5, 1.);
+    let w = super::panel::percent(ui, left, "Width", width, range.clone(), step);
+    let h = super::panel::percent(ui, right, "Height", height, range, step);
     w || h
 }
 
