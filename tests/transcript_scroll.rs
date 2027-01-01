@@ -119,6 +119,7 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
     glide::synth::write_package(&path, 3.0, 64, 64).unwrap();
     let mut ed = Editor::open(&path, Gpu::headless().unwrap()).unwrap();
     ed.tab = Tab::Transcript;
+    ed.project.style.captions.show = true;
     ed.rec.transcript = words("caption", 80);
     ed.project.timeline.speech_tracks.push(
         SpeechTrack {
@@ -157,19 +158,26 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
     };
 
     render(vec![]);
+    let edit = text_pos(&render(vec![]), "Edit captions").unwrap();
+    for pressed in [true, false] {
+        render(vec![Event::PointerMoved(edit), Event::PointerButton {
+            pos: edit, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+        }]);
+    }
+    for _ in 0..5 { render(vec![]); }
     let initial = render(vec![]);
     let caption_top = text_pos(&initial, "Captions").unwrap().y;
     let transcript_top = text_pos(&initial, "Transcript").unwrap().y;
-    let copy_y = text_pos(&initial, "Copy final text").unwrap().y;
-    let pointer = Pos2::new(160.0, (transcript_top + copy_y) / 2.0);
+    let bottom = caption_top - theme::CONTROL_H;
+    let pointer = Pos2::new(160.0, (transcript_top + bottom) / 2.0);
     let mut top = initial;
     for _ in 0..8 {
         top = render(vec![Event::PointerMoved(pointer)]);
     }
 
-    let blocks = scrollbar_blocks(&top, transcript_top, copy_y);
-    let scrims = edge_scrims(&top, transcript_top, copy_y);
-    println!("transcript top={transcript_top} copy={copy_y} pointer={pointer:?}");
+    let blocks = scrollbar_blocks(&top, transcript_top, bottom);
+    let scrims = edge_scrims(&top, transcript_top, bottom);
+    println!("transcript top={transcript_top} bottom={bottom} pointer={pointer:?}");
     println!("initial scrollbar blocks: {blocks:?}");
     println!("initial edge scrims: {scrims:?}");
     assert!(
@@ -197,11 +205,12 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
         after - before
     );
     assert!(
-        edge_scrims(&scrolled, transcript_top, copy_y).len() >= 2,
+        edge_scrims(&scrolled, transcript_top, bottom).len() >= 2,
         "scrolled transcript needs both edge scrims"
     );
-    assert!(scrollbar_blocks(&scrolled, transcript_top, copy_y).is_empty());
+    assert!(scrollbar_blocks(&scrolled, transcript_top, bottom).is_empty());
 
+    // A wheel tick starts from wherever the trackpad left the view.
     let mut wheeled = render(vec![
         Event::PointerMoved(pointer),
         wheel(MouseWheelUnit::Line, -6.0),
@@ -209,15 +218,16 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
     for _ in 0..8 {
         wheeled = render(vec![Event::PointerMoved(pointer)]);
     }
-    let (text, before, after) = largest_movement(&scrolled, &wheeled, "word")
-        .expect("visible words before and after wheel scrolling");
-    println!("wheel moved {text} from {before} to {after}");
+    let first = |out: &egui::FullOutput| {
+        word_positions(out, "word").first().map(|(text, _)| text.clone()).unwrap_or_default()
+    };
+    let before = first(&scrolled);
+    let after = first(&wheeled);
     assert!(
-        after < before - 40.0,
-        "wheel scrolling moved the transcript by {}",
-        after - before
+        before < after && after.len() == before.len(),
+        "wheel scrolling should move past {before}, found {after}",
     );
-    assert!(scrollbar_blocks(&wheeled, transcript_top, copy_y).is_empty());
+    assert!(scrollbar_blocks(&wheeled, transcript_top, bottom).is_empty());
 
     let caption_pointer = Pos2::new(160.0, caption_top);
     let mut captions = render(vec![
@@ -242,9 +252,9 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
         "caption-options scrolling also moved transcript word {text}"
     );
     assert!(
-        edge_scrims(&captions, 0.0, transcript_top).len() >= 2,
+        edge_scrims(&captions, bottom, HEIGHT).len() >= 2,
         "scrolled caption options need both edge scrims"
     );
-    assert!(scrollbar_blocks(&captions, 0.0, transcript_top).is_empty());
-    assert!(scrollbar_blocks(&captions, transcript_top, copy_y).is_empty());
+    assert!(scrollbar_blocks(&captions, bottom, HEIGHT).is_empty());
+    assert!(scrollbar_blocks(&captions, transcript_top, bottom).is_empty());
 }

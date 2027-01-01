@@ -350,14 +350,6 @@ fn summary_card(ui: &mut Ui, tl: &Timeline) {
     }
 }
 
-pub(super) fn summary(tl: &Timeline) -> String {
-    let count = tl.speech.len();
-    let seconds = saved_seconds(tl);
-    let unit = if count == 1 { "cut" } else { "cuts" };
-    let result = if tl.speech.iter().any(|m| m.voice_id.is_some()) { "of narration" } else { "saved" };
-    format!("{count} {unit} · {seconds:.1} s {result}")
-}
-
 fn suggestions(tl: &Timeline) -> Vec<(usize, usize)> {
     let mut pending = Vec::new();
     for (t, track) in tl.speech_tracks.iter().enumerate() {
