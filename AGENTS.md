@@ -53,7 +53,7 @@ Don't merge unless Micky asks. Keep the clone until the PR is merged or closed.
 
 For the app, from the repo root:
 
-- `. scripts/env.sh && cargo test` runs the unit and integration tests. `env.sh` sets `SDKROOT` for the whisper.cpp build and keeps Cargo output outside the repo.
+- `. scripts/env.sh && cargo test` runs the unit and integration tests. `env.sh` sets `SDKROOT` for native code and keeps Cargo output outside the repo.
 - `scripts/build.sh` makes the release app in `dist/`. `scripts/selftest.sh` runs the end-to-end checks. It plays a quiet test tone, and `--screen` records the display.
 
 For the download page, from `site/`:

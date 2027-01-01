@@ -64,16 +64,24 @@ fn inspect(
     let words = if legacy.try_exists()? && !transcript_path(&dir, &root, &audio).try_exists()? {
         parse(&fs::read(legacy)?, mono.len() as f64 / 16.0)?
     } else {
-        // Voxtral 3.1 only offers segment timestamps. Use the same word
-        // alignment as the editor, without making a selection request.
-        let tokens = verbatim_words(&dir, &root, &audio, false, &|| false)?;
-        let anchors = alignment::align(&audio, &tokens)?;
-        tokens.into_iter().zip(anchors).map(|(token, (start, end, _))| {
-            Word { text: token.text, start, end }
-        }).collect()
+        timed_mono(&root, &mono, &|| false)?
     };
     print_timed(&words, label);
     Ok(())
+}
+
+/// Voxtral's transcript of a track, with word timings from the local tool.
+/// The transcript is cached per recording, so audio is uploaded only once.
+pub fn timed_mono(root: &Path, mono: &[f32], canceled: &dyn Fn() -> bool) -> Result<Vec<Word>> {
+    let audio = wav(mono);
+    let dir = cache_dir()?;
+    let tokens = verbatim_words(&dir, root, &audio, false, canceled)?;
+    let anchors = alignment::align(&audio, &tokens)?;
+    Ok(tokens
+        .into_iter()
+        .zip(anchors)
+        .map(|(token, (start, end, _))| Word { text: token.text, start, end })
+        .collect())
 }
 
 fn cache_dir() -> Result<PathBuf> {

@@ -818,7 +818,8 @@ mod tests {
             _ => None,
         }).collect();
         assert!(!texts.contains(&"Engine") && !texts.contains(&"Model"));
-        assert!(texts.iter().any(|text| text.starts_with("On-device · ")));
+        assert!(texts.iter().any(|text| text.starts_with("Voxtral via Mistral")), "{texts:?}");
+        assert!(texts.iter().any(|text| *text == "Add API key"), "a missing key offers the settings dialog");
         assert!(texts.contains(&"Transcribe microphone"));
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1554,26 +1555,29 @@ fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
     }
 }
 
-/// Quiet engine status and the Transcribe button (or progress while running).
+/// Quiet status and the Transcribe button (or progress while running).
 fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
-    use crate::transcribe::Engine;
-    use std::sync::atomic::Ordering;
     if ed.transcribing.is_some() {
-        let p = &ed.transcribe_progress;
-        let pct = p.permille.load(Ordering::Relaxed) as f32 / 10.0;
-        let text = match (ed.caption_engine, p.phase.load(Ordering::Relaxed)) {
-            (Engine::Whisper(m), 0) if !m.is_downloaded() => format!("Downloading Whisper {}… {pct:.0}%", m.name()),
-            (Engine::Whisper(_), _) => format!("Transcribing on device… {pct:.0}%"),
-            (Engine::Apple, _) => "Transcribing on device…".into(),
-        };
         ui.horizontal(|ui| {
             ui.spinner();
-            caption(ui, &text);
+            caption(ui, "Transcribing with Voxtral…");
         });
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         return;
     }
-    caption(ui, &format!("On-device · {}", ed.caption_engine.label()));
+    caption(ui, "Voxtral via Mistral. The microphone track is sent to Mistral once and cached.");
+    if let Some(error) = &ed.transcribe_error {
+        caption(ui, &format!("Transcription failed: {error}"));
+        if error.contains("MISTRAL_API_KEY") || error.contains("HTTP 401") || error.contains("Keychain") {
+            super::key_settings::button(ui);
+        }
+    }
+    if ed.speech.key_missing() {
+        widgets::description(ui, "New audio requires a Mistral API key. Cached results work offline.");
+        if panel_action(ui, "Add API key") {
+            super::key_settings::request(ui.ctx());
+        }
+    }
     if panel_action(ui, "Transcribe microphone") {
         ed.start_transcription();
     }

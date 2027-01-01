@@ -10,9 +10,9 @@ Milestones and parity track the checklist in `analysis/SCREEN_STUDIO.md`.
 | M2 | GPU renderer (wgpu/Metal): background, shadow, rounded window + inset, cursor, click FX, motion blur, camera, text, masks, device frames | ☑ |
 | M3 | Media: AVAssetReader decode with seeking and prefetch | ☑ |
 | M4 | Recording: ScreenCaptureKit display/window/area, system audio, mic, camera, input + cursor logging, iOS devices | ☑ (capture core from rec-rs) |
-| M5 | Export: MP4 (VideoToolbox H.264/HEVC, zero-copy), audio mix with cuts/speed/voice-over ducking, GIF | ☑ |
+| M5 | Export: MP4 (VideoToolbox H.264/HEVC, zero-copy), audio mix with cuts/speed/voice-over ducking | ☑ |
 | M6 | Editor UI (egui + Inter): one editor-first window (recording setup, recents popover), preview, inspector, timeline, recording widget, area/window pickers, menu bar, shortcuts | ☑ |
-| M7 | Captions (Apple Speech, on device, editable), shortcut overlay | ☑ |
+| M7 | Captions (Voxtral, word timings from the local tool, editable), shortcut overlay | ☑ |
 | M8 | App bundle, icon, signing (`scripts/build.sh`) | ☑ |
 | M9 | Verification with real recordings; `PERFORMANCE.md` | ☑ `scripts/selftest.sh --screen`, `scripts/bench.sh` |
 
@@ -47,12 +47,12 @@ Milestones and parity track the checklist in `analysis/SCREEN_STUDIO.md`.
 | T9 | Masks | ☑ | Blur, pixelate, highlight; drawn on the preview; follow zoom. "Data may be visible": blur/pixelate masks are re-checked in the background (SSIM + histogram on 64×64 patches every 100 ms, one shared decode pass) and ranges where the covered content moved are flagged on the timeline; one click cuts them. Verified on a real 5K recording (only the mask over a playing video flagged, three static masks not) and by the UI smoke test. |
 | T10 | Voice-over | ◐ | Recorded with AVAudioRecorder, mixed with ducking (mixing verified with a test file). Live capture needs Microphone permission. |
 | O1 | Shortcut overlay | ☑ | |
-| O2 | Captions | ☑ | Whisper (whisper.cpp with Metal; base/small/medium, downloaded on first use) or Apple Speech, both on device, word timings, editable lines. Verified with speech synthesized by `say` attached as a mic track: Whisper base returned all 20 words exactly, 7 s of speech in 0.4 s (plus a test that repeats this whenever the model is present). Apple Speech needs Speech Recognition permission (run from Glide.app) and wasn't exercised live. |
+| O2 | Captions | ☑ | Voxtral through Mistral, word timings from the local word timing tool, editable lines. Shares its transcript cache with filler analysis, so a recording analysed once needs no second upload. |
 | A1–A2 | Mix, background music | ☑ | Per-slice volumes, mutes, master volume, looped music with fade. |
 | A4 | Editor playback audio | ☑ | Plays through CoreAudio (cpal) from the edit's mix, in step with the playhead (re-seeked past 60 ms of drift; ≤ 45 ms measured). The master volume applies live in the output callback; mutes, clip volumes, music and voice-overs re-mix in the background (40–180 ms for 74 s) and swap in while playing; playing before the mix is ready picks up in step. The output restarts itself if the device changes or stops (another app reconfiguring it). Replaces AVPlayer on a temporary WAV, which stayed silent for a whole playback if the mix wasn't ready yet and ignored edits until paused. The Audio tab says when a track is silent or the mic was off. Checked by `GLIDE_GUI_PLAYTEST` (output level, ×0.25 volume = −12.0 dB, mute = silence, seek in sync) while another recording hears the speakers' tone. |
 | A3 | Enhance microphone | ☑ | Apple's on-device ML voice isolation (AUSoundIsolation) run offline, then levelled: noise floor −45 → −90 dB on a test clip, ~60× real time. DSP fallback. |
 | E1–E3 | MP4, resolution, frame rate | ☑ | Hardware H.264/HEVC, quality presets by bits per pixel. |
-| E4 | GIF | ☑ | Parallel NeuQuant palettes, delta frames (only changed tiles, transparent elsewhere), duplicate merging, loop option. |
+| E4 | GIF | ✗ | Removed on 2027-01-01. This fork exports video only. |
 | E5 | Targets | ✗ | File, clipboard, reveal in Finder. No upload/share links (no accounts). |
 | E6 | Presets / size estimate | ☑ | |
 | E7 | Progress, cancel, quick export | ☑ | "Export & copy" banner after recording. |
@@ -68,17 +68,16 @@ Milestones and parity track the checklist in `analysis/SCREEN_STUDIO.md`.
 `scripts/selftest.sh --screen` (2026-10-12): 13/13 pass.
 
 - `cargo test` (92): engine, project, presets, renderer helpers, masks,
-  device frames, typing detection, caption editing, transcription chunking,
-  Whisper transcription of synthesized speech,
+  device frames, typing detection, caption editing, audio preparation,
   hotkeys, timeline clamping and cuts, voice isolation, masked-content
-  change detection, window picking, GIF quantisation, icon, plus a
+  change detection, window picking, icon, plus a
   headless UI smoke test driving every editor panel and background tests
   that edit each Background setting through the editor, read the preview's
   pixels back and compare them (and the exported frame) before and after,
   and audio tests (track levels and the silence note, the playback mix
   following mutes while open, the exported MP4 carrying the tone, tone
   detection under louder sound).
-- Synthetic package → MP4 and GIF.
+- Synthetic package → MP4.
 - Background check (`glide check-background`): 22 edits (each wallpaper,
   blur on and off, gradient, its angle and colours, two colours, an image,
   image blur, padding, roundness, shadow) each visibly change a rendered
@@ -124,8 +123,6 @@ with the Apple Development identity so grants survive rebuilds.
    - **Input Monitoring**: add/enable **Glide** to record keyboard shortcuts
      for the shortcut overlay and typing speed-up (mouse and cursor logging
      need no permission).
-   - **Speech Recognition**: allow when prompted by *Transcribe microphone*
-     in the Captions tab.
    - **Accessibility**: enable **Glide** to use *Resize* on the Window source
      (macOS asks the first time).
 3. To try iPhone/iPad recording: connect the device with a cable, unlock it,
@@ -137,12 +134,17 @@ Already verified without your input: Screen Recording, Microphone and
 Accessibility work from the terminal (real 5K recordings and exports, a
 live mic track, window resizing above). The MacBook's lid was closed during
 testing, so the built-in microphone delivered silence; to hear real speech
-in a test, open the lid or use an external microphone. Camera and Speech
-Recognition have not been granted on this Mac, so live camera capture and
-transcription were exercised only through their code paths and test media.
+in a test, open the lid or use an external microphone. Camera access has not
+been granted on this Mac, so live camera capture was exercised only through
+its code paths and test media.
 
 ## Log
 
+- 2027-01-01: GIF export removed. This fork exports video only, so the
+  `gif` and `color_quant` dependencies are gone. Captions now come from the
+  Voxtral transcript that filler analysis already caches, timed word by word
+  with the local tool. whisper.cpp and Apple Speech are gone with their
+  CMake build step.
 - 2026-10-12: recording setup redesigned after Rec (Micky's request): the
   selected source live fills the canvas, with the camera in a round bubble;
   a right sidebar with SCENE / SCREEN / CAMERA / AUDIO / OPTIONS and recent

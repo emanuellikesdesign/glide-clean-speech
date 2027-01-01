@@ -42,8 +42,6 @@
 	<string>Glide records your microphone for voice-over and captions.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Glide records your screen and system audio.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Glide transcribes your microphone on this Mac to create captions.</string>
 	<!-- Sparkle, embedded by scripts/release-macos.sh, checks this feed once a day and installs
 	     only updates signed with the private half of this key, which `generate_keys --account glide`
 	     keeps in the release Mac's login keychain. Every release must be signed with the same key. -->

@@ -92,10 +92,7 @@ notarize() {
   xcrun stapler staple "$2"
 }
 
-# whisper.cpp's build script doesn't notice a change of MACOSX_DEPLOYMENT_TARGET (set by env.sh),
-# so it is rebuilt every time to be sure it targets $min_macos.
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-  cargo clean --release --target "$target" -p whisper-rs-sys
   cargo build --release --locked --target "$target"
 done
 out=$CARGO_TARGET_DIR/universal-apple-darwin/release

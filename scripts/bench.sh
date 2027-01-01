@@ -36,9 +36,7 @@ exp synth 1080p60-social.mp4 --height 1080 --fps 60 --quality social
 exp synth 1080p60-hevc.mp4 --height 1080 --fps 60 --codec hevc
 exp synth 720p30-web.mp4 --height 720 --fps 30 --quality web
 exp synth 4k60-studio.mp4 --height 2160 --fps 60 --quality studio
-exp synth 720p.gif --format gif --height 720
 if [ "${1:-}" != "--no-screen" ]; then
   exp display display-1080p60.mp4 --height 1080 --fps 60
   exp display display-4k60.mp4 --height 2160 --fps 60 --quality studio
-  exp display display-720p.gif --format gif --height 720
 fi

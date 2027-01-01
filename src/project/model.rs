@@ -824,14 +824,6 @@ impl Timeline {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ExportFormat {
-    #[default]
-    Mp4,
-    Gif,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum Quality {
     Studio,
     #[default]
@@ -855,7 +847,7 @@ impl Quality {
         }
     }
 
-    /// Bits per pixel per frame, for size estimates (and GIF effort).
+    /// Bits per pixel per frame, for size estimates.
     pub fn bits_per_pixel(self) -> f64 {
         match self {
             Quality::Studio => 0.3,
@@ -888,14 +880,12 @@ pub enum Codec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportSettings {
-    pub format: ExportFormat,
     /// Output height in pixels; width follows the project's aspect ratio.
     /// 0 = native: the recording's own pixels, unscaled.
     pub height: u32,
     pub fps: u32,
     pub quality: Quality,
     pub codec: Codec,
-    pub gif_loop: bool,
     /// MP4 H.264/HEVC only: seconds between keyframes.
     pub keyframe_interval_secs: u32,
     /// MP4 only: AAC stereo bitrate in bits per second.
@@ -907,13 +897,11 @@ pub struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         ExportSettings {
-            format: ExportFormat::Mp4,
             height: Self::NATIVE,
             // Light mode (older Macs): half the frames to render and encode.
             fps: if crate::hw::light() { 30 } else { 60 },
             quality: Quality::Social,
             codec: Codec::H264,
-            gif_loop: true,
             keyframe_interval_secs: 2,
             audio_bitrate: 192_000,
             target_mb: None,
@@ -922,20 +910,14 @@ impl Default for ExportSettings {
 }
 
 impl ExportSettings {
-    pub const MP4_FPS: [u32; 7] = [60, 50, 30, 25, 24, 20, 10];
-    pub const GIF_FPS: [u32; 6] = [50, 30, 25, 20, 15, 10];
+    pub const FPS: [u32; 7] = [60, 50, 30, 25, 24, 20, 10];
     /// `height` for the recording's native resolution.
     pub const NATIVE: u32 = 0;
-    pub const MP4_HEIGHTS: [u32; 5] = [Self::NATIVE, 2160, 1440, 1080, 720];
-    pub const GIF_HEIGHTS: [u32; 3] = [480, 720, 1080];
+    pub const HEIGHTS: [u32; 5] = [Self::NATIVE, 2160, 1440, 1080, 720];
 
-    pub fn gif_default() -> Self {
-        ExportSettings { format: ExportFormat::Gif, height: 480, fps: 15, quality: Quality::Studio, ..Default::default() }
-    }
-
-    /// Whether "fit to file size" applies (not to GIF or ProRes).
+    /// Whether "fit to file size" applies (not to ProRes).
     pub fn fits_size(&self) -> bool {
-        self.format == ExportFormat::Mp4 && self.codec != Codec::Prores
+        self.codec != Codec::Prores
     }
 
     /// The codec actually used at a size: VideoToolbox's H.264 encoder stops
@@ -981,11 +963,7 @@ impl ExportSettings {
 
     /// Rough output size in MB.
     pub fn estimate_mb(&self, width: u32, height: u32, secs: f64) -> f64 {
-        match self.format {
-            ExportFormat::Mp4 => (self.bitrate(width, height, secs) as f64 + self.audio_bps()) * secs / 8e6,
-            // Delta-frame GIFs of screen content average ~0.035 bytes per pixel per frame.
-            ExportFormat::Gif => (width * height) as f64 * secs * self.fps as f64 * 0.035 / 1e6,
-        }
+        (self.bitrate(width, height, secs) as f64 + self.audio_bps()) * secs / 8e6
     }
 }
 
@@ -1063,6 +1041,16 @@ mod tests {
         let s = serde_json::to_string(&p).unwrap();
         let q: Project = serde_json::from_str(&s).unwrap();
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn projects_saved_with_gif_export_settings_load_as_video() {
+        let json = r#"{"export":{"format":"gif","gif_loop":true,"height":480,"fps":15,"quality":"studio"}}"#;
+        let p: Project = serde_json::from_str(json).unwrap();
+        assert_eq!((p.export.height, p.export.fps), (480, 15));
+        assert_eq!(p.export.quality, Quality::Studio);
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(!saved.contains("gif"), "{saved}");
     }
 
     #[test]

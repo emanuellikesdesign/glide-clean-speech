@@ -20,7 +20,7 @@ Use the REA MCP tools to analyse Screen Studio thoroughly: architecture, recordi
 - camera overlay: shape, position, auto-hide
 - timeline editor: zoom segments, trim, cut, speed, layouts
 - captions/transcripts if present; keyboard shortcut overlays; iOS device recording if present
-- export presets: MP4, GIF, resolutions, frame rates, quality, size-targeted export; share links if present
+- export presets: MP4, resolutions, frame rates, quality, size-targeted export; share links if present
 
 ## 2. Build
 A native Rust macOS app with feature parity: GPU-accelerated (Metal via wgpu or similar), real-time preview, hardware encoding (VideoToolbox), polished UI in the same native style as Micky's paper-rs and Rec apps (egui with Inter).

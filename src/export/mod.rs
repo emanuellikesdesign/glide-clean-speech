@@ -1,5 +1,4 @@
-//! Export: render every frame on the GPU and encode it with VideoToolbox
-//! (MP4) or quantise it (GIF).
+//! Export: render every frame on the GPU and encode it with VideoToolbox.
 //!
 //! Frames are pipelined: while frame N is read back and handed to the
 //! encoder, frames N+1..N+3 are already rendering.
@@ -7,7 +6,6 @@
 pub mod audio;
 pub mod isolate;
 pub mod sonic;
-pub mod gif;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -20,7 +18,7 @@ use anyhow::{Result, bail};
 use crate::engine::scene::Scene;
 use crate::media::{FrameSource, Prefetch};
 use crate::media::writer::{MovieWriter, WriterSpec, fill_bgra};
-use crate::project::model::{Codec, ExportFormat, ExportSettings, Project};
+use crate::project::model::{Codec, ExportSettings, Project};
 use crate::project::recording::Recording;
 use crate::render::interop::{TextureCache, Wrapped};
 use crate::render::{Gpu, OUTPUT_FORMAT, Renderer, VideoFrame, gpu::padded_row};
@@ -280,13 +278,13 @@ pub fn run(job: &Job, progress: ProgressFn, cancel: &AtomicBool) -> Result<Stats
 /// their software encoder crawls at 5K). The export sheet shows this.
 pub fn output_size(sizes: &crate::engine::sizes::Sizes, s: &ExportSettings) -> (u32, u32) {
     let (w, h) = sizes.render_size(s.height);
-    match (s.format, s.codec_for(w, h)) {
-        (ExportFormat::Mp4, codec @ (Codec::H264 | Codec::Hevc)) => {
+    match s.codec_for(w, h) {
+        codec @ (Codec::H264 | Codec::Hevc) => {
             let fourcc = if codec == Codec::H264 { crate::hw::H264 } else { crate::hw::HEVC };
             let (fw, fh) = crate::hw::fit_encoder(fourcc, (w as usize, h as usize), usize::MAX);
             (fw as u32, fh as u32)
         }
-        _ => (w, h),
+        Codec::Prores => (w, h),
     }
 }
 
@@ -304,52 +302,47 @@ fn run_pass(job: &Job, bitrate: Option<u64>, progress: ProgressFn, cancel: &Atom
     };
     pump.renderer.prepare(&job.project.style, &job.recording, dir);
     let mut inputs = Inputs::open(job)?;
-    if s.format == ExportFormat::Mp4 {
-        let times: Vec<f64> = (0..total).map(|i| scene.map.to_source(i as f64 * 1000.0 / s.fps as f64)).collect();
-        inputs.prefetch(job, &times);
-    }
+    let times: Vec<f64> = (0..total).map(|i| scene.map.to_source(i as f64 * 1000.0 / s.fps as f64)).collect();
+    inputs.prefetch(job, &times);
     if let Some(parent) = job.output.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let result = match s.format {
-        ExportFormat::Mp4 => {
-            let soundtrack = audio::mix(&job.project, &job.recording, dir, &scene.map);
-            let mut writer = MovieWriter::create(
-                &job.output,
-                &WriterSpec {
-                    width: w,
-                    height: h,
-                    fps: s.fps,
-                    codec: s.codec_for(w, h),
-                    bitrate: bitrate.unwrap_or_else(|| s.bitrate(w, h, scene.duration() / 1000.0)),
-                    // Fit to size needs a bitrate; otherwise encode for quality.
-                    quality: (bitrate.is_none() && !(s.target_mb.is_some() && s.fits_size())).then(|| s.quality.encoder_quality()),
-                    audio: soundtrack.is_some(),
-                    keyframe_interval_secs: s.keyframe_interval_secs,
-                    audio_bitrate: s.encoder_audio_bitrate(),
-                },
-            )?;
-            if let Some(m) = soundtrack {
-                writer.set_soundtrack(Arc::new(m));
+    let result = {
+        let soundtrack = audio::mix(&job.project, &job.recording, dir, &scene.map);
+        let mut writer = MovieWriter::create(
+            &job.output,
+            &WriterSpec {
+                width: w,
+                height: h,
+                fps: s.fps,
+                codec: s.codec_for(w, h),
+                bitrate: bitrate.unwrap_or_else(|| s.bitrate(w, h, scene.duration() / 1000.0)),
+                // Fit to size needs a bitrate; otherwise encode for quality.
+                quality: (bitrate.is_none() && !(s.target_mb.is_some() && s.fits_size())).then(|| s.quality.encoder_quality()),
+                audio: soundtrack.is_some(),
+                keyframe_interval_secs: s.keyframe_interval_secs,
+                audio_bitrate: s.encoder_audio_bitrate(),
+            },
+        )?;
+        if let Some(m) = soundtrack {
+            writer.set_soundtrack(Arc::new(m));
+        }
+        let cache = TextureCache::new(&pump.renderer.gpu().device);
+        let result = match &cache {
+            Some(cache) => mp4_zero_copy(job, &mut scene, &mut pump, &mut inputs, cache, &mut writer, total, progress, cancel),
+            None => mp4_readback(job, &mut scene, &mut pump, &mut inputs, &mut writer, total, progress, cancel),
+        };
+        match result {
+            Ok(done) => {
+                writer.finish()?;
+                Ok(done)
             }
-            let cache = TextureCache::new(&pump.renderer.gpu().device);
-            let result = match &cache {
-                Some(cache) => mp4_zero_copy(job, &mut scene, &mut pump, &mut inputs, cache, &mut writer, total, progress, cancel),
-                None => mp4_readback(job, &mut scene, &mut pump, &mut inputs, &mut writer, total, progress, cancel),
-            };
-            match result {
-                Ok(done) => {
-                    writer.finish()?;
-                    Ok(done)
-                }
-                Err(e) => {
-                    writer.cancel();
-                    let _ = std::fs::remove_file(&job.output);
-                    Err(e)
-                }
+            Err(e) => {
+                writer.cancel();
+                let _ = std::fs::remove_file(&job.output);
+                Err(e)
             }
         }
-        ExportFormat::Gif => gif::encode(job, &mut scene, &mut pump, &mut inputs, total, progress, cancel),
     };
     let frames = result?;
     progress(1.0);
@@ -478,11 +471,24 @@ fn mp4_readback(
 
 /// Default output path next to the package.
 pub fn default_output(package: &Path, settings: &ExportSettings) -> PathBuf {
-    let ext = match (settings.format, settings.codec) {
-        (ExportFormat::Gif, _) => "gif",
-        (_, crate::project::model::Codec::Prores) => "mov",
+    let ext = match settings.codec {
+        Codec::Prores => "mov",
         _ => "mp4",
     };
     let name = package.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
     package.with_file_name(format!("{name}.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_output_is_mp4_or_a_quicktime_master() {
+        let package = Path::new("/tmp/Recording.glide");
+        let mut settings = ExportSettings::default();
+        assert_eq!(default_output(package, &settings).extension().unwrap(), "mp4");
+        settings.codec = Codec::Prores;
+        assert_eq!(default_output(package, &settings).extension().unwrap(), "mov");
+    }
 }
