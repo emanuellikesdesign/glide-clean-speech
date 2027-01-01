@@ -1009,7 +1009,7 @@ mod tests {
             begin(ui);
             coordinates(ui, &mut 0.5, &mut 0.5, false);
             switch(ui, "Camera", &mut true, true);
-            widgets::switch(ui, "Loop GIF", &mut false);
+            widgets::switch(ui, "Fit to file size", &mut false);
         });
         render(vec![]);
         let cursor = |pt| render(vec![Event::PointerMoved(pt)]).platform_output.cursor_icon;

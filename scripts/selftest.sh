@@ -24,9 +24,8 @@ if cargo test --release -q >"$OUT/tests.log" 2>&1; then ok "cargo test ($(grep -
 
 if "$G" synth "$OUT/synth.glide" --duration 6 >"$OUT/synth.log" 2>&1 \
    && "$G" export "$OUT/synth.glide" -o "$OUT/synth.mp4" >>"$OUT/synth.log" 2>&1 \
-   && "$G" export "$OUT/synth.glide" --format gif -o "$OUT/synth.gif" >>"$OUT/synth.log" 2>&1 \
-   && [ -s "$OUT/synth.mp4" ] && [ -s "$OUT/synth.gif" ]; then
-  ok "synthetic package -> mp4 + gif"
+   && [ -s "$OUT/synth.mp4" ]; then
+  ok "synthetic package -> mp4"
 else
   ko "synthetic export"
 fi

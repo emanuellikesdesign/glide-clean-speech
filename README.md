@@ -25,9 +25,9 @@ hear it, restore the phrase, or undo the whole cleanup with one click.
 word. **Review cuts** shows removed phrases struck through, and a click brings one back.
 **Final text** shows only what remains. The copy icon in the header copies that text.
 
-**Add captions.** Captions are transcribed on your Mac with
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp), so no audio leaves the Mac for them.
-Edit any caption line, change the text size, or transcribe the recording again.
+**Add captions.** Captions use the same Voxtral transcript as filler
+analysis, with each word timed on your Mac. Edit any caption line, change the
+text size, or transcribe the recording again.
 
 **Read from a teleprompter.** Paste a script and it appears in a floating window while you
 record. It scrolls on its own when it hears your voice, at a pace you choose, or you can
@@ -78,8 +78,7 @@ interface, [build from source](#build-from-source).
 
 ### Build from source
 
-You need macOS 15 or later, [Rust](https://rustup.rs) (2024 edition), Xcode and CMake
-(`brew install cmake`, used to build whisper.cpp).
+You need macOS 15 or later, [Rust](https://rustup.rs) (2024 edition) and Xcode.
 
 ```sh
 git clone https://github.com/emanuellikesdesign/glide-clean-speech.git
@@ -157,13 +156,12 @@ variable is set, Glide uses it instead of the Keychain entry.
 
 ## What leaves your Mac
 
-- **Captions** are transcribed on your Mac.
-- **Filler analysis** sends your narration to Mistral. That is the complete voice-over, or
-  the complete microphone track when there is no voice-over, including any audio you
-  trimmed away. Mistral bills your account. Glide transcribes with
+- **Filler analysis and captions** send your narration to Mistral. That is the complete
+  voice-over, or the complete microphone track when there is no voice-over, including any
+  audio you trimmed away. Mistral bills your account. Glide transcribes with
   [Voxtral Mini Transcribe 3.1](https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1)
   and asks [Mistral 5 Nano](https://docs.mistral.ai/models/mistral-5-nano) which phrases to
-  cut.
+  cut. Captions reuse a transcript that is already cached, so they add no upload.
 - Glide saves transcripts and Mistral's responses in `~/Library/Caches/Glide/fillers/`, so
   analysing the same audio again works offline. Delete that folder to clear them.
 - A `.glide` project stores the full transcript, including the words you removed. Share an
@@ -192,8 +190,8 @@ variable is set, Glide uses it instead of the Keychain entry.
   keystrokes** before recording and allow Input Monitoring in System Settings.
 - **Audio**: separate microphone and system audio tracks, master volume, on-device voice
   isolation (**Enhance voice**), voice-overs with ducking, and background music.
-- **Export**: MP4 with H.264, HEVC or ProRes, or GIF. Pick a quality preset or a target file
-  size. **Export & copy** puts the result on the clipboard.
+- **Export**: MP4 with H.264 or HEVC, or a ProRes QuickTime file. Pick a quality preset or a
+  target file size. **Export & copy** puts the result on the clipboard.
 
 </details>
 
@@ -213,12 +211,11 @@ dist/glide                                  # open the app
 dist/glide record -t 10                     # record the main display for 10 seconds
 dist/glide record --area 200,150,1280,720 --mic
 dist/glide synth demo.glide                  # a synthetic project, no permissions needed
-dist/glide transcribe demo.glide --engine whisper-small
+dist/glide transcribe demo.glide
 dist/glide fillers Project.glide --dry-run --select --align  # list possible cuts without saving
 dist/glide clean Project.glide               # remove fillers and save reviewable cuts
 dist/glide clean Project.glide --restore     # restore the cuts, offline
 dist/glide export Project.glide --height 1080
-dist/glide export Project.glide --format gif
 dist/glide devices                          # displays, windows, cameras and microphones
 dist/glide permissions --request
 ```
@@ -249,8 +246,6 @@ device frames and click sounds.
 
 - The capture pipeline, app chrome, menu bar and hotkey code build on
   [rec-rs](https://github.com/michaelshimeles/rec-rs) by Michael Shimeles (MIT OR Apache-2.0).
-- Captions use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) through
-  whisper-rs. Whisper models (MIT) are downloaded on first use.
 - The Inter typeface is by Rasmus Andersson (SIL Open Font License, see `assets/fonts/OFL.txt`).
 
 License: MIT OR Apache-2.0.

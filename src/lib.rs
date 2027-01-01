@@ -19,5 +19,4 @@ pub mod fillers;
 mod mistral_key;
 pub mod exposure;
 pub mod audiocheck;
-pub mod whisper;
 pub mod app;

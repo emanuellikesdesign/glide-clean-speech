@@ -2442,10 +2442,10 @@ mod tests {
 
         let output = crate::app::test_frame(&ctx, egui::RawInput::default(), |ui| {
             let mut format = 0;
-            segmented(ui, &mut format, &[(0, "GIF"), (1, "MP4")]);
+            segmented(ui, &mut format, &[(0, "H.264"), (1, "HEVC")]);
             assert!(ui.min_rect().width() >= 70.0, "segments collapsed: {:?}", ui.min_rect());
         });
-        for label in ["GIF", "MP4"] {
+        for label in ["H.264", "HEVC"] {
             assert!(output.shapes.iter().any(|shape| matches!(
                 &shape.shape,
                 egui::Shape::Text(text) if text.galley.text() == label

@@ -68,6 +68,20 @@ Existing edits stay, and only cuts still saved in that project are marked.
 dist/glide clean Project.glide --transcript
 ```
 
+## Captions
+
+**Transcribe microphone** in the Transcript tab builds captions from the same
+Voxtral transcript, so a recording that has already been analysed needs no second
+upload. The word timing tool then times each word, and the result is saved in
+`recording/transcript.json`. **Transcribe again** asks before it replaces your
+captions and your edits to them. A silent microphone track produces no captions.
+
+With the editor closed, the same transcription runs from the command line:
+
+```sh
+dist/glide transcribe Project.glide
+```
+
 ## Command line
 
 The command line tools use the same Mistral key as the app. Glide never writes the key to a

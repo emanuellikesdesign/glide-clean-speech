@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use glide::engine::scene::Scene;
 use glide::export::{self, Job, Source};
-use glide::project::model::{Codec, ExportFormat, ExportSettings, Quality};
+use glide::project::model::{Codec, Quality};
 use glide::project::{self, Package};
 use glide::render::{Gpu, Renderer, VideoFrame};
 
@@ -67,15 +67,13 @@ enum Cmd {
         #[arg(long, default_value_t = 1.0)]
         min_seconds: f64,
     },
-    /// Export a project to MP4 or GIF.
+    /// Export a project to MP4 or ProRes.
     Export {
         project: Option<PathBuf>,
         #[arg(long)]
         synthetic: bool,
         #[arg(short, long)]
         output: Option<PathBuf>,
-        #[arg(long, value_parser = ["mp4", "gif"])]
-        format: Option<String>,
         /// Output height in pixels; 0 = native (the recording's own pixels).
         #[arg(long)]
         height: Option<u32>,
@@ -146,7 +144,7 @@ enum Cmd {
         #[arg(long)]
         export_sheet: bool,
         /// Preview an export dialog state without running a job.
-        #[arg(long, value_parser = ["settings", "gif", "fit", "prores", "progress", "done", "error"])]
+        #[arg(long, value_parser = ["settings", "fit", "prores", "progress", "done", "error"])]
         export_state: Option<String>,
         /// Preview a credential-free Mistral key dialog state.
         #[arg(long, value_parser = ["empty", "saved", "success", "override", "replace", "remove", "error"])]
@@ -244,9 +242,6 @@ enum Cmd {
     /// Transcribe a project's microphone track into captions.
     Transcribe {
         project: PathBuf,
-        /// apple, whisper-base, whisper-small or whisper-medium.
-        #[arg(long, default_value = "whisper-base")]
-        engine: String,
     },
     /// Run the live source preview for a while; save the last frame as PNG.
     #[command(hide = true)]
@@ -305,8 +300,8 @@ fn main() -> Result<()> {
         }
         Some(Cmd::CheckBackground { project, synthetic, time, height }) => check_background(project, synthetic, time, height),
         Some(Cmd::AudioCheck { path, freq, require, min_seconds }) => audio_check(path, freq, require, min_seconds),
-        Some(Cmd::Export { project, synthetic, output, format, height, fps, quality, codec, target_mb }) => {
-            export_cmd(project, synthetic, output, format, height, fps, quality, codec, target_mb)
+        Some(Cmd::Export { project, synthetic, output, height, fps, quality, codec, target_mb }) => {
+            export_cmd(project, synthetic, output, height, fps, quality, codec, target_mb)
         }
         Some(Cmd::Synth { output, duration, width, height, device, tone }) => synth(output, duration, width, height, device, tone),
         Some(Cmd::Record { display, window, area, device, pattern, mic, no_system_audio, camera, duration, fps, dir, name, hide_icons, hide_dock }) => {
@@ -473,11 +468,10 @@ fn main() -> Result<()> {
             }
             glide::fillers::report(&Package::new(project), selector)
         }
-        Some(Cmd::Transcribe { project, engine }) => {
-            let engine = glide::transcribe::Engine::parse(&engine).ok_or_else(|| anyhow::anyhow!("unknown engine {engine:?}"))?;
+        Some(Cmd::Transcribe { project }) => {
             let t0 = Instant::now();
-            let n = glide::transcribe::transcribe_package(&Package::new(&project), engine, &Default::default())?;
-            eprintln!("{} in {:.1} s", engine.label(), t0.elapsed().as_secs_f64());
+            let n = glide::transcribe::transcribe_package(&Package::new(&project), &|| false)?;
+            eprintln!("Voxtral in {:.1} s", t0.elapsed().as_secs_f64());
             println!("{n} words → {}", glide::transcribe::transcript_path(&Package::new(&project)).display());
             Ok(())
         }
@@ -691,7 +685,6 @@ fn export_cmd(
     pkg: Option<PathBuf>,
     synthetic: bool,
     output: Option<PathBuf>,
-    format: Option<String>,
     height: Option<u32>,
     fps: Option<u32>,
     quality: Option<String>,
@@ -710,9 +703,6 @@ fn export_cmd(
     let mut settings = proj.export;
     if target_mb.is_some() {
         settings.target_mb = target_mb;
-    }
-    if let Some(f) = format {
-        settings = if f == "gif" { ExportSettings::gif_default() } else { ExportSettings { format: ExportFormat::Mp4, ..settings } };
     }
     if let Some(h) = height {
         settings.height = h;

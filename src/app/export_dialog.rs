@@ -10,7 +10,7 @@ use super::editor::{Editor, res_label};
 use super::theme::{self, pal};
 use super::widgets::{self, Icon};
 use crate::export::Stats;
-use crate::project::model::{Codec, ExportFormat, ExportSettings, Quality};
+use crate::project::model::{Codec, ExportSettings, Quality};
 
 const WIDTH: f32 = 384.0; // Content width, inside the 24 pt margins.
 const FIELD_H: f32 = theme::CAPTION_LINE_H + theme::DETAIL_GAP + theme::CONTROL_H;
@@ -71,7 +71,6 @@ fn content(ui: &mut Ui, ed: &mut Editor) {
 #[derive(Clone, Copy)]
 enum Field {
     Codec,
-    Loop,
     Resolution,
     FrameRate,
     Quality,
@@ -81,36 +80,29 @@ enum Field {
 }
 
 fn shows_encoder_controls(s: &ExportSettings) -> bool {
-    s.format == ExportFormat::Mp4 && matches!(s.codec, Codec::H264 | Codec::Hevc)
+    matches!(s.codec, Codec::H264 | Codec::Hevc)
 }
 
 fn settings(ui: &mut Ui, ed: &mut Editor) {
     let mut s = ed.project.export;
-    if widgets::choice(ui, &mut s.format, &[(ExportFormat::Mp4, "Video"), (ExportFormat::Gif, "GIF")]) {
-        s = if s.format == ExportFormat::Gif { ExportSettings::gif_default() } else { ExportSettings::default() };
-    }
     field_pair(ui, &mut s, Field::Resolution, Field::FrameRate);
-    if s.format == ExportFormat::Mp4 {
-        if s.codec == Codec::Prores {
-            field(ui, &mut s, Field::Codec, ui.available_width());
-        } else {
-            let right = if s.target_mb.is_some() { Field::TargetSize } else { Field::Quality };
-            field_pair(ui, &mut s, Field::Codec, right);
-        }
-        if let Some(error) = codec_error(ed, &s) {
-            note(ui, error);
-        }
-        if s.fits_size() {
-            let mut fit = s.target_mb.is_some();
-            if widgets::toggle_row(ui, "Fit to file size", &mut fit) {
-                s.target_mb = fit.then_some(10);
-            }
-        }
-        if shows_encoder_controls(&s) {
-            field_pair(ui, &mut s, Field::KeyframeInterval, Field::AudioBitrate);
-        }
+    if s.codec == Codec::Prores {
+        field(ui, &mut s, Field::Codec, ui.available_width());
     } else {
-        field_pair(ui, &mut s, Field::Quality, Field::Loop);
+        let right = if s.target_mb.is_some() { Field::TargetSize } else { Field::Quality };
+        field_pair(ui, &mut s, Field::Codec, right);
+    }
+    if let Some(error) = codec_error(ed, &s) {
+        note(ui, error);
+    }
+    if s.fits_size() {
+        let mut fit = s.target_mb.is_some();
+        if widgets::toggle_row(ui, "Fit to file size", &mut fit) {
+            s.target_mb = fit.then_some(10);
+        }
+    }
+    if shows_encoder_controls(&s) {
+        field_pair(ui, &mut s, Field::KeyframeInterval, Field::AudioBitrate);
     }
     widgets::panel_divider(ui);
     summary(ui, ed, &s);
@@ -138,7 +130,6 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
         let p = pal(ui);
         let label = match kind {
             Field::Codec => "Codec",
-            Field::Loop => "Playback",
             Field::Resolution => "Resolution",
             Field::FrameRate => "Frame rate",
             Field::Quality => "Quality",
@@ -148,9 +139,6 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
         };
         ui.label(theme::text(theme::TypeRole::Caption, label, p.secondary));
         match kind {
-            Field::Loop => {
-                widgets::toggle_row(ui, "Loop GIF", &mut s.gif_loop);
-            }
             Field::Codec => {
                 let options = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::Prores, "ProRes")];
                 let selected = options.iter().find(|(c, _)| *c == s.codec).unwrap().1;
@@ -161,10 +149,7 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
                 });
             }
             Field::Resolution => {
-                let heights: &[u32] = match s.format {
-                    ExportFormat::Mp4 => &ExportSettings::MP4_HEIGHTS,
-                    ExportFormat::Gif => &ExportSettings::GIF_HEIGHTS,
-                };
+                let heights: &[u32] = &ExportSettings::HEIGHTS;
                 let width = ui.available_width();
                 widgets::combo_box(ui, "res", width, res_label(s.height)).show_ui(ui, |ui| {
                     for h in heights {
@@ -173,10 +158,7 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
                 });
             }
             Field::FrameRate => {
-                let rates: &[u32] = match s.format {
-                    ExportFormat::Mp4 => &ExportSettings::MP4_FPS,
-                    ExportFormat::Gif => &ExportSettings::GIF_FPS,
-                };
+                let rates: &[u32] = &ExportSettings::FPS;
                 let width = ui.available_width();
                 widgets::combo_box(ui, "fps", width, format!("{} fps", s.fps)).show_ui(ui, |ui| {
                     for f in rates {
@@ -187,7 +169,7 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
             Field::Quality => {
                 let width = ui.available_width();
                 widgets::combo_box(ui, "q", width, s.quality.label()).show_ui(ui, |ui| {
-                    let options: &[Quality] = if s.format == ExportFormat::Gif { &[Quality::Studio, Quality::Social] } else { &Quality::ALL };
+                    let options: &[Quality] = &Quality::ALL;
                     for q in options {
                         widgets::selectable_value(ui, &mut s.quality, *q, q.label());
                     }
@@ -216,9 +198,6 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
 }
 
 pub(crate) fn codec_error(ed: &Editor, s: &ExportSettings) -> Option<&'static str> {
-    if s.format != ExportFormat::Mp4 {
-        return None;
-    }
     let (w, h) = ed.preview.scene.sizes.render_size(s.height);
     (s.codec_for(w, h) != s.codec).then_some(CODEC_ERROR)
 }
@@ -384,9 +363,8 @@ fn footer(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn format_name(s: &ExportSettings) -> &'static str {
-    match (s.format, s.codec) {
-        (ExportFormat::Gif, _) => "GIF",
-        (_, Codec::Prores) => "MOV",
+    match s.codec {
+        Codec::Prores => "MOV",
         _ => "MP4",
     }
 }
@@ -396,14 +374,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encoder_controls_are_only_shown_for_h264_and_hevc_mp4() {
+    fn encoder_controls_are_only_shown_for_h264_and_hevc() {
         let mut settings = ExportSettings::default();
         assert!(shows_encoder_controls(&settings));
         settings.codec = Codec::Hevc;
         assert!(shows_encoder_controls(&settings));
         settings.codec = Codec::Prores;
-        assert!(!shows_encoder_controls(&settings));
-        settings = ExportSettings::gif_default();
         assert!(!shows_encoder_controls(&settings));
     }
 
@@ -490,7 +466,7 @@ mod tests {
                 |ui| show(ui.ctx(), ed),
             )
         };
-        for state in ["settings", "gif", "fit", "prores", "progress", "done", "error"] {
+        for state in ["settings", "fit", "prores", "progress", "done", "error"] {
             ed.project.export = ExportSettings::default();
             ed.preview_export(state);
             let path = crate::export::default_output(&path, &ed.project.export);

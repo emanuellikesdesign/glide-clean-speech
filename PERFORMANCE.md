@@ -3,7 +3,7 @@
 All numbers are real measurements on this MacBook Pro (Apple M4 Pro, 24 GB,
 macOS 27.0.1), release build, from `scripts/bench.sh` on 2026-10-11. Two runs
 are shown where they differ: 12:15 (first build with the editor) and 13:11
-(after masks, device frames and GIF delta frames). During the 13:11 run a
+(after masks and device frames). During the 13:11 run a
 browser video was playing on the recorded display, so the "real display"
 recording had far more motion than at 12:15. Re-run `scripts/bench.sh`
 after performance work and update this file.
@@ -39,14 +39,8 @@ render and encode pipelined.
 | Synthetic 2560×1600 HEVC, 12 s | 1594×1080 @ 60, HEVC | 2.84 s, 4.2× | 3.77 s, 3.2× |
 | Synthetic 2560×1600 HEVC, 12 s | 1062×720 @ 30, H.264 "web" | 1.45 s, 8.3× | 1.38 s, **8.7×** |
 | Synthetic 2560×1600 HEVC, 12 s | 3188×2160 @ 60, H.264 "studio" | 9.89 s, 1.2× | 10.1–13.8 s, 0.9–1.2× |
-| Synthetic 2560×1600 HEVC, 12 s | 1062×720 GIF @ 15 | 1.60 s, 7.5×, 7.4 MB | 1.50 s, **8.0×, 4.0 MB** |
 | Real 5K display recording, 10.1 s | 1920×1080 @ 60, H.264 | 4.05 s, 2.5× | 3.45 s, **2.9×** |
 | Real 5K display recording, 10.1 s | 3840×2160 @ 60, H.264 "studio" | 10.07 s, 1.0× | 11.31 s, 0.9× |
-| Real 5K display recording, 10.1 s | 1280×720 GIF @ 15 | 3.34 s, 3.0×, 25.7 MB | 2.91 s, 3.5×, 12.1 MB (video on screen) |
-
-GIF delta frames (only changed 32 px tiles after the first frame) measured
-on the same 12:15 static recording: 25.7 MB → 4.7 MB; synthetic 7.4 → 4.0 MB,
-at the same encode speed.
 
 ### Where the time goes (`GLIDE_PROFILE=1`)
 
@@ -105,14 +99,6 @@ sharing one forward decoding pass.
 |---|---|---|
 | Real 5K display recording, 3 s | 4 (each the full 3 s) | 1.22 s (4.60 s when each mask decoded its own range) |
 | Synthetic 2560×1600, 12 s | 2 over 3.8 s | 0.59 s |
-
-## Captions (Whisper)
-
-`glide transcribe --engine whisper-base` on 7.0 s of synthesized speech
-(`say`): 0.4 s including loading the model (Metal), so about 17× real
-time; all 20 words correct. The first run also downloads the model
-(148 MB, ~8 s here), and the first run of a newly built binary takes
-about 6 s while Metal compiles whisper.cpp's shaders.
 
 ## Live source preview
 

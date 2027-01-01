@@ -138,10 +138,10 @@ pub struct Editor {
     pub close_requested: bool,
     /// Background transcription (word count or error).
     pub transcribing: Option<std::thread::JoinHandle<Result<usize, String>>>,
+    /// The last caption transcription error, shown under the Transcribe button.
+    pub transcribe_error: Option<String>,
     pub speech: super::speech::State,
     /// Engine for "Transcribe microphone" and its download/progress state.
-    pub caption_engine: crate::transcribe::Engine,
-    pub transcribe_progress: std::sync::Arc<crate::whisper::Progress>,
     preset_name: String,
     pub looping: bool,
     /// Voice-over being recorded.
@@ -212,9 +212,8 @@ impl Editor {
             status: None,
             close_requested: false,
             transcribing: None,
+            transcribe_error: None,
             speech: Default::default(),
-            caption_engine: crate::transcribe::Engine::Whisper(crate::whisper::best_downloaded().unwrap_or(crate::whisper::Model::Base)),
-            transcribe_progress: Default::default(),
             preset_name: String::new(),
             looping: false,
             voice: None,
@@ -401,16 +400,15 @@ impl Editor {
         }
     }
 
-    /// Transcribe the microphone track in the background with the chosen engine.
+    /// Transcribe the microphone track in the background with Voxtral.
     pub fn start_transcription(&mut self) {
         if self.transcribing.is_some() {
             return;
         }
-        let (pkg, engine) = (self.package.clone(), self.caption_engine);
-        let progress = std::sync::Arc::new(crate::whisper::Progress::default());
-        self.transcribe_progress = progress.clone();
+        let pkg = self.package.clone();
         self.transcribing = Some(std::thread::spawn(move || {
-            objc2::rc::autoreleasepool(|_| crate::transcribe::transcribe_package(&pkg, engine, &progress)).map_err(|e| format!("{e:#}"))
+            objc2::rc::autoreleasepool(|_| crate::transcribe::transcribe_package(&pkg, &|| false))
+                .map_err(|e| format!("{e:#}"))
         }));
     }
 
@@ -593,9 +591,6 @@ impl Editor {
         self.export.result = None;
         match state {
             "settings" => {}
-            "gif" => {
-                self.project.export = ExportSettings::gif_default();
-            }
             "fit" => {
                 self.project.export.target_mb = Some(10);
             }
@@ -720,8 +715,12 @@ impl Editor {
                         self.preview.set_project(&self.project, &self.rec);
                     }
                     self.status = Some(if n == 0 { "No speech found in the microphone track".into() } else { format!("Transcribed {n} words") });
+                    self.transcribe_error = None;
                 }
-                Ok(Err(e)) => self.status = Some(format!("Transcription failed: {e}")),
+                Ok(Err(e)) => {
+                    self.status = Some(format!("Transcription failed: {e}"));
+                    self.transcribe_error = Some(e);
+                }
                 Err(_) => self.status = Some("Transcription crashed".into()),
             }
         }
