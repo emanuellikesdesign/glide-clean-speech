@@ -9,7 +9,7 @@ use egui::{Align, Sense, Ui, vec2};
 
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::theme::{self, pal};
-use super::widgets::{self, fmt_time};
+use super::{panel, widgets};
 use crate::engine::cleanup::review;
 use crate::fillers::{self, Draft};
 use crate::project::model::Timeline;
@@ -275,18 +275,12 @@ fn review_timeline(mut base: Timeline, analysed: Timeline, load: bool, duration:
     Ok(base)
 }
 
-const ACTION_SIZE: f32 = theme::TOOLBAR_BUTTON;
-const CUT_PAD_X: i8 = 12;
-const CUT_PAD_Y: i8 = 8;
+const ACTION_SIZE: f32 = 20.;
 const CUT_GAP: f32 = 12.;
+const DURATION_GAP: f32 = 2.;
 
 fn cut_margin() -> egui::Margin {
-    egui::Margin {
-        left: CUT_PAD_X,
-        right: CUT_PAD_X,
-        top: CUT_PAD_Y,
-        bottom: CUT_PAD_Y,
-    }
+    egui::Margin { top: 15, bottom: 12, ..Default::default() }
 }
 
 fn detail_row(ui: &mut Ui, title: egui::WidgetText, wrap: bool, detail: &str, controls: impl FnOnce(&mut Ui, egui::Response)) -> egui::Rect {
@@ -297,14 +291,14 @@ fn detail_row(ui: &mut Ui, title: egui::WidgetText, wrap: bool, detail: &str, co
     let detail_text = theme::text(theme::TypeRole::Caption, detail, pal(ui).secondary);
     let detail = egui::WidgetText::from(detail_text)
         .into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::FontSelection::Default);
-    let height = title.size().y + theme::DETAIL_GAP + detail.size().y;
+    let height = title.size().y + DURATION_GAP + detail.size().y;
     let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), height), egui::Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = CUT_GAP;
         let full_rect = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(width, height));
         let details = ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
             ui.set_min_height(height);
-            ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
+            ui.spacing_mut().item_spacing.y = DURATION_GAP;
             ui.add(
                 egui::Label::new(title.clone())
                     .selectable(false)
@@ -323,14 +317,42 @@ fn detail_row(ui: &mut Ui, title: egui::WidgetText, wrap: bool, detail: &str, co
 
 fn cut_separator(ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
-    let inset = CUT_PAD_X as f32;
-    ui.painter().hline((rect.left() + inset)..=(rect.right() - inset), rect.top(), egui::Stroke::new(1., pal(ui).separator));
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1., pal(ui).separator));
     ui.add_space(1.);
+}
+
+fn saved_seconds(tl: &Timeline) -> f64 {
+    tl.speech.iter().fold(0., |ms, mark| ms + mark.saved_ms(tl)) / 1000.
+}
+
+fn summary_card(ui: &mut Ui, tl: &Timeline) {
+    let count = tl.speech.len();
+    let unit = if count == 1 { "cut" } else { "cuts" };
+    let saved = format!("{:.1} sec saved", saved_seconds(tl));
+    let cuts = format!("{count} {unit} total");
+    let p = pal(ui);
+    let fill = if ui.visuals().dark_mode { p.window } else { p.control };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 55.), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{saved}, {cuts}")));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 12, fill);
+    let clock = rect.left_center() + vec2(21., 0.);
+    painter.circle_filled(clock, 6., p.text);
+    painter.line(vec![clock - vec2(0., 3.7), clock, clock + vec2(2.4, 2.4)], egui::Stroke::new(1.4, fill));
+    let scissors = rect.center() + vec2(26., 0.);
+    widgets::Icon::Scissors.paint(ui, scissors, 12., p.text);
+    for (center, label, end) in [(clock, saved, scissors.x - 10.), (scissors, cuts, rect.right() - 5.)] {
+        let start = center + vec2(14., 1.);
+        let mut job = theme::singleline_job(theme::TypeRole::Body, label, p.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((end - start.x).max(1.));
+        let text = painter.layout_job(job);
+        painter.galley(start - vec2(0., text.size().y / 2.), text, p.text);
+    }
 }
 
 pub(super) fn summary(tl: &Timeline) -> String {
     let count = tl.speech.len();
-    let seconds = tl.speech.iter().map(|m| m.saved_ms(tl)).sum::<f64>() / 1000.;
+    let seconds = saved_seconds(tl);
     let unit = if count == 1 { "cut" } else { "cuts" };
     let result = if tl.speech.iter().any(|m| m.voice_id.is_some()) { "of narration" } else { "saved" };
     format!("{count} {unit} · {seconds:.1} s {result}")
@@ -367,24 +389,19 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             ui.spinner();
             return;
         }
-        if saved && !ed.speech.confirm_reanalysis {
-            widgets::heading_row(ui, "Filler words", |ui| {
-                ui.add_enabled_ui(enabled && available, |ui| {
-                    if widgets::flat_button_quiet(ui, "Re-analyse", Some(widgets::Icon::ArrowsRepeat), false).clicked() {
-                        ed.speech.confirm_reanalysis = true;
-                    }
-                });
-            });
-        } else {
-            super::panel::title(ui, "Filler words");
-        }
         if !saved || ed.speech.confirm_reanalysis {
+            let (icon, _) = ui.allocate_exact_size(vec2(24., 24.), Sense::hover());
+            widgets::Icon::Scissors.paint(ui, icon.center(), 24., pal(ui).text);
+            ui.add_space(8.);
+            panel::title(ui, "Find and remove fillers");
+            widgets::description(ui, "Analyse your video to find filler words. Review each match or remove them all at once.");
+            ui.add_space(8.);
             widgets::description(ui, if !available {
                 "Record a voice-over or use a recording with microphone audio."
             } else if has_voice {
-                "Mistral analyses your voice-overs. Review each match before shortening the narration."
+                "Note: This action sends full voice-overs to Mistral for processing. Only narration is shortened."
             } else {
-                "Mistral analyses the full microphone track. Removing a match shortens both video and audio."
+                "Note: This sends the full microphone track to Mistral. Cuts shorten both video and audio."
             });
             if active {
                 widgets::description(ui, "Re-analysing restores existing cuts and replaces this list. You can undo this change.");
@@ -397,12 +414,10 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                     }
                 });
             }
-            widgets::gap(ui, theme::GROUP_GAP);
+            ui.add_space(8.);
             ui.add_enabled_ui(enabled && available, |ui| {
                 let label = if saved { "Replace results" } else { "Analyse" };
-                let button = egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, theme::ON_YELLOW))
-                    .fill(theme::accent()).stroke(egui::Stroke::NONE).corner_radius(8);
-                if ui.add_sized([ui.available_width(), 32.], button).clicked() {
+                if panel::action(ui, label).clicked() {
                     action = Some(if saved { Action::Reanalyze } else { Action::Start });
                 }
             });
@@ -419,32 +434,20 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         if saved && !ed.speech.confirm_reanalysis {
             let pending = suggestions(tl);
             let count = pending.len() + tl.speech.len();
-            let unit = if count == 1 { "match" } else { "matches" };
-            let mut status = format!("{count} {unit}");
-            if active {
-                status.push_str(&format!(" · {}", summary(tl)));
+            panel::title(ui, "Summary");
+            summary_card(ui, tl);
+            ui.add_enabled_ui(enabled && available, |ui| {
+                if panel::action(ui, "Re-analyse").clicked() {
+                    ed.speech.confirm_reanalysis = true;
+                }
+            });
+            panel::divider(ui);
+            if count == 0 {
+                panel::title(ui, "No filler words found");
+                return;
             }
-            widgets::description(ui, &status);
-            if count > 0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
-                    let size = vec2((ui.available_width() - theme::ROW_GAP) / 2., 32.);
-                    for (label, command, allowed) in [
-                        ("Remove all", Action::RemoveAll, !pending.is_empty()),
-                        ("Restore all", Action::RestoreAll, active),
-                    ] {
-                        let primary = command == Action::RemoveAll && allowed;
-                        let p = pal(ui);
-                        let ink = if primary { theme::ON_YELLOW } else { p.text };
-                        let button = egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, ink))
-                            .min_size(size).corner_radius(8).stroke(egui::Stroke::NONE)
-                            .fill(if primary { theme::accent() } else { p.control });
-                        if ui.add_enabled(enabled && allowed, button).clicked() {
-                            action = Some(command);
-                        }
-                    }
-                });
-            }
+            panel::title(ui, "Filler words found");
+            let mixed = active && !pending.is_empty();
             let map = &ed.preview.scene.map;
             let mut rows = Vec::with_capacity(count);
             for (i, mark) in tl.speech.iter().enumerate() {
@@ -455,25 +458,24 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 rows.push((mark.playback(tl, map), mark, Action::Remove(t, p), ed.speech.preview_phrase == Some((t, p))));
             }
             rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-            widgets::gap(ui, theme::GROUP_GAP);
-            let area = egui::ScrollArea::vertical().id_salt("speech-joins").max_height(ui.available_height().max(160.)).auto_shrink([false, true]);
+            ui.add_space(-theme::ROW_GAP);
+            let area = egui::ScrollArea::vertical().id_salt("speech-joins")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_height((ui.available_height() - theme::GROUP_GAP - theme::CONTROL_H).max(128.))
+                .auto_shrink([false, true]);
             let surface = pal(ui).inspector;
             widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 for (i, (at, mark, command, selected)) in rows.into_iter().enumerate() {
-                    if i > 0 {
-                        cut_separator(ui);
-                    }
                     let playing = selected && ed.speech.stop_at.is_some();
-                    let sign = if matches!(command, Action::Restore(_)) { "−" } else { "" };
-                    let timing = format!("{} · {sign}{:.1} s", fmt_time(at), mark.saved_ms(tl) / 1000.);
+                    let timing = format!("− {:.2} sec", mark.saved_ms(tl) / 1000.);
                     let words = if mark.words == "(hesitation)" { "Hesitation" } else { &mark.words };
                     let mut frame = egui::Frame::new()
                         .inner_margin(cut_margin())
                         .corner_radius(8.)
                         .begin(ui);
                     frame.content_ui.add_enabled_ui(enabled, |ui| {
-                        if let Some(edit) = cut_row(ui, i, words, &timing, selected, playing, command) {
+                        if let Some(edit) = cut_row(ui, (i, at), words, &timing, selected, playing, command) {
                             action = Some(edit);
                         }
                     });
@@ -484,10 +486,26 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                         frame.frame.fill = pal(ui).hover;
                     }
                     frame.paint(ui);
+                    cut_separator(ui);
                     if selected && ed.speech.scroll_list {
                         row.scroll_to_me(Some(Align::Center));
                         ed.speech.scroll_list = false;
                     }
+                }
+            });
+            ui.add_space(8.);
+            ui.add_enabled_ui(enabled, |ui| {
+                let button = panel::action(ui, if active { "Restore all" } else { "Remove all" });
+                if button.clicked() {
+                    action = Some(if active { Action::RestoreAll } else { Action::RemoveAll });
+                }
+                if mixed {
+                    button.context_menu(|ui| {
+                        if ui.button("Remove all").clicked() {
+                            action = Some(Action::RemoveAll);
+                            ui.close();
+                        }
+                    });
                 }
             });
         }
@@ -501,7 +519,7 @@ fn cut_accessible_name(action: &str, row: usize, words: &str, timing: &str) -> S
     format!("{action} cut {}: {words} at {timing}", row + 1)
 }
 
-fn cut_row(ui: &mut Ui, row: usize, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
+fn cut_row(ui: &mut Ui, (row, at): (usize, f64), words: &str, duration: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
     let (label, icon, listen) = match command {
         Action::Restore(index) => ("Restore", widgets::Icon::ArrowRotateLeft, Action::Listen(index)),
         Action::Remove(t, p) => ("Remove", widgets::Icon::Scissors, Action::Preview(t, p)),
@@ -512,8 +530,9 @@ fn cut_row(ui: &mut Ui, row: usize, words: &str, timing: &str, selected: bool, p
         ui,
         theme::text(theme::TypeRole::Body, words, if playing { pal(ui).accent_text } else { pal(ui).text }).into(),
         selected,
-        timing,
+        duration,
         |ui, details| {
+        let timing = &format!("{} · {duration}", widgets::fmt_time(at));
         let preview = details.interact(Sense::click());
         let verb = if playing { "Pause" } else { "Preview" };
         preview.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), cut_accessible_name(verb, row, words, timing)));
@@ -521,14 +540,14 @@ fn cut_row(ui: &mut Ui, row: usize, words: &str, timing: &str, selected: bool, p
             ui.painter().rect_stroke(preview.rect, 5, egui::Stroke::new(1.5, pal(ui).text), egui::StrokeKind::Inside);
         }
         if preview.hovered() && !preview.is_pointer_button_down_on() {
-            widgets::left_tooltip(ui, &preview, theme::GROUP_GAP, &format!("{verb} cut: {words}"));
+            widgets::left_tooltip(ui, &preview, theme::GROUP_GAP, &format!("{verb} cut: {words} at {}", widgets::fmt_time(at)));
         }
         if preview.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             action = Some(listen);
         }
         let accessible = cut_accessible_name(label, row, words, timing);
-        let button = widgets::symbol_button(ui, &accessible, true, egui::Vec2::splat(ACTION_SIZE), true, |ui, center, color| {
-            icon.paint(ui, center, 16., color);
+        let button = widgets::symbol_button(ui, &accessible, true, vec2(ACTION_SIZE, theme::TOOLBAR_BUTTON), false, |ui, center, color| {
+            icon.paint(ui, center, 12., color);
         });
         if button.hovered() {
             widgets::left_tooltip(ui, &button, theme::ROW_GAP, label);
@@ -562,15 +581,12 @@ mod tests {
             egui::Shape::LineSegment { points, .. } => Some(points),
             _ => None,
         }).expect("missing cut separator");
-        assert_eq!(line, &[Pos2::new(12., 0.), Pos2::new(268., 0.)]);
+        assert_eq!(line, &[Pos2::new(0., 0.5), Pos2::new(280., 0.5)]);
         assert_eq!(bottom, 1.);
         let margin = cut_margin();
-        assert_eq!((margin.left, margin.right, margin.top, margin.bottom), (12, 12, 8, 8));
-        assert_eq!(CUT_GAP, margin.left as f32);
-        assert_eq!(ACTION_SIZE, 32.);
-        for inset in [margin.left, margin.right, margin.top, margin.bottom] {
-            assert_eq!(inset % theme::GRID as i8, 0);
-        }
+        assert_eq!((margin.left, margin.right), (0, 0));
+        let text = theme::BODY_LINE_H + DURATION_GAP + theme::CAPTION_LINE_H;
+        assert_eq!(text + margin.sum().y + bottom, 64.);
     }
 
     #[test]
@@ -581,14 +597,14 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
+            cut_row(ui, (0, 1000.), "uh", "− 0.10 sec", false, false, Action::Restore(0));
         });
         let position = |label: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
             _ => None,
         }).unwrap_or_else(|| panic!("missing {label}"));
         let title = position("uh");
-        let metadata = position("0:01.0 · −0.1 s");
+        let metadata = position("− 0.10 sec");
         assert_eq!(title.x, metadata.x);
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "Restore" || text.galley.text().starts_with("1 ·")
@@ -603,7 +619,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
+            cut_row(ui, (0, 1000.), "uh", "− 0.10 sec", false, false, Action::Restore(0));
         });
         let has_icon = |slug| ctx.data(|data| {
             data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", slug))).is_some()
@@ -629,7 +645,7 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::app::test_frame(&ctx, input, |ui| {
-                action = cut_row(ui, 11, &words, &timing, selected, false, Action::Restore(11));
+                action = cut_row(ui, (11, 750000.), &words, &timing, selected, false, Action::Restore(11));
                 assert!(ui.min_rect().width() <= width + 0.5);
                 row = ui.min_rect();
             });
@@ -678,7 +694,7 @@ mod tests {
             }
             let title_rows = title_rows.expect("missing cut title");
             assert!(metadata_rows.is_some_and(|rows| rows > 1), "metadata should wrap");
-            let expected_height = title_height + theme::DETAIL_GAP + metadata_height;
+            let expected_height = title_height + DURATION_GAP + metadata_height;
             assert!(
                 (row.height() - expected_height).abs() < 0.5,
                 "row height {} does not match text height {expected_height}",
@@ -723,7 +739,7 @@ mod tests {
             ..Default::default()
         }, |ui| {
             for row in 0..2 {
-                cut_row(ui, row, "um", "0:01.0 · 0.2 s", false, false, Action::Remove(0, row));
+                cut_row(ui, (row, 1000.), "um", "0.2 s", false, false, Action::Remove(0, row));
             }
         });
         let update = output.platform_output.accesskit_update.expect("AccessKit tree");
@@ -738,6 +754,11 @@ mod tests {
             "Remove cut 1: um at 0:01.0 · 0.2 s",
             "Remove cut 2: um at 0:01.0 · 0.2 s",
         ]);
+    }
+
+    #[test]
+    fn empty_summary_shows_positive_zero() {
+        assert_eq!(format!("{:.1}", saved_seconds(&Timeline::default())), "0.0");
     }
 
     #[test]

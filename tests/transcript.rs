@@ -158,16 +158,17 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
             _ => None,
         })
     };
-    let click_at = |ed: &mut Editor, pos: Pos2| {
+    let press_at = |ed: &mut Editor, pos: Pos2, button| {
         let button = |pressed| Event::PointerButton {
             pos,
-            button: PointerButton::Primary,
+            button,
             pressed,
             modifiers: Default::default(),
         };
         frame(ed, vec![Event::PointerMoved(pos), button(true)]);
         frame(ed, vec![button(false)])
     };
+    let click_at = |ed: &mut Editor, pos| press_at(ed, pos, PointerButton::Primary);
     let click = |ed: &mut Editor, text: &str| {
         let out = frame(ed, vec![]);
         let pos = find(&out, text).unwrap_or_else(|| panic!("Missing {text}"));
@@ -178,7 +179,8 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
         let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(
             egui::Id::new(("chunk-icon", slug)),
         )).unwrap_or_else(|| panic!("Missing {slug} texture")).id();
-        let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
+        // The summary card also has scissors. Click the last matching row icon.
+        let pos = out.shapes.iter().rev().find_map(|shape| match &shape.shape {
             Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds().center()),
             _ => None,
         }).unwrap_or_else(|| panic!("Missing {slug} icon"));
@@ -189,6 +191,11 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
     frame(&mut ed, vec![]);
     click_icon(&mut ed, "arrow-rotate-left");
     assert_eq!(ed.project.timeline.speech.len(), 1);
+    let mixed = frame(&mut ed, vec![]);
+    assert!(find(&mixed, "1 cut total").is_some());
+    assert!(find(&mixed, "Remove all").is_none());
+    press_at(&mut ed, find(&mixed, "Restore all").unwrap(), PointerButton::Secondary);
+    frame(&mut ed, vec![]);
     click(&mut ed, "Remove all");
     assert_eq!(ed.project.timeline.speech.len(), 2);
     click(&mut ed, "Re-analyse");
@@ -197,9 +204,13 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
     assert_eq!(ed.project.timeline.speech.len(), 2);
     click(&mut ed, "Restore all");
     assert!(ed.project.timeline.speech.is_empty());
+    assert!(find(&frame(&mut ed, vec![]), "0.0 sec saved").is_some());
+    click(&mut ed, "Remove all");
+    assert_eq!(ed.project.timeline.speech.len(), 2);
+    click(&mut ed, "Restore all");
     click_icon(&mut ed, "scissors");
     assert_eq!(ed.project.timeline.speech.len(), 1);
-    click(&mut ed, "Remove all");
+    click_icon(&mut ed, "scissors");
     assert_eq!(ed.project.timeline.speech.len(), 2);
     ed.tab = Tab::Transcript;
     frame(&mut ed, vec![]);
