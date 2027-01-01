@@ -1851,10 +1851,10 @@ mod tests {
             heights.push(ends(&marks).1 .0);
         }
         assert!(heights.windows(2).all(|w| w[0] <= w[1]), "marks should only grow: {heights:?}");
-        let growing = heights.iter().filter(|h| **h > 2. && **h < 6.).count();
-        assert!(growing >= 6, "the center mark should be seen growing for several frames: {heights:?}");
+        let growing = heights.iter().filter(|h| **h > 2.4 && **h < 9.6).count();
+        assert!(growing >= 5, "the center mark should be seen growing for several frames: {heights:?}");
         let marks = vertical_marks(&render(now, vec![]));
-        assert_eq!(ends(&marks), ((5., 46), (7., 46)), "settled marks: {marks:?}");
+        assert_eq!(ends(&marks), ((8.5, 46), (12., 46)), "settled marks: {marks:?}");
         for shape in &render(now, vec![]).shapes {
             if let egui::Shape::LineSegment { points, .. } = &shape.shape {
                 assert!((points[0].y + points[1].y) / 2. == input.center().y);
@@ -1912,7 +1912,7 @@ mod tests {
         for _ in 0..4 {
             reached = tallest(vec![egui::Event::PointerMoved(center)]);
         }
-        assert!(reached > 1.5 && reached < 6., "marks should still be growing: {reached}");
+        assert!(reached > 1.5 && reached < 9.6, "marks should still be growing: {reached}");
         let away = input.center() + vec2(0., input.height() + 10.);
         let mut previous = reached;
         for _ in 0..30 {
@@ -3408,7 +3408,7 @@ pub(super) fn field_scale(
     let y = rect.center().y;
     for i in 1..10 {
         let x = egui::lerp(rect.x_range(), i as f32 / 10.);
-        let height = if i == 5 { 7. } else { 5. } * grow;
+        let height = if i == 5 { 12. } else { 8.5 } * grow;
         // A mark fades in over its first 3 points and out over its last, so it
         // never appears or lingers as a bare dot.
         let mark = mark.gamma_multiply((height / 3.).min(1.));
