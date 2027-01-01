@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, EventFilter, Key, Pos2, Rect, Response, Sense,
 
 use super::theme::{self, pal};
 use super::{panel, widgets};
-use crate::project::model::Shadow;
+use crate::project::model::{CameraStyle, Shadow};
 
 const STAGE: f32 = 288.0;
 pub(super) const PAD_HEIGHT: f32 = 172.0 * 0.8;
@@ -128,8 +128,12 @@ fn nudge(shadow: &mut Shadow, angle_delta: i32, distance_delta: f64) {
 }
 
 pub(super) fn controls(ui: &mut Ui, shadow: &mut Shadow) {
+    controls_for(ui, shadow, None);
+}
+
+pub(super) fn controls_for(ui: &mut Ui, shadow: &mut Shadow, camera: Option<CameraStyle>) {
     ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
-    stage(ui, shadow);
+    stage_for(ui, shadow, camera);
     let [a, b] = panel::pair(ui);
     panel::percent(ui, a, "Intensity", &mut shadow.intensity, 0. ..=150., 1.);
     panel::number(ui, b, "Angle", &mut shadow.angle, 0. ..=360., 1., "°");
@@ -142,7 +146,12 @@ fn snap_point(rect: Rect, x: f32, y: f32) -> Pos2 {
     rect.shrink(18.).lerp_inside(vec2(x, y))
 }
 
+#[cfg(test)]
 fn stage(ui: &mut Ui, shadow: &mut Shadow) -> Response {
+    stage_for(ui, shadow, None)
+}
+
+fn stage_for(ui: &mut Ui, shadow: &mut Shadow, camera: Option<CameraStyle>) -> Response {
     let available = ui.available_rect_before_wrap();
     let width = available.width().min(277.);
     let rect = Rect::from_min_size(
@@ -211,7 +220,13 @@ fn stage(ui: &mut Ui, shadow: &mut Shadow) -> Response {
 
     let scale = rect.height() / STAGE;
     let initial = geometry(rect, shadow);
-    let object_rect = Rect::from_center_size(map_point(rect, Vec2::ZERO), vec2(48.0 * scale, 48.0 * scale));
+    let size = camera.map_or(Vec2::splat(48. * scale), |style| {
+        use crate::engine::{camera, geom::v2};
+        let bubble = camera::bubble_rect_for_style(v2(160., 90.), &style, v2(16., 9.), style.size, style.position);
+        let size = vec2(bubble.w as f32, bubble.h as f32);
+        size * (64. / size.max_elem().max(1.)).min(1.)
+    });
+    let object_rect = Rect::from_center_size(map_point(rect, Vec2::ZERO), size);
     let object_hit = Rect::from_center_size(object_rect.center(), vec2(32.0, 32.0));
     let object = ui.interact(
         object_hit,
@@ -273,8 +288,13 @@ fn stage(ui: &mut Ui, shadow: &mut Shadow) -> Response {
     let p = pal(ui);
     canvas.fill(&painter, p);
     paint_beam(&painter, rect, shadow, geometry, p.accent_line);
-    paint_shadow(&painter, rect, shadow, geometry);
-    paint_object(ui, &object, object_rect, shadow, geometry, scale);
+    if let Some(style) = camera {
+        let offset = vec2(geometry.ux, geometry.uy) * (shadow.distance as f32 * scale);
+        camera_silhouette(&painter, object_rect.translate(offset), &style, shadow.blur as f32 * scale, shadow.intensity as f32 * 0.6);
+    } else {
+        paint_shadow(&painter, rect, shadow, geometry);
+    }
+    paint_object(ui, &object, object_rect, shadow, geometry, scale, camera);
     let drag_mode = ui.data(|data| data.get_temp::<StageDrag>(response.id)).map(|drag| drag.mode);
     let over_torch = ui
         .input(|input| input.pointer.hover_pos().or(input.pointer.interact_pos()))
@@ -411,6 +431,24 @@ fn paint_shadow(painter: &egui::Painter, rect: Rect, shadow: &Shadow, geometry: 
     }
 }
 
+fn camera_outline(rect: Rect, style: &CameraStyle) -> Vec<Pos2> {
+    let radius = style.radius(rect.width() as f64, rect.height() as f64);
+    widgets::bubble_outline(rect, radius as f32, style.squircle_exponent() as f32)
+}
+
+pub(super) fn camera_silhouette(painter: &egui::Painter, rect: Rect, style: &CameraStyle, blur: f32, opacity: f32) {
+    let layers = if blur > 0. { 12 } else { 1 };
+    let alpha = 1. - (1. - opacity.clamp(0., 0.99)).powf(1. / layers as f32);
+    for i in 0..layers {
+        let spread = ((i as f32 + 0.5) / layers as f32 - 0.5) * blur * 2.;
+        let layer = rect.expand(spread);
+        if layer.is_positive() {
+            painter.add(egui::Shape::convex_polygon(camera_outline(layer, style),
+                Color32::from_black_alpha((255. * alpha).round() as u8), Stroke::NONE));
+        }
+    }
+}
+
 fn paint_object(
     ui: &Ui,
     response: &Response,
@@ -418,6 +456,7 @@ fn paint_object(
     shadow: &Shadow,
     geometry: Geometry,
     scale: f32,
+    camera: Option<CameraStyle>,
 ) {
     let p = pal(ui);
     let painter = ui.painter();
@@ -429,15 +468,14 @@ fn paint_object(
     } else {
         p.control
     };
-    painter.rect_filled(rect, radius, fill);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, p.control_border),
-        egui::StrokeKind::Inside,
-    );
-
-    let outline = widgets::bubble_outline(rect, 12.0 * scale, 0.0);
+    let outline = if let Some(style) = camera {
+        let points = camera_outline(rect, &style);
+        painter.add(egui::Shape::convex_polygon(points.clone(), fill, Stroke::new(1., p.control_border)));
+        points
+    } else {
+        painter.rect(rect, radius, fill, Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
+        widgets::bubble_outline(rect, 12.0 * scale, 0.0)
+    };
     let torch_direction = vec2(-geometry.ux, -geometry.uy);
     let lit = |point: Pos2| {
         (point - rect.center()).normalized().dot(torch_direction) > 0.15

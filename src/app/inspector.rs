@@ -754,11 +754,23 @@ fn voice_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     percentage(ui, "Volume", &mut vo.volume, 0., 200.);
 }
 
+// Empty tracks only need a disclosure. Once audio exists the switch mutes
+// the track, keeping the source and its edits for the next time it is enabled.
+fn audio_switch(ui: &mut Ui, ed: &Editor, label: &str, populated: bool, muted: &mut bool, recording: bool) -> bool {
+    panel::divider(ui);
+    let id = ui.id().with((&ed.package.root, label));
+    let mut on = recording || if populated { !*muted } else { ui.data(|d| d.get_temp(id).unwrap_or(false)) };
+    ui.add_enabled_ui(!recording, |ui| panel::switch(ui, label, &mut on, true));
+    if populated || on { *muted = !on; }
+    ui.data_mut(|d| d.insert_temp(id, on));
+    on
+}
+
 fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     let mic = ed.rec.meta.mic.is_some();
     let system = ed.rec.meta.system_audio.is_some();
-    let narration = !d.timeline.voiceovers.is_empty();
     let a = &mut d.style.audio;
+    let narration = !a.mute_voiceovers && !d.timeline.voiceovers.is_empty();
     let mut mic_on = mic && !a.mute_mic;
     let mut system_on = system && !a.mute_system;
     panel::title(ui, "Audio mix");
@@ -804,43 +816,47 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
         panel::slider(ui, "Pitch", &mut a.voice_pitch, -3.0..=3., 0.1, " st");
         percentage(ui, "Warmth", &mut a.voice_warmth, 0., 100.);
     });
-    panel::section(ui, "Voice-over");
-    let ducking_available = narration && (mic_on || system_on);
-    super::motion::collapse(ui, ui.id().with("voiceover-ducking"), ducking_available, |ui| {
-        panel::toggle_row(ui, "Lower recorded audio", &mut a.duck_under_voiceover);
-        super::motion::collapse(ui, ui.id().with("voiceover-ducking-level"), a.duck_under_voiceover, |ui| {
-            percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.);
+    let voice_on = audio_switch(ui, ed, "Voice-over", !d.timeline.voiceovers.is_empty(), &mut a.mute_voiceovers, ed.voice.is_some());
+    super::motion::collapse(ui, ui.id().with("voiceover-options"), voice_on, |ui| {
+        let ducking_available = narration && (mic_on || system_on);
+        super::motion::collapse(ui, ui.id().with("voiceover-ducking"), ducking_available, |ui| {
+            panel::toggle_row(ui, "Lower recorded audio", &mut a.duck_under_voiceover);
+            super::motion::collapse(ui, ui.id().with("voiceover-ducking-level"), a.duck_under_voiceover, |ui| {
+                percentage(ui, "Reduced level", &mut a.duck_level, 0., 100.);
+            });
         });
+        voice_rows(ui, ed, &mut d.timeline.voiceovers);
+        if let Some(voice) = &ed.voice {
+            if panel::action(ui, &format!("Stop recording · {}", widgets::fmt_time(voice.elapsed() * 1000.))).clicked() {
+                ed.deferred = Some(Deferred::StopVoice);
+            }
+        } else {
+            if panel::action(ui, "Record from playhead").on_hover_text("Record narration while the preview plays silently").clicked() {
+                ed.deferred = Some(Deferred::StartVoice);
+            }
+            if crate::capture::camera::builtin_mic_off(None) {
+                caption(ui, "Open the lid or choose another microphone in System Settings › Sound.");
+            }
+        }
     });
-    voice_rows(ui, ed, &mut d.timeline.voiceovers);
-    if let Some(voice) = &ed.voice {
-        if panel::action(ui, &format!("Stop recording · {}", widgets::fmt_time(voice.elapsed() * 1000.))).clicked() {
-            ed.deferred = Some(Deferred::StopVoice);
+    let music_on = audio_switch(ui, ed, "Background music", a.music.is_some(), &mut a.mute_music, false);
+    super::motion::collapse(ui, ui.id().with("music-options"), music_on, |ui| {
+        let choose = if let Some(path) = &a.music {
+            let file = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(file.as_ref()).truncate()).on_hover_text(path);
+            percentage(ui, "Volume", &mut a.music_volume, 0., 100.);
+            ui.columns(2, |cols| {
+                let replace = panel::action(&mut cols[0], "Replace…").clicked();
+                if panel::action(&mut cols[1], "Remove").clicked() { a.music = None; }
+                replace
+            })
+        } else {
+            panel::action(ui, "Choose music…").clicked()
+        };
+        if choose && let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["mp3", "m4a", "wav", "aac", "aiff"]).pick_file() {
+            a.music = Some(f.to_string_lossy().into_owned());
         }
-    } else {
-        if panel::action(ui, "Record from playhead").on_hover_text("Record narration while the preview plays silently").clicked() {
-            ed.deferred = Some(Deferred::StartVoice);
-        }
-        if crate::capture::camera::builtin_mic_off(None) {
-            caption(ui, "Open the lid or choose another microphone in System Settings › Sound.");
-        }
-    }
-    panel::section(ui, "Background music");
-    let choose = if let Some(path) = &a.music {
-        let file = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
-        ui.add(egui::Label::new(file.as_ref()).truncate()).on_hover_text(path);
-        percentage(ui, "Volume", &mut a.music_volume, 0., 100.);
-        ui.columns(2, |cols| {
-            let replace = panel::action(&mut cols[0], "Replace…").clicked();
-            if panel::action(&mut cols[1], "Remove").clicked() { a.music = None; }
-            replace
-        })
-    } else {
-        panel::action(ui, "Choose music…").clicked()
-    };
-    if choose && let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["mp3", "m4a", "wav", "aac", "aiff"]).pick_file() {
-        a.music = Some(f.to_string_lossy().into_owned());
-    }
+    });
 }
 
 pub(super) fn shortcuts(ui: &mut Ui, d: &mut Project, keys: usize) {

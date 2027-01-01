@@ -474,8 +474,6 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                     let row = frame.allocate_space(ui);
                     if selected {
                         frame.frame.fill = pal(ui).pressed;
-                    } else if enabled && row.contains_pointer() {
-                        frame.frame.fill = pal(ui).hover;
                     }
                     frame.paint(ui);
                     cut_separator(ui);
@@ -532,6 +530,18 @@ fn cut_row(ui: &mut Ui, (row, at): (usize, f64), words: &str, duration: &str, se
             ui.painter().rect_stroke(preview.rect, 5, egui::Stroke::new(1.5, pal(ui).text), egui::StrokeKind::Inside);
         }
         if preview.hovered() && !preview.is_pointer_button_down_on() {
+            let y = preview.rect.bottom() - 7.;
+            let x = preview.rect.right() - 8.;
+            let ink = pal(ui).accent_text;
+            if playing {
+                for dx in [-3., 2.] {
+                    ui.painter().rect_filled(egui::Rect::from_center_size(egui::pos2(x + dx, y), vec2(2., 10.)), 1, ink);
+                }
+            } else {
+                ui.painter().add(egui::Shape::convex_polygon(vec![
+                    egui::pos2(x - 3., y - 5.), egui::pos2(x + 5., y), egui::pos2(x - 3., y + 5.),
+                ], ink, egui::Stroke::NONE));
+            }
             widgets::left_tooltip(ui, &preview, theme::GROUP_GAP, &format!("{verb} cut: {words} at {}", widgets::fmt_time(at)));
         }
         if preview.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

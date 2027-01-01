@@ -679,7 +679,9 @@ impl Editor {
             && let Some(p) = *self.peaks.lock().unwrap_or_else(|e| e.into_inner())
         {
             self.silence_noted = true;
-            let added = !self.project.timeline.voiceovers.is_empty() || self.project.style.audio.music.is_some();
+            let audio = &self.project.style.audio;
+            let added = (!audio.mute_voiceovers && !self.project.timeline.voiceovers.is_empty())
+                || (!audio.mute_music && audio.music.is_some());
             if TrackPeaks::silent(p.system) && TrackPeaks::silent(p.mic) && !added {
                 self.status = Some(silence_note(&self.rec, p).into());
             }

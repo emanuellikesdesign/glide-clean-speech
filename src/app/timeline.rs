@@ -225,6 +225,22 @@ fn speech_chip_rect(row: Rect, left: f32, width: f32) -> Rect {
     Rect::from_min_size(pos2(left, row.top() + 1.0), vec2(width, row.height() - 2.0))
 }
 
+// Reserve a target even for simultaneous cuts, including at the right edge.
+// The ticks on the clip track stay at the original playback times.
+fn speech_cells(row: Rect, positions: &[f32]) -> Vec<Rect> {
+    let min = (row.width() / positions.len().max(1) as f32).min(5.);
+    let mut left = row.left();
+    let mut starts = Vec::with_capacity(positions.len() + 1);
+    for (i, x) in positions.iter().enumerate() {
+        let limit = row.right() - (positions.len() - i) as f32 * min;
+        let start = x.max(left).min(limit);
+        starts.push(start);
+        left = start + min;
+    }
+    starts.push(row.right());
+    starts.windows(2).map(|pair| speech_chip_rect(row, pair[0], (pair[1] - pair[0]).min(116.))).collect()
+}
+
 fn colors(kind: Selection, dark: bool) -> Option<(u32, u32, u32)> {
     Some(match (kind, dark) {
         (Selection::Slice(_), true) => (0x594526, 0xf1bb56, 0xfde4ac),
@@ -543,11 +559,21 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
 
         // Ruler.
         let ruler = Rect::from_min_size(rect.min, vec2(width, RULER_H));
+        let tl = &ed.project.timeline;
+        let mut marks: Vec<_> = tl.speech.iter().enumerate().map(|(i,m)|
+            (i, m, x_of(m.playback(tl, &map)))
+        ).collect();
+        marks.sort_by(|a,b| a.2.total_cmp(&b.2));
+        let positions: Vec<_> = marks.iter().map(|m| m.2).collect();
+        let mut speech_hint = None;
         let mut cuts = Vec::new();
         let mut restore = None;
         let mut last_cut = f32::NEG_INFINITY;
         for pair in map.links.windows(2) {
             let x = x_of(pair[1].pb_start);
+            // Speech cuts have their own restore action in the row below.
+            let near = positions.partition_point(|at| *at < x - 0.1);
+            if positions.get(near).is_some_and(|at| *at <= x + 0.1) { continue; }
             if x >= rect.left() + 13. && x <= rect.right() - 13. && x - last_cut >= 28. {
                 // Off-screen cuts must not suppress a nearby visible marker.
                 if x + 13. >= painter.clip_rect().left() && x - 13. <= painter.clip_rect().right() {
@@ -618,33 +644,35 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             let face = Flip::begin(ui);
             let row = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width, SPEECH_H));
             painter.rect_filled(row, RADIUS, track_bg);
-            let tl = &ed.project.timeline;
-            let mut marks: Vec<_> = tl.speech.iter().enumerate().map(|(i,m)|
-                (i, m, x_of(m.playback(tl, &map)))
-            ).collect();
-            marks.sort_by(|a,b|a.2.total_cmp(&b.2));
-            for (k, &(i, mark, x)) in marks.iter().enumerate() {
-                let next = marks.get(k+1).map_or(rect.right(), |m| m.2);
-                let w = (next - x - 5.).clamp(21., 116.);
-                let left = (x-1.).clamp(rect.left(), (rect.right()-w).max(rect.left()));
-                let r = speech_chip_rect(row, left, w);
-                let target = if rows.speech == 1. { r.intersect(row) } else { Rect::NOTHING };
+            for ((i, mark, x), cell) in marks.into_iter().zip(speech_cells(row, &positions)) {
+                let r = cell.shrink2(vec2((cell.width() * 0.1).min(1.), 0.));
+                let target = if rows.speech == 1. { cell } else { Rect::NOTHING };
                 let resp = ui.interact(target,ui.id().with(("speech-cut",i)),Sense::click())
-                    .on_hover_text(format!("{} · {:.2} s\nClick to restore · Right-click to listen",mark.words,mark.saved_ms(tl)/1000.));
-                let active = ed.speech.focus == Some(i) || resp.hovered();
+                    .on_hover_text("Click to restore · Right-click to listen");
+                let active = ed.speech.focus == Some(i) || resp.hovered() || resp.has_focus();
+                let seconds = mark.saved_ms(tl) / 1000.;
+                let detail = || format!("Cut {}  ·  −{seconds:.2} s  ·  {}", i+1, mark.words);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), detail()));
+                if active && (resp.hovered() || speech_hint.is_none()) && r.intersects(painter.clip_rect()) {
+                    speech_hint = Some((r.center().x, detail()));
+                }
                 let color = theme::accent();
                 if rows.speech == 1. {
                     painter.line_segment([pos2(x,row.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
                 }
-                let chips = painter.with_clip_rect(row);
+                let chips = painter.with_clip_rect(r);
                 chips.rect_filled(r,RADIUS,if active {color} else {color.gamma_multiply(0.25)});
                 let ink = if active {theme::ON_YELLOW} else {p.text};
-                chips.text(pos2(r.left()+10.,r.center().y),egui::Align2::CENTER_CENTER,format!("{}",i+1),theme::TypeRole::Caption.font(),ink);
-                if w >= 45. {
-                    let label = mark.words.split_whitespace().next().unwrap_or("");
-                    let suffix = if mark.words.contains(' ') { "…" } else { "" };
-                    chips.with_clip_rect(r.shrink(3.)).text(pos2(r.left()+22.,r.center().y), egui::Align2::LEFT_CENTER,
-                        format!("{label}{suffix}  −{:.1}s",mark.saved_ms(tl)/1000.),theme::TypeRole::Caption.font(),ink);
+                let font = theme::TypeRole::Caption.font();
+                let mut label = chips.layout_no_wrap((i+1).to_string(), font.clone(), ink);
+                if r.width() >= 45. {
+                    let full = chips.layout_no_wrap(format!("{}  {}  −{seconds:.1}s", i+1, mark.words), font, ink);
+                    if full.size().x + 8. <= r.width() { label = full; }
+                }
+                if label.size().x + 6. <= r.width() {
+                    chips.galley(r.center() - label.size() / 2., label, ink);
+                } else {
+                    chips.rect_filled(Rect::from_center_size(r.center(), vec2(2., 10.)), 1, if active { ink } else { p.accent_line });
                 }
                 if resp.hovered() { hover_cursor = Some(egui::CursorIcon::PointingHand); }
                 if resp.clicked() { speech_action = Some(Action::Restore(i)); }
@@ -1061,6 +1089,19 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         // Keep the duration and scissors legible when the playhead crosses a cut.
         for (tip, gap) in cuts {
             cut_marker(ui, tip, gap);
+        }
+        if let Some((x, text)) = speech_hint {
+            let visible = ruler.intersect(viewport);
+            if visible.width() > 32. {
+                let mut job = theme::singleline_job(theme::TypeRole::Caption, &text, p.text);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(visible.width().min(260.) - 20.);
+                let label = head.layout_job(job);
+                let size = label.size() + vec2(16., 8.);
+                let left = (x - size.x / 2.).clamp(visible.left(), (visible.right() - size.x).max(visible.left()));
+                let bounds = Rect::from_min_size(pos2(left, ruler.bottom() - size.y - 2.), size);
+                head.rect_filled(bounds, 6, p.popover);
+                head.galley(bounds.min + vec2(8., 4.), label, p.text);
+            }
         }
         if let Some(index) = restore {
             ed.edit(|project| {

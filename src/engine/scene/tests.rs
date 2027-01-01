@@ -2,6 +2,12 @@ use super::*;
 use crate::project::model::{Phrase, SpeechMark, SpeechTrack, Zoom};
 use crate::project::recording::{MouseEvent, MouseKind, RecordingMeta, VideoTrack};
 
+fn captions_on() -> Project {
+    let mut project = Project::default();
+    project.style.captions.show = true;
+    project
+}
+
 fn recording() -> Recording {
     let mut mouse = vec![];
     for i in 0..200 {
@@ -30,7 +36,7 @@ fn caption_word(start: f64, end: f64, text: &str) -> Word {
 fn voxtral_tracks_drive_captions_and_override_legacy_transcripts() {
     let mut rec = recording();
     rec.transcript = vec![caption_word(0.0, 5_000.0, "Legacy")];
-    let mut project = Project::default();
+    let mut project = captions_on();
     project.timeline.speech_tracks.push(std::sync::Arc::new(SpeechTrack {
         voice_id: None,
         file: "voice.wav".into(),
@@ -43,11 +49,21 @@ fn voxtral_tracks_drive_captions_and_override_legacy_transcripts() {
     assert!(!texts.iter().any(|layer| layer.text.contains("Legacy")));
 }
 
+/// New recordings keep captions off until the viewer turns them on.
+#[test]
+fn captions_wait_for_the_switch() {
+    let mut rec = recording();
+    rec.transcript = vec![caption_word(0.0, 5_000.0, "Legacy captions")];
+    assert!(!Project::default().style.captions.show);
+    let mut scene = Scene::new(Project::default(), &rec, 60.0);
+    assert!(scene.frame(1_000.0, 1080.0).texts.is_empty());
+}
+
 #[test]
 fn legacy_transcript_remains_the_caption_fallback() {
     let mut rec = recording();
     rec.transcript = vec![caption_word(0.0, 5_000.0, "Legacy captions")];
-    let mut scene = Scene::new(Project::default(), &rec, 60.0);
+    let mut scene = Scene::new(captions_on(), &rec, 60.0);
     let texts = scene.frame(1_000.0, 1080.0).texts;
     assert!(texts.iter().any(|layer| layer.text.contains("Legacy captions")), "{texts:?}");
 }
@@ -56,7 +72,7 @@ fn legacy_transcript_remains_the_caption_fallback() {
 fn removed_filler_words_stay_out_of_voxtral_captions() {
     let rec = recording();
     let mark = SpeechMark { voice_id: None, start: 1_000.0, end: 2_000.0, words: "um".into() };
-    let mut project = Project::default();
+    let mut project = captions_on();
     project.timeline.speech.push(mark.clone());
     project.timeline.speech_tracks.push(std::sync::Arc::new(SpeechTrack {
         voice_id: None,

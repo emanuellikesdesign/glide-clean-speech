@@ -109,9 +109,34 @@ pub(in crate::app) fn picker(ui: &mut Ui, rgba: &mut [u8; 4], alpha: egui::color
     }
 }
 
+/// Compare the solid color with its actual opacity on a checkerboard.
+pub(in crate::app) fn swatch(ui: &Ui, rect: egui::Rect, [r, g, b, a]: [u8; 4]) {
+    let paint = ui.painter();
+    let solid = Color32::from_rgb(r, g, b);
+    if a == 255 {
+        paint.rect_filled(rect, 4, solid);
+        return;
+    }
+    let left = rect.with_max_x(rect.center().x);
+    let right = rect.with_min_x(left.right());
+    paint.rect_filled(left, CornerRadius { nw: 4, sw: 4, ..Default::default() }, solid);
+    let tile = rect.size() / 4.;
+    for y in 0..4 {
+        for x in 0..2 {
+            let cell = egui::Rect::from_min_size(right.min + tile * vec2(x as f32, y as f32), tile);
+            let radius = CornerRadius {
+                ne: if x == 1 && y == 0 { 4 } else { 0 },
+                se: if x == 1 && y == 3 { 4 } else { 0 },
+                ..Default::default()
+            };
+            let gray = if (x + y) % 2 == 0 { 245 } else { 173 };
+            paint.rect_filled(cell, radius, lerp_color(Color32::from_gray(gray), solid, a as f32 / 255.));
+        }
+    }
+}
+
 fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color) {
     let [r, g, b, a] = c.0;
-    let col = Color32::from_rgba_unmultiplied(r, g, b, a);
     let mut rgba = [r, g, b, 255];
     let popup_id = ui.auto_id_with("color-picker");
     if snapshot_claim(ui, "color") {
@@ -121,13 +146,7 @@ fn color_edit(ui: &mut Ui, c: &mut crate::project::model::Color) {
     let side = vec2(32., theme::CONTROL_H);
     let mut response = symbol_button(ui, "Edit color", true, side, false, |ui, center, _color| {
         let rect = egui::Rect::from_center_size(center, vec2(16.0, 16.0));
-        if a < 255 {
-            ui.painter().rect_filled(rect, 4, Color32::from_gray(220));
-            let gray = Color32::from_gray(150);
-            ui.painter().rect_filled(egui::Rect::from_min_max(rect.min, center), CornerRadius { nw: 4, ..Default::default() }, gray);
-            ui.painter().rect_filled(egui::Rect::from_min_max(center, rect.max), CornerRadius { se: 4, ..Default::default() }, gray);
-        }
-        ui.painter().rect_filled(rect, 4, col);
+        swatch(ui, rect, [r, g, b, a]);
         let p = pal(ui);
         let stroke = if open { Stroke::new(2.0, p.accent_line) } else { Stroke::new(1.0, p.control_border) };
         ui.painter().rect_stroke(rect, 4, stroke, egui::StrokeKind::Inside);

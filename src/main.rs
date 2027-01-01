@@ -175,7 +175,7 @@ enum Cmd {
         #[arg(long, value_parser = ["zero", "custom", "extreme", "left"])]
         crop_box: Option<String>,
         /// Render the interactive shadow control without the rest of the editor.
-        #[arg(long, value_parser = ["default", "zero", "custom", "far"])]
+        #[arg(long, value_parser = ["default", "zero", "custom", "far", "camera"])]
         shadow_control: Option<String>,
         /// Start view: show a live preview (display or synthetic).
         #[arg(long, value_parser = ["display", "synthetic"])]

@@ -219,7 +219,13 @@ fn gaussian(x: f32, sigma: f32) -> f32 {
 
 fn shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half: vec2<f32>) -> f32 {
     let delta = min(half.y - corner - abs(y), 0.0);
-    let curved = half.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    var curved = half.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    // Use the same horizontal cross section as the camera's superellipse.
+    let n = d.p0.z;
+    if n > 0.0 {
+        let t = clamp(abs(y) / max(half.y, 0.001), 0.0, 1.0);
+        curved = half.x * pow(max(0.0, 1.0 - pow(t, n)), 1.0 / n);
+    }
     let integral = 0.5 + 0.5 * erf2((vec2<f32>(x, x) + vec2<f32>(-curved, curved)) * (sqrt(0.5) / sigma));
     return integral.y - integral.x;
 }

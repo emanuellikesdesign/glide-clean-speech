@@ -244,14 +244,27 @@ fn icon(ui: &Ui, center: egui::Pos2, name: &str, active: bool) {
 }
 
 pub fn dropdown<T: Clone + PartialEq, S: AsRef<str>>(ui: &mut Ui, title: &str, value: &mut T, options: &[(T, S)]) -> bool {
+    dropdown_icons(ui, title, value, options, None, |_, _| None)
+}
+
+/// `review` names the list for `glide snapshot --menu`, which draws it open.
+pub(super) fn dropdown_icons<T: Clone + PartialEq, S: AsRef<str>>(
+    ui: &mut Ui, title: &str, value: &mut T, options: &[(T, S)], review: Option<&'static str>,
+    icon: impl Fn(&egui::Context, &T) -> Option<egui::TextureHandle>,
+) -> bool {
     let current = options.iter().find(|(v, _)| v == value).map_or("Unavailable", |(_, s)| s.as_ref());
     let rect = if title.is_empty() { block(ui, ROW) } else { trailing(ui, title, 172.) };
-    menu(ui, rect, title, current, |ui| {
+    let selected = icon(ui.ctx(), value);
+    menu(ui, rect, title, current, selected, review, |ui| {
         let area = egui::ScrollArea::vertical().max_height(320.);
         let surface = pal(ui).popover;
         widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
             for (v, name) in options {
-                if widgets::menu_item(ui, name.as_ref(), v == value).on_hover_text(name.as_ref()).clicked() {
+                let item = match icon(ui.ctx(), v) {
+                    Some(texture) => widgets::menu_texture_item(ui, name.as_ref(), &texture, v == value),
+                    None => widgets::menu_item(ui, name.as_ref(), v == value),
+                };
+                if item.on_hover_text(name.as_ref()).clicked() {
                     *value = v.clone();
                     ui.close();
                     return true;
@@ -269,7 +282,10 @@ fn field_surface(ui: &Ui, rect: Rect, outlined: bool) {
     ui.painter().rect(rect, 7, p.control, stroke, StrokeKind::Inside);
 }
 
-fn menu(ui: &mut Ui, rect: Rect, title: &str, current: &str, contents: impl FnOnce(&mut Ui) -> bool) -> bool {
+fn menu(
+    ui: &mut Ui, rect: Rect, title: &str, current: &str, icon: Option<egui::TextureHandle>, review: Option<&'static str>,
+    contents: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
     let p = pal(ui);
     let response = ui.interact(rect, ui.next_auto_id(), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.skip_ahead_auto_ids(1);
@@ -279,9 +295,17 @@ fn menu(ui: &mut Ui, rect: Rect, title: &str, current: &str, contents: impl FnOn
         ui.painter().rect_filled(rect, 7, p.hover);
     }
     focus(ui, &response);
-    label(ui, rect.with_min_x(rect.left() + 8.).with_max_x(rect.right() - 28.), current, false);
+    let mut left = rect.left() + 8.;
+    if let Some(icon) = icon {
+        ui.put(Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(16., 16.)), egui::Image::new((icon.id(), vec2(16., 16.))));
+        left += 22.;
+    }
+    label(ui, rect.with_min_x(left).with_max_x(rect.right() - 28.), current, false);
     let c = rect.right_center() - vec2(16., 0.);
     let width = rect.width().max(172.);
+    if review.is_some_and(|name| widgets::snapshot_claim(ui, name)) {
+        egui::Popup::open_id(ui.ctx(), response.id.with("popup"));
+    }
     let popup = widgets::menu_popup_sized(ui, &response, width);
     widgets::chevron(ui, c, 12., p.text, popup.is_open() != response.clicked());
     let changed = popup
@@ -524,17 +548,21 @@ pub(super) fn bounded_coordinates(ui: &mut Ui, x: &mut f64, y: &mut f64, anchors
     let mut changed = false;
     let dots = rect.shrink(18.);
     let drag = ui.interact(rect, ui.id().with("position-drag"), Sense::drag());
-    if drag.dragged()
+    if (drag.dragged() || drag.drag_stopped())
         && let Some(pt) = drag.interact_pointer_pos()
     {
         let unit = (pt - dots.min) / dots.size();
-        let normalize = |n: f32| {
+        let normalize = |n: f32, span: f32, current: f64, room: f64| {
             let v = f64::from(n.clamp(0., 1.));
-            if anchors_only { (v * 2.).round() / 2. } else { v }
+            let anchor = (v * 2.).round() / 2.;
+            // Hold the snapped axis through small pointer movements.
+            let threshold = if current == anchor * room { 9. } else { 6. };
+            if anchors_only || (anchor - v).abs() * f64::from(span) <= threshold { anchor } else { v }
         };
-        *x = normalize(unit.x) * room.0;
-        *y = normalize(unit.y) * room.1;
-        changed = true;
+        let next = (normalize(unit.x, dots.width(), *x, room.0) * room.0,
+                    normalize(unit.y, dots.height(), *y, room.1) * room.1);
+        changed = (*x, *y) != next;
+        (*x, *y) = next;
     }
     let anchors = std::array::from_fn::<_, 9, _>(|i| {
         let (a, b) = ((i % 3) as f64 / 2., (i / 3) as f64 / 2.);
@@ -588,7 +616,7 @@ pub fn size_menu(ui: &mut Ui, title: &str, value: &mut f64, max: f64) {
     let options = [(0.5, "Half"), (1., "Normal"), (1.5, "Large"), (2., "Double"), (3., "Triple"), (4., "Quadruple")];
     let current = options.iter().find(|(v, _)| *v == *value).map_or_else(|| format!("{value:.2}×"), |(_, name)| name.to_string());
     let rect = trailing(ui, title, 172.);
-    menu(ui, rect, title, &current, |ui| {
+    menu(ui, rect, title, &current, None, None, |ui| {
         for (v, title) in options {
             if v > max {
                 continue;
@@ -601,6 +629,42 @@ pub fn size_menu(ui: &mut Ui, title: &str, value: &mut f64, max: f64) {
         }
         slider(ui, "", value, 0.5..=max, 0.01, "×")
     });
+}
+
+fn shape_fields(ui: &mut Ui, row: Rect, c: &mut crate::project::model::CameraStyle, dimensions: bool) {
+    use crate::project::model::{CameraAspect as A, CameraShape as S};
+    if dimensions {
+        let pitch = (row.width() + 8.) / 3.;
+        let field = |i: f32| Rect::from_min_size(row.min + vec2(i * pitch, 0.), vec2(pitch - 8., ROW));
+        let mut scale =
+            if c.shape == S::Square { crate::engine::geom::v2(1., 1.) } else { crate::engine::geom::v2(c.width, c.height) };
+        let min = if c.legacy_dimensions { 10. } else { 25. };
+        let width_changed = percent(ui, field(0.), "W", &mut scale.x, min..=200., 1.);
+        let height_changed = percent(ui, field(1.), "H", &mut scale.y, min..=200., 1.);
+        if width_changed || height_changed {
+            if c.shape == S::Square {
+                c.aspect = A::Square;
+            }
+            if c.shape == S::Pill {
+                c.roundness = 0.5;
+            }
+            c.shape = S::Rounded;
+            c.width = scale.x;
+            c.height = scale.y;
+        }
+        let mut radius = if c.shape == S::Pill { 1. } else { c.roundness * 2. };
+        if percent(ui, field(2.), "R", &mut radius, 0. ..=100., 1.) {
+            if c.shape == S::Pill {
+                c.shape = S::Rounded;
+            }
+            c.roundness = radius / 2.;
+        }
+    } else {
+        let mut radius = c.roundness * 2.;
+        if percent(ui, row, "Roundness", &mut radius, 0. ..=100., 1.) {
+            c.roundness = radius / 2.;
+        }
+    }
 }
 
 pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
@@ -637,41 +701,20 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
         other => other,
     };
     segments(ui, "", &mut c.shape, &[(S::Circle, "Circle"), (S::Squircle, "Squircle"), (custom, "Custom")]);
-    let dimensions = !matches!(c.shape, S::Circle | S::Squircle);
-    super::motion::flip_settings(ui, ui.id().with("custom-shape"), dimensions.then_some(&mut *c), |ui, c| {
+    let visible = c.shape != S::Circle;
+    super::motion::flip_settings(ui, ui.id().with("shape-fields"), visible.then_some(&mut *c), |ui, c| {
         let row = block(ui, ROW);
-        let pitch = (row.width() + 8.) / 3.;
-        let field = |i: f32| Rect::from_min_size(row.min + vec2(i * pitch, 0.), vec2(pitch - 8., ROW));
-        let mut scale =
-            if c.shape == S::Square { crate::engine::geom::v2(1., 1.) } else { crate::engine::geom::v2(c.width, c.height) };
-        let min = if c.legacy_dimensions { 10. } else { 25. };
-        let width_changed = percent(ui, field(0.), "W", &mut scale.x, min..=200., 1.);
-        let height_changed = percent(ui, field(1.), "H", &mut scale.y, min..=200., 1.);
-        if width_changed || height_changed {
-            if c.shape == S::Square {
-                c.aspect = A::Square;
-            }
-            if c.shape == S::Pill {
-                c.roundness = 0.5;
-            }
-            c.shape = S::Rounded;
-            c.width = scale.x;
-            c.height = scale.y;
-        }
-        let mut radius = if c.shape == S::Pill { 1. } else { c.roundness * 2. };
-        if percent(ui, field(2.), "R", &mut radius, 0. ..=100., 1.) {
-            if c.shape == S::Pill {
-                c.shape = S::Rounded;
-            }
-            c.roundness = radius / 2.;
-        }
-    });
-    let roundness = !dimensions && c.shape.uses_roundness();
-    super::motion::flip_settings(ui, ui.id().with("shape-radius"), roundness.then_some(&mut c.roundness), |ui, roundness| {
-        let row = block(ui, ROW);
-        let mut radius = *roundness * 2.;
-        if percent(ui, row, "Roundness", &mut radius, 0. ..=100., 1.) {
-            *roundness = radius / 2.;
+        let custom = c.shape != S::Squircle;
+        let amount = super::motion::toggle(ui, ui.id().with("shape-face"), custom);
+        for (dimensions, fraction) in [(false, 1. - amount), (true, amount)] {
+            if fraction <= 0. { continue; }
+            let flip = super::motion::Flip::begin(ui);
+            let mut face = ui.new_child(egui::UiBuilder::new().id_salt(("shape-side", dimensions)).max_rect(row));
+            if fraction < 1. { face.disable(); face.set_opacity(ui.opacity()); }
+            let mut draft = *c;
+            shape_fields(&mut face, row, &mut draft, dimensions);
+            if fraction >= 1. && face.is_enabled() { *c = draft; }
+            flip.project(ui, row, fraction, dimensions);
         }
     });
     divider(ui);
@@ -694,11 +737,8 @@ pub fn color_field(ui: &mut Ui, rect: Rect, name: &str, color: &mut crate::proje
     let p = pal(ui);
     field_surface(ui, rect, false);
     let swatch = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(16., 16.));
-    ui.painter().rect_filled(swatch, 4, Color32::GRAY);
-    for pt in [swatch.min, swatch.center()] {
-        ui.painter().rect_filled(Rect::from_min_size(pt, vec2(8., 8.)), 3, Color32::from_gray(40));
-    }
-    ui.painter().rect_filled(swatch, 4, Color32::from_rgba_unmultiplied(r, g, b, a));
+    widgets::swatch(ui, swatch, color.0);
+    ui.painter().rect_stroke(swatch, 4, Stroke::new(1., p.control_border), StrokeKind::Inside);
     let inner = rect.shrink2(vec2(8., 0.));
     text(
         ui,
@@ -741,7 +781,8 @@ pub fn camera_shadow(
     switch(ui, "Shadow", &mut camera.shadow, true);
     let visible = camera.shadow;
     super::motion::collapse(ui, ui.id().with("camera-shadow-options"), visible, |ui| {
-        shadow(ui, &mut camera.shadow_settings);
+        let style = *camera;
+        super::shadow::controls_for(ui, &mut camera.shadow_settings, Some(style));
     });
 }
 

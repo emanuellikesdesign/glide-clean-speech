@@ -117,7 +117,7 @@ fn button(ui: &mut Ui, tab: Option<Tab>, label: &str, selected: bool) -> bool {
 // Finish a short gesture even when the pointer moves across several icons.
 fn gesture(ui: &Ui, id: egui::Id, hovered: bool) -> f32 {
     let now = ui.input(|i| i.time);
-    let duration = ui.style().animation_time as f64 * 1.75;
+    let duration = ui.style().animation_time as f64 * 3.;
     let progress = ui.data_mut(|d| {
         let (inside, start) = d.get_temp_mut_or_insert_with(id.with("gesture"), || (false, None));
         if hovered && !*inside && start.is_none() { *start = Some(now); }
@@ -137,36 +137,70 @@ fn paint_icon(ui: &Ui, tab: Option<Tab>, center: egui::Pos2, color: egui::Color3
         glyph.paint(ui, center, ICON_SIZE, color);
         return;
     }
-    let beat = (hover * std::f32::consts::PI).sin().max(0.);
-    let wave = (hover * std::f32::consts::TAU).sin() * beat;
     let bounds = egui::Rect::from_center_size(center, egui::Vec2::splat(ICON_SIZE));
-    let part = |x, y, w, h, offset| {
+    // Animate the individual strokes within the original 16 pt mask.
+    let part = |x: f32, y: f32, w: f32, h: f32, offset: egui::Vec2, tint| {
         let pixels = egui::Rect::from_min_size(bounds.min + vec2(x, y) + offset, vec2(w, h));
         let uv = egui::Rect::from_min_size(egui::pos2(x / ICON_SIZE, y / ICON_SIZE), vec2(w, h) / ICON_SIZE);
-        glyph.paint_part(ui, pixels, uv, color);
+        glyph.paint_part(ui, pixels, uv, tint);
     };
-    // One gesture on entry. A stationary pointer never loops the animation.
-    let (x, y, size, angle) = match tab {
-        None => (0., 0., 1.5 * beat, -0.08 * wave),
-        Some(Tab::Background) => (1.5 * beat, 0., 0., 0.),
-        Some(Tab::Camera) => (0., 0., 2. * beat, 0.),
+    let pulse = |delay: f32| {
+        let t = ((hover - delay) / 0.64).clamp(0., 1.);
+        (t * std::f32::consts::PI).sin().powi(2)
+    };
+    let still = egui::Vec2::ZERO;
+    match tab {
+        Some(Tab::Transcript | Tab::Teleprompter) => {
+            for line in 0..4 {
+                let y = line as f32 * 4.;
+                let start = if tab == Some(Tab::Teleprompter) && line < 2 { 6. } else { 0. };
+                let width = 16. - start - 7. * pulse(line as f32 * 0.11);
+                part(start, y, width, 4., still, color);
+            }
+            if tab == Some(Tab::Teleprompter) {
+                part(0., 0., 5., 8., vec2(1.2 * pulse(0.), 0.), color);
+            }
+        }
         Some(Tab::Audio) => {
-            part(0., 0., 8., 16., egui::Vec2::ZERO);
-            part(8., 0., 8., 16., vec2(2. * beat, 0.));
-            return;
+            part(0., 0., 9., 16., still, color);
+            for (y, h, delay) in [(0., 5., 0.16), (11., 5., 0.16)] {
+                part(9., y, 7., h, still, color.gamma_multiply(1. - pulse(delay)));
+            }
+            part(9., 5., 3.5, 6., still, color.gamma_multiply(1. - pulse(0.)));
+            part(12.5, 5., 3.5, 6., still, color.gamma_multiply(1. - pulse(0.16)));
         }
-        Some(Tab::Teleprompter) => (0., -2. * beat, 0., 0.),
-        Some(Tab::Transcript) => {
-            part(0., 0., 16., 12., egui::Vec2::ZERO);
-            part(0., 12., 16., 4., vec2(3. * beat, 0.));
-            return;
+        Some(Tab::Camera) => {
+            glyph.paint(ui, center, ICON_SIZE, color);
+            let aperture = pulse(0.08);
+            if aperture > 0.01 {
+                ui.painter().circle_stroke(center + vec2(0., 0.5), 3. - aperture * 1.5, Stroke::new(3. * aperture, color));
+            }
         }
-        Some(Tab::Fillers) => (0., 0., -1.5 * beat, -0.15 * beat),
-        Some(Tab::Cursor) => (-1.6 * beat, -1.6 * beat, 0., 0.),
-        Some(Tab::Animation) => (wave, -beat, beat, 0.18 * wave),
-        Some(Tab::Shortcuts) => (0., beat, -2. * beat, 0.),
-    };
-    glyph.paint_rotated(ui, center + vec2(x, y), ICON_SIZE + size, color, angle);
+        Some(Tab::Background) => {
+            // Sweep a playhead across the video frame.
+            glyph.paint(ui, center, ICON_SIZE, color);
+            let x = bounds.left() + hover * ICON_SIZE;
+            ui.painter().vline(x, bounds.y_range(), Stroke::new(1.5, color.gamma_multiply(pulse(0.18))));
+        }
+        None => {
+            part(0., 0., 11., 16., still, color);
+            part(11., 0., 5., 16., vec2(1.5 * pulse(0.1), 0.), color);
+        }
+        Some(Tab::Cursor) => {
+            let click = pulse(0.12);
+            glyph.paint(ui, center, ICON_SIZE, color);
+            ui.painter().circle_stroke(bounds.min + vec2(2., 2.), 1. + hover * 5., Stroke::new(1.3, color.gamma_multiply(click)));
+        }
+        Some(Tab::Shortcuts | Tab::Fillers | Tab::Animation) => {
+            let vertical = tab == Some(Tab::Animation);
+            for i in 0..16 {
+                let at = i as f32;
+                let tint = color.gamma_multiply(1. - 0.72 * pulse(at * 0.023));
+                if vertical { part(0., at, 16., 1., still, tint); }
+                else { part(at, 0., 1., 16., still, tint); }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

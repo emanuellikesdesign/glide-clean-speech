@@ -260,6 +260,45 @@ fn icon_rail_selects_every_panel() {
 }
 
 #[test]
+fn audio_switches_reveal_actions_and_preserve_disabled_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Audio.glide");
+    crate::synth::write_package(&path, 2., 640, 400).unwrap();
+    let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+    let ctx = Context::default();
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let mut d = ed.project.clone();
+    assert!(!d.style.captions.show);
+    let mut render = |d: &mut Project, events| crate::app::test_frame(&ctx, RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 1600.))),
+        events, ..Default::default()
+    }, |ui| audio(ui, &mut ed, d));
+    let find = |out: &egui::FullOutput, name: &str| out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.size() / 2.),
+        _ => None,
+    });
+    for (title, action) in [("Voice-over","Record from playhead"), ("Background music","Choose music…")] {
+        let closed = render(&mut d, vec![]);
+        assert!(find(&closed, action).is_none());
+        let pos = find(&closed, title).unwrap();
+        let click = |pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: egui::Modifiers::NONE };
+        render(&mut d, vec![Event::PointerMoved(pos), click(true)]);
+        render(&mut d, vec![click(false)]);
+        assert!(find(&render(&mut d, vec![]), action).is_some());
+    }
+    d.style.audio.music = Some("song.wav".into());
+    let pos = find(&render(&mut d, vec![]), "Background music").unwrap();
+    for pressed in [true, false] {
+        render(&mut d, vec![Event::PointerMoved(pos), Event::PointerButton {
+            pos, pressed, button: PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    assert!(d.style.audio.mute_music);
+    assert_eq!(d.style.audio.music.as_deref(), Some("song.wav"));
+}
+
+#[test]
 fn voice_over_takes_unfold_when_added_and_fold_away_when_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Takes.glide");

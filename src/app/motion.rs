@@ -432,6 +432,10 @@ impl Flip {
     }
 
     pub fn finish(self, ui: &Ui, face: Rect, amount: f32) {
+        self.project(ui, face, amount, false);
+    }
+
+    pub(super) fn project(self, ui: &Ui, face: Rect, amount: f32, from_bottom: bool) {
         if amount >= 1. || face.height() <= 0. { return; }
         let ctx = ui.ctx();
         let layer = ui.layer_id();
@@ -458,10 +462,11 @@ impl Flip {
         let depth = (1. - amount * amount).sqrt();
         let center = face.intersect(viewport).center().x;
         let project = |p: egui::Pos2| {
-            let y = p.y - face.top();
+            let y = if from_bottom { face.bottom() - p.y } else { p.y - face.top() };
             let t = (y / face.height()).clamp(0., 1.);
             let scale = 1. / (1. + depth * t * 0.075);
-            pos2(center + (p.x - center) * scale, face.top() + y * amount * (1. + depth * 0.075) * scale)
+            let dy = y * amount * (1. + depth * 0.075) * scale;
+            pos2(center + (p.x - center) * scale, if from_bottom { face.bottom() - dy } else { face.top() + dy })
         };
         let primitives = ctx.tessellate(shapes, ctx.pixels_per_point());
         ctx.graphics_mut(|g| {

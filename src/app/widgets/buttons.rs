@@ -25,16 +25,29 @@ fn toolbar_fill(ui: &Ui, response: &Response, enabled: bool, selected: bool) -> 
     if response.is_pointer_button_down_on() { p.pressed } else { lerp_color(resting, p.pressed, selection) }
 }
 
+/// A leading glyph: a Chunk mask, or a texture such as an application icon.
+pub(super) enum Leading {
+    Chunk(Icon),
+    Texture(egui::TextureHandle),
+}
+
 /// Hover and selection change paint without changing the hit area.
 pub(super) fn text_button(
     ui: &mut Ui, label: &str, icon: Option<Icon>, selected: bool, enabled: bool,
+    size: egui::Vec2, kind: TextButtonKind,
+) -> Response {
+    text_button_leading(ui, label, icon.map(Leading::Chunk), selected, enabled, size, kind)
+}
+
+pub(super) fn text_button_leading(
+    ui: &mut Ui, label: &str, leading: Option<Leading>, selected: bool, enabled: bool,
     size: egui::Vec2, kind: TextButtonKind,
 ) -> Response {
     let enabled = enabled && ui.is_enabled();
     let (rect, response) = allocate_button(ui, size, enabled);
     // Popup state controls the arrow independently of the button's fill.
     let disclosure_open = selected != response.clicked();
-    let selected = selected && !matches!(icon, Some(Icon::AngleDown));
+    let selected = selected && !matches!(leading, Some(Leading::Chunk(Icon::AngleDown)));
     if kind != TextButtonKind::MenuControl {
         response.widget_info(|| match kind {
             TextButtonKind::Toggle => egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, selected, label),
@@ -84,8 +97,9 @@ pub(super) fn text_button(
     };
     let color = lerp_color(resting_color, selected_color, selection);
     let icon_room = if leading_icon {
-        0.0
-    } else if icon.is_some() || menu {
+        // A texture row ends with a checkmark when selected.
+        if matches!(leading, Some(Leading::Texture(_))) { 20.0 } else { 0.0 }
+    } else if leading.is_some() || menu {
         20.0
     } else {
         0.0
@@ -99,19 +113,30 @@ pub(super) fn text_button(
     let galley = ui.painter().layout_job(job);
     let at = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, color);
-    if let Some(icon) = icon {
+    let mut check = kind == TextButtonKind::Menu && selection > 0.0;
+    if let Some(leading) = leading {
         let center = if leading_icon {
             egui::pos2(rect.left() + 16.0, rect.center().y)
         } else {
             egui::pos2(rect.right() - 16.0, rect.center().y)
         };
-        let size = if matches!(icon, Icon::AngleDown | Icon::AngleRight) { 12.0 } else { 16.0 };
-        if matches!(icon, Icon::AngleDown) {
-            chevron(ui, center, size, color, disclosure_open);
-        } else {
-            icon.paint(ui, center, size, color);
+        match leading {
+            Leading::Chunk(icon) => {
+                let size = if matches!(icon, Icon::AngleDown | Icon::AngleRight) { 12.0 } else { 16.0 };
+                if matches!(icon, Icon::AngleDown) {
+                    chevron(ui, center, size, color, disclosure_open);
+                } else {
+                    icon.paint(ui, center, size, color);
+                }
+            }
+            Leading::Texture(texture) => {
+                let tint = if enabled { Color32::WHITE } else { Color32::from_white_alpha(110) };
+                ui.painter().image(texture.id(), egui::Rect::from_center_size(center, egui::Vec2::splat(16.0)), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
+                check = selection > 0.0;
+            }
         }
-    } else if kind == TextButtonKind::Menu && selection > 0.0 {
+    }
+    if check {
         Icon::Checkmark.paint(
             ui,
             egui::pos2(rect.right() - 14.0, rect.center().y),

@@ -12,13 +12,13 @@ fn hover_gesture_runs_once_and_respects_reduce_motion() {
         progress
     };
     assert_eq!(frame(0., true, 0.16), 0.);
-    assert!((frame(0.14, true, 0.16) - 0.5).abs() < 0.01);
-    assert_eq!(frame(0.30, true, 0.16), 0.);
-    assert_eq!(frame(0.42, true, 0.16), 0.);
-    frame(0.45, false, 0.16);
-    frame(0.48, true, 0.16);
-    assert_eq!(frame(0.5, true, 0.), 0.);
-    assert_eq!(frame(0.6, true, 0.16), 0.);
+    assert!((frame(0.24, true, 0.16) - 0.5).abs() < 0.01);
+    assert_eq!(frame(0.50, true, 0.16), 0.);
+    assert_eq!(frame(0.62, true, 0.16), 0.);
+    frame(0.65, false, 0.16);
+    frame(0.68, true, 0.16);
+    assert_eq!(frame(0.7, true, 0.), 0.);
+    assert_eq!(frame(0.8, true, 0.16), 0.);
 }
 
 #[test]

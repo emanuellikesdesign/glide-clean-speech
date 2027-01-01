@@ -1386,10 +1386,10 @@ impl App {
             let bar = Rect::from_min_size(Pos2::new(r.right() - 220.0, y), vec2(220.0, 32.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                 let primary = if a.record_after { "Record" } else { "Use area" };
-                if widgets::primary(ui, primary).clicked() {
+                if widgets::primary_tool_button(ui, primary).clicked() {
                     confirm = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if widgets::flat_button(ui, "Cancel", None, false).clicked() {
                     cancel = true;
                 }
             });
@@ -1477,10 +1477,10 @@ impl App {
                     }
                     widgets::gap(ui, theme::ROW_GAP);
                     ui.horizontal(|ui| {
-                        if widgets::primary(ui, if record_after { "Record window" } else { "Use window" }).clicked() {
+                        if widgets::primary_tool_button(ui, if record_after { "Record window" } else { "Use window" }).clicked() {
                             choose = Some(f.entry.id);
                         }
-                        if ui.button("Adjust area").on_hover_text("Record a region starting from this window's frame").clicked() {
+                        if widgets::flat_button_sized(ui, "Adjust area", None, false, vec2(106., theme::TOOLBAR_BUTTON)).on_hover_text("Record a region starting from this window's frame").clicked() {
                             adjust = Some(f.rect.intersect(full));
                         }
                     });
@@ -1519,7 +1519,7 @@ impl App {
                 egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(theme::GROUP_GAP as i8).show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("No windows to select").font(theme::semibold(theme::TITLE)).color(Color32::WHITE));
-                        if ui.button("Record entire display").clicked() {
+                        if widgets::primary_tool_button(ui, "Record entire display").clicked() {
                             whole_display = true;
                         }
                     });
