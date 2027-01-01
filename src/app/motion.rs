@@ -12,6 +12,9 @@ const STAGGER: f64 = 0.045;
 const BLUR: f64 = 50.;
 const COLUMNS: usize = 9;
 
+/// Unit marks take this many base durations to grow on hover; folding away takes one.
+const UNFOLD: f32 = 2.;
+
 #[derive(Clone, Copy)]
 struct Column {
     pos: f64,
@@ -306,6 +309,18 @@ pub fn sync(ctx: &Context) {
 /// Ease a binary control without changing its interaction bounds.
 pub fn toggle(ui: &Ui, id: impl egui::AsId, target: bool) -> f32 {
     animate_bool_eased(ui.ctx(), id, target, easing::cubic_in_out, ui.style().animation_time)
+}
+
+/// Unit marks are only a few points tall, so they grow over twice the base
+/// duration and slow down as they rise. Their ink reaches full strength first,
+/// because a line scaled down to nothing is too faint to see growing.
+/// Returns the height and the ink, each from 0 to 1.
+pub fn unfold(ui: &Ui, id: impl egui::AsId, target: bool) -> (f32, f32) {
+    let base = ui.style().animation_time;
+    let time = if target { base * UNFOLD } else { base };
+    let x = ui.ctx().animate_bool_with_time(Id::new(id), target, time);
+    let height = if target { easing::cubic_out(x) } else { 1. - easing::cubic_out(1. - x) };
+    (height, (x * 4.).min(1.))
 }
 
 #[derive(Clone, Copy)]
