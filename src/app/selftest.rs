@@ -16,6 +16,16 @@ fn log(msg: &str) {
     eprintln!("selftest: {msg}");
 }
 
+fn screenshot(window: isize, out: PathBuf, label: &str, omit_shadow: bool) {
+    let mut command = std::process::Command::new("screencapture");
+    command.arg("-x");
+    if omit_shadow {
+        command.arg("-o");
+    }
+    let ok = command.arg("-l").arg(window.to_string()).arg(&out).status().is_ok_and(|s| s.success());
+    log(&format!("{label} screenshot {} ok={ok}", out.display()));
+}
+
 /// Scripted playback check for `GLIDE_GUI_PLAYTEST=<package>`
 /// (scripts/selftest.sh): open the project and play it through the
 /// speakers (while the script records what the Mac plays), checking that
@@ -248,9 +258,7 @@ impl App {
                 let size = w.window.inner_size();
                 log(&format!("area picker open {}x{} px, {} displays covered", size.width, size.height, self.overlays.len()));
                 if let (Some(dir), Some(num)) = (std::env::var_os("GLIDE_SELFTEST_SHOTS"), macos::window_number(&w.window)) {
-                    let out = PathBuf::from(dir).join("area-picker.png");
-                    let ok = std::process::Command::new("screencapture").args(["-x", "-o", "-l", &num.to_string()]).arg(&out).status().is_ok_and(|s| s.success());
-                    log(&format!("area picker screenshot {} ok={ok}", out.display()));
+                    screenshot(num, PathBuf::from(dir).join("area-picker.png"), "area picker", true);
                 }
                 st.phase = 11;
                 st.at = Instant::now();
@@ -286,8 +294,7 @@ impl App {
                     for o in &self.overlays {
                         let Some(num) = macos::window_number(&o.window) else { continue };
                         let out = PathBuf::from(&dir).join(format!("window-picker-{}.png", o.display));
-                        let ok = std::process::Command::new("screencapture").args(["-x", "-o", "-l", &num.to_string()]).arg(&out).status().is_ok_and(|s| s.success());
-                        log(&format!("window picker screenshot {} ok={ok}", out.display()));
+                        screenshot(num, out, "window picker", true);
                     }
                 }
                 st.phase = 13;
@@ -331,9 +338,7 @@ impl App {
                         let at = self.bar.as_ref().map(|b| (b.origin().x.round(), b.origin().y.round()));
                         log(&format!("recording bar={bar:?} origin={at:?} elapsed={:.1}s live_preview_running={live}", r.elapsed()));
                         if let (Some(dir), Some((num, _))) = (std::env::var_os("GLIDE_SELFTEST_SHOTS"), bar) {
-                            let out = PathBuf::from(dir).join("record-bar.png");
-                            let ok = std::process::Command::new("screencapture").args(["-x", "-l", &num.to_string()]).arg(&out).status().is_ok_and(|s| s.success());
-                            log(&format!("recording bar screenshot {} ok={ok}", out.display()));
+                            screenshot(num, PathBuf::from(dir).join("record-bar.png"), "recording bar", false);
                         }
                         if bar.is_none_or(|(_, draggable)| !draggable) {
                             fail("recording bar missing or not draggable".into());
