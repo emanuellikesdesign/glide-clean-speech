@@ -188,6 +188,14 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         || crate::engine::geom::v2(960.0, 600.0),
         |ed| crate::engine::geom::v2(ed.rec.meta.screen.width as f64, ed.rec.meta.screen.height as f64),
     );
+    // "gesture-<button>-<frame>" hovers rail button `button` and saves one
+    // frame of its icon gesture: frame 3 is early, 4 midway and 5 late. The
+    // first two frames run without a pointer, to locate the button.
+    let gesture = shot.menu.as_deref().and_then(|m| {
+        let mut parts = m.strip_prefix("gesture-")?.split('-');
+        Some((parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?))
+    });
+    let mut gesture_y = None;
     let mut last = None;
     for i in 0..8 {
         let mut input = egui::RawInput {
@@ -201,6 +209,14 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             let x = w - theme::PANEL_W - super::rail::WIDTH / 2.;
             let y = theme::TOOLBAR_H + super::rail::WIDTH / 2. + 4. * 38.;
             input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+        // The gesture clock starts when the pointer arrives (0.48 s gesture).
+        if gesture.is_some() && i >= 2 {
+            input.time = Some([0.0, 0.1, 0.24, 0.4, 0.5, 0.6][usize::min(i - 2, 5)]);
+            if let Some(y) = gesture_y {
+                let x = w - theme::PANEL_W - super::rail::WIDTH / 2.;
+                input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            }
         }
         if shot.menu.as_deref() == Some("hover-loop") {
             // Loop is the third transport tool, after Play and From the beginning.
@@ -273,8 +289,18 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                             "far" => crate::project::model::Shadow { angle: 315.0, distance: 100.0, blur: 30.0, ..Default::default() },
                             _ => crate::project::model::Shadow::default(),
                         };
+                        // The camera's shape, size and border as the editor shows them.
+                        let camera = (state == "camera").then(|| crate::project::model::CameraStyle {
+                            shape: crate::project::model::CameraShape::Squircle,
+                            roundness: 0.5,
+                            size: 0.47,
+                            width: 1.4,
+                            height: 0.51,
+                            border: 6.0,
+                            ..Default::default()
+                        });
                         super::widgets::divided_section(ui, "Shadow", |ui| {
-                            super::shadow::controls(ui, &mut shadow);
+                            super::shadow::controls_for(ui, &mut shadow, camera);
                         });
                     });
             } else if let Some(state) = shot.crop_box.as_deref() {
@@ -329,12 +355,28 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             }
         });
 
+        if gesture.is_some() && i == 1 {
+            // The rail's highlight sits on the selected tab; buttons above and
+            // below it follow at the 36 pt button plus 2 pt spacing pitch.
+            let rail_x = w - theme::PANEL_W - super::rail::WIDTH / 2.;
+            let selected = editor.as_ref().map_or(0, |ed| super::editor::Tab::ALL.iter().position(|(tab, _)| *tab == ed.tab).unwrap_or(0));
+            gesture_y = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if r.rect.size() == egui::vec2(36., 36.) && (r.rect.center().x - rail_x).abs() < 6.0 => {
+                    Some(r.rect.top() - selected as f32 * 38. + 18. + gesture.unwrap().0 as f32 * 38.)
+                }
+                _ => None,
+            });
+        }
+
         for (id, deltas) in &out.textures_delta.set {
             for d in deltas {
                 renderer.update_texture(&gpu.device, &gpu.queue, *id, d);
             }
         }
         out.textures_delta.clear();
+        if gesture.is_some_and(|(_, frame)| frame != i) {
+            continue;
+        }
         last = Some(out);
     }
     let out = last.unwrap();

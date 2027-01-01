@@ -636,3 +636,14 @@ fn voiceover_drag_uses_playback_time_across_cuts_and_speed_changes() {
 fn overlapping_ranges_get_separate_lanes() {
     assert_eq!(super::lanes(&[(0.0, 5.0), (1.0, 2.0), (5.0, 6.0), (1.5, 7.0)]), vec![0, 1, 0, 2]);
 }
+
+#[test]
+fn dense_speech_targets_stay_disjoint_and_reachable_at_both_edges() {
+    let row = Rect::from_min_size(pos2(40., 0.), vec2(300., TRACK_H));
+    for marks in [vec![40., 40., 42., 100., 338., 340., 340.], vec![340.; 100]] {
+        let cells = speech_cells(row, &marks);
+        assert_eq!(cells.len(), marks.len());
+        assert!(cells.iter().all(|c| c.is_positive() && row.contains_rect(*c)));
+        assert!(cells.windows(2).all(|w| w[0].right() <= w[1].left()));
+    }
+}

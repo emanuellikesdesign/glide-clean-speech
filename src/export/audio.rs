@@ -322,7 +322,7 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
             }
             any = true;
         }
-        for vo in &project.timeline.voiceovers {
+        for vo in project.timeline.voiceovers.iter().filter(|_| !style.mute_voiceovers) {
             let Some(mut buf) = crate::media::read_audio(&rd.join(&vo.file), 0).ok().filter(|b| !b.is_empty()) else { continue };
             if style.enhance_mic {
                 buf = cleaned(dir, &vo.file, 0, buf);
@@ -365,7 +365,9 @@ pub fn mix_unmastered(project: &Project, rec: &Recording, dir: Option<&Path>, ma
         o[0] += v[0];
         o[1] += v[1];
     }
-    if let Some(music) = style.music.as_ref().and_then(|p| crate::media::read_audio(Path::new(p), 0).ok()).filter(|m| !m.is_empty()) {
+    if !style.mute_music
+        && let Some(music) = style.music.as_ref().and_then(|p| crate::media::read_audio(Path::new(p), 0).ok()).filter(|m| !m.is_empty())
+    {
         let g = style.music_volume as f32;
         // Fade the music out over the last second.
         let n = out.len();

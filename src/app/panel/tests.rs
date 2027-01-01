@@ -169,6 +169,34 @@ fn camera_custom_edits_both_dimensions_and_paints_one_selected_tab() {
 }
 
 #[test]
+fn free_position_snaps_and_holds_at_edge_midpoints() {
+    let ctx = Context::default();
+    theme::apply(&ctx);
+    let (mut x, mut y) = (0.2, 0.3);
+    let mut render = |events| {
+        frame(&ctx, events, |ui| {
+            begin(ui);
+            coordinates(ui, &mut x, &mut y, false);
+        });
+        (x, y)
+    };
+    let start = pos2(70., 45.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+    };
+    render(vec![]);
+    render(vec![Event::PointerMoved(start), button(start, true)]);
+    let top = pos2(WIDTH / 2., 18.);
+    for delta in [5., 8., 6.] {
+        assert_eq!(render(vec![Event::PointerMoved(top + vec2(delta, delta))]), (0.5, 0.));
+    }
+    assert!(render(vec![Event::PointerMoved(top + vec2(14., 0.))]).0 > 0.5);
+    let corner = pos2(WIDTH - 20., 19.);
+    assert_eq!(render(vec![Event::PointerMoved(corner)]), (1., 0.));
+    assert_eq!(render(vec![button(corner, false)]), (1., 0.));
+}
+
+#[test]
 fn nine_anchors_and_slider_endpoints() {
     let ctx = Context::default();
     theme::apply(&ctx);

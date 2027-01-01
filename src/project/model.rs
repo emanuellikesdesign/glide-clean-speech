@@ -387,7 +387,7 @@ pub struct CaptionStyle {
 
 impl Default for CaptionStyle {
     fn default() -> Self {
-        CaptionStyle { show: true, size: 1.0 }
+        CaptionStyle { show: false, size: 1.0 }
     }
 }
 
@@ -397,6 +397,8 @@ pub struct AudioStyle {
     pub volume: f64,
     pub mute_mic: bool,
     pub mute_system: bool,
+    pub mute_voiceovers: bool,
+    pub mute_music: bool,
     /// Gentle denoise + level for the microphone track.
     pub enhance_mic: bool,
     /// Pitch for microphone and voice-over tracks, in semitones (-3..3).
@@ -419,6 +421,8 @@ impl Default for AudioStyle {
             volume: 1.0,
             mute_mic: false,
             mute_system: false,
+            mute_voiceovers: false,
+            mute_music: false,
             enhance_mic: true,
             voice_pitch: 0.0,
             voice_warmth: 0.0,

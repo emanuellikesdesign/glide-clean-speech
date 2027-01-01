@@ -166,6 +166,11 @@ pub fn menu_icon_item_enabled(ui: &mut Ui, label: &str, icon: Icon, enabled: boo
     text_button(ui, label, Some(icon), false, enabled, menu_size(ui), TextButtonKind::MenuIcon)
 }
 
+/// A selectable menu row with a leading texture, such as a window's app icon.
+pub fn menu_texture_item(ui: &mut Ui, label: &str, texture: &egui::TextureHandle, selected: bool) -> Response {
+    text_button_leading(ui, label, Some(Leading::Texture(texture.clone())), selected, true, menu_size(ui), TextButtonKind::MenuIcon)
+}
+
 /// A menu row which opens another menu, with a Chunk trailing chevron.
 pub fn menu_button(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) -> Response {
     menu_button_sized(ui, label, MENU_SUB_W, add)

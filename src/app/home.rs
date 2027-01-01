@@ -230,6 +230,7 @@ pub struct WindowEntry {
 pub struct Devices {
     pub displays: Vec<(u32, String)>,
     pub windows: Vec<WindowEntry>,
+    pub window_pids: HashMap<u32, i32>,
     pub cameras: Vec<Device>,
     pub mics: Vec<Device>,
     pub ios: Vec<Device>,
@@ -238,6 +239,7 @@ pub struct Devices {
 impl Devices {
     pub fn load() -> Self {
         use crate::capture::{camera, screen};
+        let mut window_pids = HashMap::new();
         Devices {
             displays: screen::displays()
                 .map(|ds| ds.iter().enumerate().map(|(i, d)| (d.id, format!("Display {} — {}×{}", i + 1, d.points.0, d.points.1))).collect())
@@ -255,12 +257,17 @@ impl Devices {
                     ws.into_iter()
                         .zip(displays)
                         .map(|(w, display)| {
+                            // SAFETY: the owning SCWindow is retained by w.
+                            if let Some(pid) = unsafe { w.window.owningApplication().map(|app| app.processID()) } {
+                                window_pids.insert(w.id, pid);
+                            }
                             let label = if w.title.is_empty() { w.app.clone() } else { format!("{} — {}", w.app, w.title) };
                             WindowEntry { id: w.id, label, size: w.size, display }
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
+            window_pids,
             cameras: camera::cameras().into_iter().map(|d| Device { id: d.id, name: d.name }).collect(),
             mics: camera::microphones().into_iter().map(|d| Device { id: d.id, name: d.name }).collect(),
             ios: camera::ios_devices().into_iter().map(|d| Device { id: d.id, name: d.name }).collect(),
@@ -648,13 +655,16 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
         SourceKind::Window => {
             let mut windows = vec![(None, "Choose a window".to_string())];
             windows.extend(dev.windows.iter().map(|d| (Some(d.id), d.label.clone())));
-            combo(ui, "window", &mut s.window, &windows);
+            ui.push_id("window", |ui| {
+                panel::dropdown_icons(ui, "", &mut s.window, &windows, Some("window"), |ctx, id| {
+                    super::appkit_icons::window_icon(ctx, *dev.window_pids.get(&(*id)?)?)
+                });
+            });
             widgets::control_pair(ui, |cols| {
-                let size = vec2(cols[0].available_width(), theme::CONTROL_H);
-                if cols[0].add_sized(size, egui::Button::new("Select window…")).on_hover_text("Click a window on screen").clicked() {
+                if panel::action(&mut cols[0], "Select window…").on_hover_text("Click a window on screen").clicked() {
                     action = Action::SelectWindow;
                 }
-                if cols[1].add_sized(size, egui::Button::new("Refresh list")).clicked() {
+                if panel::action(&mut cols[1], "Refresh list").clicked() {
                     *dev = Devices::load();
                 }
             });
@@ -1488,8 +1498,13 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
     let painter = ui.painter_at(frame);
     let settings = style.shadow_settings;
     if style.shadow && settings.intensity > 0.0 {
-        let r = if n > 0.0 { bubble.width().min(bubble.height()) * 0.3 } else { radius };
-        painter.add(preview_shadow(settings, frame.height() as f64).as_shape(bubble, CornerRadius::same(r.min(255.0) as u8)));
+        let shadow = preview_shadow(settings, frame.height() as f64);
+        if n > 0. || radius > 255. {
+            let offset = vec2(shadow.offset[0] as f32, shadow.offset[1] as f32);
+            super::shadow::camera_silhouette(&painter, bubble.translate(offset), style, shadow.blur as f32, shadow.color.a() as f32 / 255.);
+        } else {
+            painter.add(shadow.as_shape(bubble, CornerRadius::same(radius as u8)));
+        }
     }
     let bw = style.border_px(frame.height() as f64, bubble.width().min(bubble.height()) as f64) as f32;
     if bw > 0.0 {

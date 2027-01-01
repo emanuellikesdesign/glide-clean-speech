@@ -631,10 +631,12 @@ impl Renderer {
                         d.shape = r4(shape);
                         d.color = [0.0, 0.0, 0.0, (intensity * cam.alpha) as f32];
                         d.p0[0] = cam.radius as f32;
+                        d.p0[2] = cam.squircle as f32;
                         d.p2[0] = sigma as f32;
                         main.push((d, TexId::Dummy));
                     } else {
-                        let d = shadow_draw(s, cam.rect, cam.radius, k, cam.alpha, size);
+                        let mut d = shadow_draw(s, cam.rect, cam.radius, k, cam.alpha, size);
+                        d.p0[2] = cam.squircle as f32;
                         main.push((d, TexId::Dummy));
                     }
                 }

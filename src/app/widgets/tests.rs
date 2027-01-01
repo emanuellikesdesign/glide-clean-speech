@@ -1722,9 +1722,16 @@ fn color_hex_edits_rgb_and_alpha_and_preserves_invalid_drafts() {
     assert_eq!(color.0, [0xab, 0xcd, 0xef, 0]);
     for _ in 0..120 { render(&mut color, vec![]); }
     let transparent = render(&mut color, vec![]);
+    // Half the swatch shows the solid color; the other half shows it over a
+    // checkerboard, so a fully transparent color leaves the grays untouched.
+    let tiles = |gray| transparent.shapes.iter().filter(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(r) if r.rect.size() == vec2(4.0, 4.0) && r.fill == Color32::from_gray(gray)
+    )).count();
+    assert_eq!(tiles(245), 4, "missing light checkerboard tiles");
+    assert_eq!(tiles(173), 4, "missing dark checkerboard tiles");
     assert!(transparent.shapes.iter().any(|shape| matches!(&shape.shape,
-        egui::Shape::Rect(r) if r.rect.size() == vec2(8.0, 8.0) && r.fill == Color32::from_gray(150)
-    )), "missing transparency checkerboard");
+        egui::Shape::Rect(r) if r.rect.size() == vec2(8.0, 16.0) && r.fill == Color32::from_rgb(0xab, 0xcd, 0xef)
+    )), "missing solid half");
 }
 
 #[test]
