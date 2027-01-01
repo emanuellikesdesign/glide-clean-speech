@@ -271,7 +271,7 @@ mod tests {
             &shape.shape,
             egui::Shape::Rect(rect)
                 if rect.corner_radius == CornerRadius::same(4)
-                    && (rect.rect.size() - vec2(272.0, 168.0)).length() < 0.1
+                    && (rect.rect.size() - vec2(272.0, super::super::shadow::PAD_HEIGHT - 8.)).length() < 0.1
         )), "missing rounded crop surface");
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape,
@@ -296,8 +296,7 @@ mod tests {
             crop_box_model(ui, v2(960.0, 600.0), &mut crop);
             end = ui.cursor().top();
         });
-        // 30 pt heading row + 8 pt above the card + 176 pt card + 8 pt below.
-        assert!((end - 222.0).abs() < 0.01, "component ended at {end}");
+        assert!((end - 46. - super::super::shadow::PAD_HEIGHT).abs() < 0.1, "component ended at {end}");
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "Source · 960 × 600"
@@ -1192,7 +1191,7 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         (1.0 - crop.x - crop.w) * 100.0,
         (1.0 - crop.y - crop.h) * 100.0,
     );
-    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
+    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::shadow::PAD_HEIGHT), Sense::hover());
     // Nested radii stay concentric: 8 pt outside, 4 pt after this moat.
     let canvas = outer.shrink(4.0);
     // Preserve a readable center even when both opposing edges are at 45%.

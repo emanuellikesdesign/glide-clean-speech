@@ -243,8 +243,12 @@ impl Icon {
 
     /// Paint the icon stretched to `rect`.
     pub fn paint_rect(self, ui: &Ui, rect: Rect, tint: Color32) {
+        self.paint_part(ui, rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), tint);
+    }
+
+    pub(super) fn paint_part(self, ui: &Ui, rect: Rect, uv: Rect, tint: Color32) {
         let tex = self.texture(ui.ctx());
-        ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        ui.painter().image(tex.id(), rect, uv, tint);
     }
 
     /// Paint the icon rotated clockwise by `angle` radians around `center`.

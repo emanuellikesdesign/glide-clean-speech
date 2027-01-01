@@ -1548,26 +1548,28 @@ pub fn start_view(
             });
         });
 
-    egui::Panel::right("start-sidebar")
-        .exact_size(SIDEBAR_W)
-        .resizable(false)
-        .frame(egui::Frame::new().fill(p.sidebar).inner_margin(widgets::inspector_margin(0)))
-        .show(ui, |ui| {
-            widgets::set_slider_background(ui, p.sidebar);
-            widgets::inspector_scroll_style(ui);
-            super::motion::tab_content(ui, egui::Id::new(*show_script));
-            let area = egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false);
-            widgets::scroll_with_fades_on(ui, area, false, p.sidebar, |ui, _| {
-                widgets::inspector_content(ui);
-                if *show_script {
-                    ui.add_space(f32::from(theme::PANEL_INSET));
-                    chrome.script_panel(ui);
-                    return;
-                }
-                let a = record_settings(ui, chrome.settings, chrome.devices, permission_note);
-                chrome.set(a);
+    if !super::rail::setup_hidden(ui) {
+        egui::Panel::right("start-sidebar")
+            .exact_size(SIDEBAR_W)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(p.sidebar).inner_margin(widgets::inspector_margin(0)))
+            .show(ui, |ui| {
+                widgets::set_slider_background(ui, p.sidebar);
+                widgets::inspector_scroll_style(ui);
+                super::motion::tab_content(ui, egui::Id::new(*show_script));
+                let area = egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false);
+                widgets::scroll_with_fades_on(ui, area, false, p.sidebar, |ui, _| {
+                    widgets::inspector_content(ui);
+                    if *show_script {
+                        ui.add_space(f32::from(theme::PANEL_INSET));
+                        chrome.script_panel(ui);
+                        return;
+                    }
+                    let a = record_settings(ui, chrome.settings, chrome.devices, permission_note);
+                    chrome.set(a);
+                });
             });
-        });
+    }
 
     egui::Panel::bottom("start-controls")
         .exact_size(80.)
@@ -2184,7 +2186,7 @@ mod tests {
                 let half = theme::TOOLBAR_BUTTON / 2.0;
                 let back = icon_rect(widgets::Icon::AngleLeft).center();
                 let back_right = back.x + half;
-                let title_left = title.1.x - 8.0;
+                let title_left = title.1.x - 12.0;
                 let title_chevron = icon_rect(widgets::Icon::AngleDown);
                 let title_right = title_chevron.center().x + 14.0;
                 assert_eq!(back, egui::pos2(f32::from(theme::toolbar_left()) + half, 24.));
@@ -2227,7 +2229,7 @@ mod tests {
                     "Record lost its filled control surface");
                 assert!((record_left - settings - half - 24.).abs() < 0.01);
                 assert!((export_left - record_right - 12.).abs() < 0.01);
-                assert!((width - 16. - (export.1.x + export.2.x + 16.)).abs() < 1.0);
+                assert!((width - 8. - (export.1.x + export.2.x + 16.)).abs() < 1.0);
             }
         }
         let input = |events| egui::RawInput {
@@ -2291,7 +2293,7 @@ mod tests {
         };
         let back = egui::pos2(16., 16.);
         let title = center("Product tour");
-        let title_left = texts.iter().find(|text| text.0 == "Product tour").unwrap().1.x - 8.0;
+        let title_left = texts.iter().find(|text| text.0 == "Product tour").unwrap().1.x - 12.0;
         let back_right = back.x + theme::TOOLBAR_BUTTON / 2.0;
         let divider_x = (back_right + title_left) / 2.0;
         assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -2318,9 +2320,9 @@ mod tests {
             "the open menu should not also show its tooltip");
         let (out, _) = render(vec![egui::Event::PointerMoved(egui::pos2(790.0, 590.0))]);
         let title = text_shapes(&out).into_iter().find(|t| t.0 == "Product tour").unwrap();
-        let width = title.2.x + 36.0;
+        let width = title.2.x + 40.0;
         let rect = egui::Rect::from_center_size(
-            egui::pos2(title.1.x - 8.0 + width / 2.0, title.1.y + title.2.y / 2.0),
+            egui::pos2(title.1.x - 12.0 + width / 2.0, title.1.y + title.2.y / 2.0),
             vec2(width, theme::TOOLBAR_BUTTON),
         );
         let open = out.shapes.iter().find_map(|shape| match &shape.shape {

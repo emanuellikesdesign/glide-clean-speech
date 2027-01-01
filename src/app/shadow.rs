@@ -316,7 +316,7 @@ fn stage(ui: &mut Ui, shadow: &mut Shadow) -> Response {
         egui::CursorIcon::Grab
     };
     response.on_hover_cursor(cursor).on_hover_text(
-        "Drag the handle to set angle and distance. Drag elsewhere to move the flashlight. Use the arrow keys for fine adjustments.",
+        "Drag to adjust the shadow.",
     )
 }
 

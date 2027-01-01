@@ -232,6 +232,7 @@ pub struct Prompter {
     options_btn: Retained<NSButton>,
     scroll: Retained<NSScrollView>,
     prev: Retained<NSButton>,
+    beginning: Retained<NSButton>,
     next: Retained<NSButton>,
     mic_available: bool,
     place_btn: Retained<NSButton>,
@@ -340,7 +341,7 @@ impl Prompter {
             let b = button("", tip, action, &target, frame, mtm);
             b.setImage(appkit_icons::image(icon, tip, 12.).as_deref());
             b.setImagePosition(NSCellImagePosition::ImageOnly);
-            if matches!(icon, Icon::AngleLeft | Icon::AngleRight) {
+            if matches!(icon, Icon::AngleLeft | Icon::AngleRight | Icon::SkipBackward) {
                 b.setBezelStyle(NSBezelStyle::FlexiblePush);
             } else {
                 b.setShowsBorderOnlyWhileMouseInside(true);
@@ -349,6 +350,7 @@ impl Prompter {
             bg.addSubview(&b);
             b
         };
+        let beginning = icon_button(Icon::SkipBackward, "Return to first word", sel!(resetScript:), top(204.));
         let prev = icon_button(
             Icon::AngleLeft,
             "Back 3 words",
@@ -408,7 +410,7 @@ impl Prompter {
                 rect(
                     16. + x * (col + 8.),
                     body_h / 2. + 27. - row * 38. - if row == 2. { 8. } else { 0. },
-                    col,
+                    if row == 0. { w - 32. } else { col },
                     30.,
                 ),
                 mtm,
@@ -422,7 +424,6 @@ impl Prompter {
             b
         };
         let auto_btn = option("Use manual scrolling", sel!(toggleAutoScroll:), 0., 0.);
-        option("Return to first word", sel!(resetScript:), 1., 0.);
         let place_btn = option(&move_label(placement), sel!(cyclePlacement:), 0., 1.);
         option("Hide teleprompter", sel!(hidePrompter:), 1., 1.);
         let restart_btn = option("Discard and restart recording", sel!(restart:), 0., 2.);
@@ -499,12 +500,7 @@ impl Prompter {
             timer.setStringValue(&ns("Preview · Not recording"));
             prev.setFrame(top(80.));
             next.setFrame(top(46.));
-            icon_button(
-                Icon::ArrowRotateLeft,
-                "Return to first word",
-                sel!(resetScript:),
-                rect(w - 116., ctrl_y + 6., 18., 18.),
-            );
+            beginning.setFrame(top(114.));
             let close = button(
                 "Close",
                 "Close teleprompter preview",
@@ -529,6 +525,7 @@ impl Prompter {
             options_btn,
             scroll: scroll_view,
             prev,
+            beginning,
             next,
             mic_available: true,
             place_btn,
@@ -650,6 +647,7 @@ impl Prompter {
         self.options.setHidden(!open);
         self.scroll.setHidden(open);
         self.prev.setHidden(open);
+        self.beginning.setHidden(open);
         self.next.setHidden(open);
         self.options_btn
             .setTitle(&ns(if open { "Done" } else { "Options" }));
@@ -719,6 +717,7 @@ impl Prompter {
         self.auto_btn.setTitle(&ns(tip));
         self.auto_btn.setToolTip(Some(&ns(tip)));
         self.prev.setEnabled(snap.word_index > 0);
+        self.beginning.setEnabled(snap.word_index > 0);
         self.next.setEnabled(snap.word_index + 1 < snap.total_words);
         let label = if self.options.isHidden() {
             cue(

@@ -119,7 +119,9 @@ fn title_bar(ui: &egui::Ui, id: &'static str) -> egui::Panel {
         // Draw the separator inside the bar so both vertical insets stay at 8 pt.
         .show_separator_line(false)
         .frame(egui::Frame::new().fill(theme::pal(ui).window).inner_margin(egui::Margin {
-            left: theme::toolbar_left(), right: theme::TOOLBAR_INSET, top: 0, bottom: 0,
+            left: theme::toolbar_left(),
+            right: if id == "editor-toolbar" { theme::ROW_GAP as i8 } else { theme::TOOLBAR_INSET },
+            top: 0, bottom: 0,
         }))
 }
 
