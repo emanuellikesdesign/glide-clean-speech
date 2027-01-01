@@ -234,7 +234,7 @@ mod tests {
         }
 
         let mut crop = crate::engine::geom::Rect::UNIT;
-        for _ in 0..11 { render_crop(&ctx, &mut crop, vec![]); }
+        for _ in 0..120 { render_crop(&ctx, &mut crop, vec![]); }
         let output = render_crop(&ctx, &mut crop, vec![]);
         let pos = output.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == "0%" => Some(text.pos + text.galley.size() / 2.0),

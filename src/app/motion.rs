@@ -1,34 +1,97 @@
 //! Shared interface motion. Durations come from egui's style so the system's
 //! reduced-motion preference can disable every transition in one place.
 
-use egui::{Context, Id, Rect, Sense, Ui, vec2};
+use egui::{Context, Id, Rect, Sense, Ui, pos2, vec2};
 use egui_animation::{animate_bool_eased, easing};
 
 pub const DURATION: f32 = 0.16;
 
+// Rolling-counter settings, matching the reference component defaults.
+const BOUNCE: f64 = 45.;
+const STAGGER: f64 = 0.045;
+const BLUR: f64 = 50.;
+const COLUMNS: usize = 9;
+
 #[derive(Clone, Copy)]
+struct Column {
+    pos: f64,
+    vel: f64,
+    target: i64,
+    pending: Option<(f64, i64)>,
+}
+
+#[derive(Clone)]
 struct Counter {
-    from: f64,
-    target: f64,
-    started: f64,
+    columns: [Column; COLUMNS],
+    units: i64,
+    negative: bool,
+    last_time: f64,
 }
 
 impl Counter {
-    // Limit the number of turns so a large jump settles as quickly as a small edit.
-    fn sample(self, progress: f64) -> (f64, f64, f32) {
-        let scale = [1., 10., 100.].into_iter()
-            .find(|scale| [self.from, self.target].iter().all(|v| {
-                let n: f64 = v * scale;
-                (n - n.round()).abs() < 1e-6
-            }))
-            .unwrap_or(100.);
-        let delta = (self.target - self.from) * scale;
-        let steps = delta.abs().round().clamp(1., 3.);
-        let phase = progress * steps;
-        let at = |i: f64| ((self.from * scale) + delta * i / steps).round() / scale;
-        let a = at(phase.floor());
-        let b = at(phase.floor() + 1.);
-        (a, b, easing::cubic_in_out(phase.fract() as f32))
+    fn settled(units: i64, negative: bool, now: f64) -> Self {
+        Self {
+            columns: std::array::from_fn(|i| {
+                let target = column_target(units, i);
+                Column { pos: target as f64, vel: 0., target, pending: None }
+            }),
+            units,
+            negative,
+            last_time: now,
+        }
+    }
+}
+
+fn column_target(units: i64, column: usize) -> i64 {
+    units / 10_i64.pow(column as u32)
+}
+
+fn format_units(units: i64, negative: bool) -> String {
+    let integer = units / 100;
+    let fraction = units % 100;
+    let sign = if negative && units != 0 { "-" } else { "" };
+    if fraction == 0 {
+        format!("{sign}{integer}")
+    } else if fraction % 10 == 0 {
+        format!("{sign}{integer}.{}", fraction / 10)
+    } else {
+        format!("{sign}{integer}.{fraction:02}")
+    }
+}
+
+fn raw_column(raw: &[char], index: usize, dot: Option<usize>) -> Option<usize> {
+    if !raw.get(index)?.is_ascii_digit() {
+        return None;
+    }
+    let integer_end = dot.unwrap_or(raw.len());
+    if index < integer_end {
+        Some(2 + integer_end - 1 - index)
+    } else {
+        let fraction = index - dot? - 1;
+        (fraction < 2).then_some(1 - fraction)
+    }
+}
+
+fn spring() -> (f64, f64) {
+    let tune = BOUNCE / 100.;
+    (0.08 + tune * 0.16, 0.62 + tune * 0.2)
+}
+
+fn step_column(col: &mut Column, dt: f64, stiffness: f64, decay: f64) -> bool {
+    let target = col.target as f64;
+    let gap = target - col.pos;
+    if gap.abs() > 24. {
+        col.pos += ((gap - gap.signum() * 24.) / 10.).round() * 10.;
+    }
+    col.vel += (target - col.pos) * stiffness * dt;
+    col.vel *= decay.powf(dt);
+    col.pos += col.vel * dt;
+    if (target - col.pos).abs() < 0.004 && col.vel.abs() < 0.004 {
+        col.pos = target;
+        col.vel = 0.;
+        false
+    } else {
+        true
     }
 }
 
@@ -39,31 +102,29 @@ pub fn reset_number(ui: &Ui, id: Id, unit: &str) {
 
 fn rolling_digit(
     painter: &egui::Painter, pos: egui::Pos2, ch: char, font: &egui::FontId,
-    color: egui::Color32, opacity: f32,
+    color: egui::Color32, smear: f32, clip: Rect,
 ) {
-    if opacity <= 0. { return; }
+    let painter = painter.with_clip_rect(clip);
+    if smear <= 0.15 {
+        painter.text(pos, egui::Align2::LEFT_TOP, ch, font.clone(), color);
+        return;
+    }
+    let strength = (smear / 3.).clamp(0., 1.);
     let glyph = painter.layout_no_wrap(ch.to_string(), font.clone(), color);
-    // Spread ink mainly in the direction of travel. At either end of the
-    // turn the moving glyph resolves to one sharp sample.
-    let blur = 4. * opacity * (1. - opacity);
     let draw = |dx: f32, dy: f32, weight: f32| {
-        let tint = color.gamma_multiply(opacity * weight);
+        let tint = color.gamma_multiply(weight);
         if tint.a() > 0 {
-            painter.galley_with_override_text_color(
-                pos + vec2(dx, dy) * blur, glyph.clone(), tint,
-            );
+            painter.galley_with_override_text_color(pos + vec2(dx, dy), glyph.clone(), tint);
         }
     };
-    draw(0., 0., 1. - 0.80 * blur);
+    draw(0., 0., 1. - 0.72 * strength);
     for sign in [-1., 1.] {
-        draw(0., sign, 0.16 * blur);
-        draw(0., 2. * sign, 0.08 * blur);
-        draw(sign, -0.5, 0.08 * blur);
-        draw(sign, 0.5, 0.08 * blur);
+        draw(sign * smear * 0.12, sign * smear * 0.55, 0.09 * strength);
+        draw(sign * smear * 0.18, sign * smear * 1.1, 0.03 * strength);
     }
 }
 
-/// Return the space occupied by both numbers so labels stay clear of moving digits.
+/// Return the space occupied by the target number so labels stay clear of moving digits.
 pub fn rolling_number(
     ui: &Ui, id: Id, rect: Rect, align: egui::Align2, value: f64, unit: &str,
     font: &egui::FontId,
@@ -71,77 +132,161 @@ pub fn rolling_number(
     let key = id.with(("counter", unit));
     let now = ui.input(|i| i.time);
     let duration = f64::from(ui.style().animation_time);
-    let target = (value * 100.).round() / 100.;
-    let settled = Counter { from: target, target, started: now };
-    let previous = ui.data(|d| d.get_temp::<Counter>(key));
-    let mut counter = previous.unwrap_or(settled);
-    if !target.is_finite() {
+    if !value.is_finite() {
         ui.data_mut(|d| d.remove::<Counter>(key));
         return None;
     }
-    if previous.is_none() || duration <= 0. {
-        ui.data_mut(|d| d.insert_temp(key, settled));
+    let units = (value.abs() * 100.).round().min(i64::MAX as f64) as i64;
+    let negative = value < 0. && units != 0;
+    if duration <= 0. {
+        ui.data_mut(|d| d.remove::<Counter>(key));
         return None;
     }
-    let mut t = ((now - counter.started) / duration).max(0.);
-    if counter.target != target {
-        // During a scrub, update the destination without restarting on every frame.
-        if t >= 1. || counter.from == counter.target {
-            counter = Counter { from: counter.target, ..settled };
-            t = 0.;
-        } else {
-            counter.target = target;
-        }
-        ui.data_mut(|d| d.insert_temp(key, counter));
-    } else if counter.from == target {
-        return None;
-    } else if t >= 1. {
-        ui.data_mut(|d| d.insert_temp(key, settled));
-        return None;
-    }
-    if counter.from == target { return None; }
-    ui.ctx().request_repaint();
-    let (a, b, turn) = counter.sample(t);
-    let format = |n: f64| format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_owned();
-    let old = format(a);
-    let new = format(b);
-    let decimal = |s: &str| s.find('.').unwrap_or(s.len()) as isize;
-    let shift = decimal(&old) - decimal(&new);
-    let color = super::theme::pal(ui).text;
-    let painter = ui.painter().with_clip_rect(rect);
-    let before = painter.layout_no_wrap(format!("{old}{unit}"), font.clone(), color);
-    let run = painter.layout_no_wrap(format!("{new}{unit}"), font.clone(), color);
-    let old_bounds = align.align_size_within_rect(before.size(), rect);
-    let bounds = align.align_size_within_rect(run.size(), rect);
-    let painter = painter.with_clip_rect(bounds.union(old_bounds));
-    let height = bounds.height() * if b > a { 1. } else { -1. };
-    let old_glyphs = &before.rows[0].row.glyphs;
-    for (i, glyph) in old_glyphs.iter().enumerate().take(old.len()) {
-        let j = (i as isize - shift) as usize;
-        if glyph.chr.is_ascii_digit() && !new.as_bytes().get(j).is_some_and(u8::is_ascii_digit) {
-            rolling_digit(&painter, old_bounds.min + vec2(glyph.pos.x, -turn * height),
-                glyph.chr, font, color, 1. - turn);
+
+    let raw = format_units(units, negative);
+    let raw_chars: Vec<char> = raw.chars().collect();
+    let dot = raw_chars.iter().position(|&ch| ch == '.');
+    let mut visible = [false; COLUMNS];
+    let mut columns = [None; COLUMNS];
+    for index in 0..raw_chars.len() {
+        if let Some(column) = raw_column(&raw_chars, index, dot)
+            && column < COLUMNS
+        {
+            visible[column] = true;
+            columns[index] = Some(column);
         }
     }
-    for (i, glyph) in run.rows[0].row.glyphs.iter().enumerate() {
-        let index = if i < new.len() { (i as isize + shift) as usize } else { old.len() + (i - new.len()) };
-        let end = bounds.left() + glyph.pos.x;
-        let start = old_glyphs.get(index)
-            .filter(|g| g.chr == glyph.chr || (g.chr.is_ascii_digit() && glyph.chr.is_ascii_digit()))
-            .map_or(end, |g| old_bounds.left() + g.pos.x);
-        let x = egui::lerp(start..=end, turn);
-        let pos = egui::pos2(x, bounds.top());
-        let prev = old.as_bytes().get(index).copied().map(char::from);
-        if i < new.len() && glyph.chr.is_ascii_digit() && prev != Some(glyph.chr) {
-            if let Some(ch) = prev.filter(char::is_ascii_digit) {
-                rolling_digit(&painter, pos - vec2(0., turn * height), ch, font, color, 1. - turn);
+    let mut delay = [0.; COLUMNS];
+    let mut order = 0usize;
+    for column in 0..COLUMNS {
+        if visible[column] {
+            delay[column] = order as f64 * STAGGER;
+            order += 1;
+        }
+    }
+
+    let Some(mut counter) = ui.data(|d| d.get_temp::<Counter>(key)) else {
+        ui.data_mut(|d| d.insert_temp(key, Counter::settled(units, negative, now)));
+        return None;
+    };
+
+    for column in 0..COLUMNS {
+        let col = &mut counter.columns[column];
+        if let Some((due, target)) = col.pending
+            && due <= now
+        {
+            col.target = target;
+            col.pending = None;
+        }
+    }
+
+    if counter.units != units || counter.negative != negative {
+        for column in 0..COLUMNS {
+            let desired = column_target(units, column);
+            let col = &mut counter.columns[column];
+            if !visible[column] {
+                *col = Column { pos: desired as f64, vel: 0., target: desired, pending: None };
+                continue;
             }
-            rolling_digit(&painter, pos + vec2(0., (1. - turn) * height), glyph.chr, font, color, turn);
-        } else {
-            painter.text(pos, egui::Align2::LEFT_TOP, glyph.chr, font.clone(), color);
+            if col.target == desired && col.pending.is_none() {
+                continue;
+            }
+            if let Some((due, _)) = col.pending {
+                col.pending = (desired != col.target).then_some((due, desired));
+            } else {
+                let at_rest = (col.pos - col.target as f64).abs() < 0.004
+                    && col.vel.abs() < 0.004;
+                if at_rest && delay[column] > 0. {
+                    col.pending = Some((now + delay[column], desired));
+                } else {
+                    col.target = desired;
+                }
+            }
+        }
+        counter.units = units;
+        counter.negative = negative;
+    }
+
+    let dt = ((now - counter.last_time) * 60.).clamp(0., 2.5);
+    counter.last_time = now;
+    let (stiffness, decay) = spring();
+    let mut busy = false;
+    for column in 0..COLUMNS {
+        if !visible[column] {
+            continue;
+        }
+        let col = &mut counter.columns[column];
+        if col.pending.is_some() {
+            busy = true;
+        }
+        if step_column(col, dt, stiffness, decay) {
+            busy = true;
         }
     }
-    Some(bounds.union(old_bounds))
+
+    if !busy {
+        ui.data_mut(|d| d.insert_temp(key, counter));
+        return None;
+    }
+    ui.data_mut(|d| d.insert_temp(key, counter.clone()));
+    ui.ctx().request_repaint();
+
+    let full = format!("{raw}{unit}");
+    let painter = ui.painter().with_clip_rect(rect);
+    let color = super::theme::pal(ui).text;
+    let run = painter.layout_no_wrap(full, font.clone(), color);
+    let bounds = align.align_size_within_rect(run.size(), rect);
+    let glyphs = &run.rows[0].row.glyphs;
+    let height = bounds.height();
+    let max_digit_width = ('0'..='9')
+        .map(|ch| painter.layout_no_wrap(ch.to_string(), font.clone(), color).size().x)
+        .fold(0., f32::max);
+    for (index, glyph) in glyphs.iter().enumerate() {
+        let next_x = glyphs.get(index + 1).map_or(bounds.width(), |next| next.pos.x);
+        let cell_x = bounds.left() + glyph.pos.x;
+        let cell_width = (next_x - glyph.pos.x).max(1.);
+        let column = if index < raw_chars.len() {
+            columns[index]
+        } else {
+            None
+        };
+        let Some(column) = column else {
+            painter.text(pos2(cell_x, bounds.top()), egui::Align2::LEFT_TOP,
+                glyph.chr, font.clone(), color);
+            continue;
+        };
+        let col = counter.columns[column];
+        let smear = (col.vel.abs() as f32 * 2.4).min(3.) * (BLUR as f32 / 50.);
+        let m = col.pos.rem_euclid(10.) as f32;
+        let base = m.floor();
+        let fraction = m - base;
+        let first = (base as i32).rem_euclid(10);
+        let second = (first + 1) % 10;
+        let clip_width = cell_width.max(max_digit_width) + 2.;
+        let clip = Rect::from_center_size(
+            pos2(cell_x + cell_width / 2., bounds.center().y),
+            vec2(clip_width, height),
+        ).intersect(rect);
+        let width_of = |ch: char| {
+            painter.layout_no_wrap(ch.to_string(), font.clone(), color).size().x
+        };
+        let draw_digit = |digit: i32, top: f32| {
+            let ch = char::from_digit(digit as u32, 10).unwrap();
+            let width = width_of(ch);
+            let x = if fraction < 0.001 && digit == first && ch == glyph.chr {
+                cell_x
+            } else {
+                cell_x + (cell_width - width) / 2.
+            };
+            rolling_digit(&painter, pos2(x, bounds.top() + top * height),
+                ch, font, color, smear, clip);
+        };
+        draw_digit(first, -fraction);
+        if fraction > 0.001 {
+            draw_digit(second, 1. - fraction);
+        }
+    }
+    Some(bounds)
 }
 
 fn set_reduced_motion(ctx: &Context, reduced: bool) {
@@ -510,12 +655,34 @@ mod tests {
     }
 
     #[test]
-    fn counter_steps_by_display_precision_and_caps_large_jumps() {
-        let sample = |from, target, t| Counter { from, target, started: 0. }.sample(t);
-        assert_eq!(sample(98., 100., 0.25), (98., 99., 0.5));
-        assert_eq!(sample(98., 100., 0.75), (99., 100., 0.5));
-        assert_eq!(sample(1.12, 1.10, 0.75), (1.11, 1.10, 0.5));
-        assert_eq!(sample(0., 1500., 0.5), (500., 1000., 0.5));
+    fn columns_count_and_carry_forward() {
+        assert_eq!(format_units(999, false), "9.99");
+        assert_eq!(format_units(1000, false), "10");
+        assert_eq!(format_units(50, false), "0.5");
+        assert_eq!(format_units(5, false), "0.05");
+        assert_eq!(format_units(0, true), "0");
+        for column in 0..4 {
+            assert_eq!(column_target(1000, column), column_target(999, column) + 1);
+        }
+    }
+
+    #[test]
+    fn one_spring_column_bounces_and_settles() {
+        let (stiffness, decay) = spring();
+        let mut col = Column { pos: 0., vel: 0., target: 1, pending: None };
+        let mut peak: f64 = 0.;
+        let mut frames = 0;
+        loop {
+            frames += 1;
+            let busy = step_column(&mut col, 1., stiffness, decay);
+            peak = peak.max(col.pos);
+            if !busy { break; }
+            assert!(frames < 120, "column did not settle");
+        }
+        assert!(peak > 1.05, "expected a visible bounce, peaked at {peak}");
+        assert!(frames < 60, "single step took {frames} frames");
+        assert_eq!(col.pos, 1.);
+        assert_eq!(col.vel, 0.);
     }
 
     #[test]
@@ -541,6 +708,33 @@ mod tests {
     }
 
     #[test]
+    fn carries_reach_each_column_in_turn() {
+        let ctx = Context::default();
+        crate::app::theme::apply(&ctx);
+        set_reduced_motion(&ctx, false);
+        let id = Id::new("carry");
+        let render = |time, value| {
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                rolling_number(ui, id, ui.max_rect(), egui::Align2::CENTER_CENTER,
+                    value, "%", &egui::FontId::proportional(13.));
+            });
+            ctx.data(|d| d.get_temp::<Counter>(id.with(("counter", "%")))).unwrap()
+        };
+        render(0., 9.);
+        let start = render(0.01, 10.);
+        assert_eq!(start.columns[2].target, 10);
+        assert!(start.columns[2].pos > 9. && start.columns[2].pos < 10.);
+        assert_eq!(start.columns[3].target, 0);
+        assert!(start.columns[3].pending.is_some());
+        let waiting = render(0.04, 10.);
+        assert_eq!(waiting.columns[3].target, 0);
+        assert_eq!(waiting.columns[3].pos, 0.);
+        let arrived = render(0.08, 10.);
+        assert_eq!(arrived.columns[3].target, 1);
+        assert!(arrived.columns[3].pos > 0.);
+    }
+
+    #[test]
     fn rolling_digits_blur_and_fade_without_softening_the_unit() {
         let ctx = Context::default();
         crate::app::theme::apply(&ctx);
@@ -560,8 +754,12 @@ mod tests {
             samples
         };
         render(0., 34.);
-        let start = render(0.01, 35.);
-        let mid = render(0.09, 35.);
+        let mut now = 1. / 60.;
+        let start = render(now, 35.);
+        for _ in 0..4 {
+            now += 1. / 60.;
+        }
+        let mid = render(now, 35.);
         for fixed in ["%", "3"] {
             assert_eq!(mid[fixed].len(), 1);
             let (pos, alpha) = mid[fixed][0];
@@ -574,8 +772,15 @@ mod tests {
             let alpha: u32 = samples.iter().map(|(_, a)| u32::from(*a)).sum();
             assert!(alpha > 0 && alpha < u32::from(start["4"][0].1), "missing fade on {digit}");
         }
-        assert!(!start.contains_key("5"));
-        assert!(render(0.2, 35.).is_empty());
+        let mut settled = false;
+        for _ in 0..180 {
+            now += 1. / 60.;
+            if render(now, 35.).is_empty() {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "digits did not settle");
     }
 
     #[test]
@@ -588,24 +793,48 @@ mod tests {
                 rolling_number(ui, Id::new("size"), ui.max_rect(), egui::Align2::CENTER_CENTER,
                     value, "%", &egui::FontId::proportional(13.));
             });
-            output.shapes.into_iter().filter_map(|shape| match shape.shape {
-                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
-                _ => None,
-            }).collect::<std::collections::HashMap<_, _>>()
+            let mut samples = std::collections::HashMap::<String, Vec<f32>>::new();
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    samples.entry(t.galley.text().to_owned()).or_default().push(t.pos.y);
+                }
+            }
+            samples
         };
         assert!(render(0., 34.).is_empty());
-        render(0.01, 35.);
-        let up = render(0.09, 35.);
-        assert_eq!(up["3"], up["%"]);
-        assert!(up["4"] < up["3"] && up["5"] > up["3"]);
-        assert!(render(0.20, 35.).is_empty());
-        render(0.21, 34.);
-        let down = render(0.29, 34.);
-        assert!(down["5"] > down["3"] && down["4"] < down["3"]);
+        let mut now = 1. / 60.;
+        render(now, 35.);
+        for _ in 0..4 {
+            now += 1. / 60.;
+        }
+        let up = render(now, 35.);
+        let base = up["3"][0];
+        assert!(up["4"].iter().any(|&y| y < base));
+        assert!(up["5"].iter().any(|&y| y > base));
+        let mut settled = false;
+        for _ in 0..180 {
+            now += 1. / 60.;
+            if render(now, 35.).is_empty() {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "upward roll did not settle");
+        now += 1. / 60.;
+        render(now, 34.);
+        for _ in 0..4 {
+            now += 1. / 60.;
+        }
+        let down = render(now, 34.);
+        let base = down["3"][0];
+        assert!(down["5"].iter().any(|&y| y > base));
+        assert!(down["4"].iter().any(|&y| y < base));
         set_reduced_motion(&ctx, true);
-        assert!(render(0.30, 99.).is_empty());
+        now += 1. / 60.;
+        assert!(render(now, 99.).is_empty());
         set_reduced_motion(&ctx, false);
-        assert!(render(0.31, 99.).is_empty());
+        now += 1. / 60.;
+        assert!(render(now, 99.).is_empty());
     }
 
     #[test]

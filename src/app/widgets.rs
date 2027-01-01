@@ -2729,7 +2729,7 @@ mod tests {
             key(egui::Key::Enter, true, egui::Modifiers::NONE),
             key(egui::Key::Enter, false, egui::Modifiers::NONE),
         ]);
-        for _ in 0..10 { render(&mut color, vec![]); }
+        for _ in 0..120 { render(&mut color, vec![]); }
         let restored = render(&mut color, vec![]);
         assert!(restored.shapes.iter().any(|shape| matches!(
             &shape.shape,
@@ -2747,7 +2747,7 @@ mod tests {
         render(&mut color, vec![egui::Event::PointerMoved(end)]);
         render(&mut color, vec![pointer(end, false)]);
         assert_eq!(color.0, [0xab, 0xcd, 0xef, 0]);
-        for _ in 0..10 { render(&mut color, vec![]); }
+        for _ in 0..120 { render(&mut color, vec![]); }
         let transparent = render(&mut color, vec![]);
         assert!(transparent.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(r) if r.rect.size() == vec2(8.0, 8.0) && r.fill == Color32::from_gray(150)

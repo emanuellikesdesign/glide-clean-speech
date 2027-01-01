@@ -1080,8 +1080,8 @@ mod tests {
             assert_eq!(rail.width(), width - 107. - GAP - 68.);
             for (point, expected) in [(rail.left_center(), "0%"), (rail.right_center(), "100%")] {
                 click(point + vec2(if expected == "0%" { 1. } else { -1. }, 0.), |events| { render(events); });
-                // Let the digits settle before matching the complete value string.
-                for _ in 0..10 { render(vec![]); }
+                // Let the spring digits settle before matching the complete value string.
+                for _ in 0..120 { render(vec![]); }
                 let out = render(vec![]);
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected)));
                 let thumb = out.shapes.iter().find_map(|s| match &s.shape {
