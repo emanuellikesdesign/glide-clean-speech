@@ -384,7 +384,7 @@ pub fn number_field(
         }
         let inner = rect.shrink2(vec2(8., 0.));
         if !centered {
-            widgets::field_scale(ui, rect, *v, &range, 7.);
+            widgets::field_scale(ui, id, &response, rect, *v, &range, 7.);
         }
         let bounds = if centered { rect } else { inner };
         let align = if centered { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER };
@@ -1056,10 +1056,7 @@ mod tests {
                 egui::Shape::LineSegment { points, .. } => Some(points),
                 _ => None,
             }).collect();
-            assert_eq!(marks.len(), 9);
-            for points in marks {
-                assert_eq!((points[0].y + points[1].y) / 2., input.center().y);
-            }
+            assert!(marks.is_empty(), "idle numeric field should not draw unit marks");
             assert_eq!(n, value);
         }
     }

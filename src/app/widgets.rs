@@ -1783,31 +1783,74 @@ mod tests {
     }
 
     #[test]
-    fn scrub_scale_fills_the_whole_field_and_centers_marks() {
+    fn scrub_scale_fills_the_whole_field_and_grows_marks_on_hover() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
         let input = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(136., theme::CONTROL_H));
-        let output = crate::app::test_frame(&ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, input.size())),
-            ..Default::default()
-        }, |ui| {
-            ui.set_width(input.width());
-            scrub(ui, "Width", &mut 25., 0.0..=100.0, "%");
-        });
-        let fill = output.shapes.iter().find_map(|s| match &s.shape {
+        let render = |time: f64, events| {
+            let mut output = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, input.size())),
+                time: Some(time),
+                events,
+                ..Default::default()
+            }, |ui| {
+                ui.set_width(input.width());
+                scrub(ui, "Width", &mut 25., 0.0..=100.0, "%");
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let vertical_marks = |output: &egui::FullOutput| -> Vec<f32> {
+            output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if points[0].x == points[1].x
+                        && input.x_range().contains(points[0].x)
+                        && stroke.width == 1.0 =>
+                {
+                    Some((points[0].y - points[1].y).abs())
+                }
+                _ => None,
+            }).collect()
+        };
+
+        let idle = render(0.0, vec![]);
+        let fill = idle.shapes.iter().find_map(|s| match &s.shape {
             egui::Shape::Rect(r) if r.rect == input && r.fill.a() < 255 => Some((r, s.clip_rect)),
             _ => None,
         }).unwrap();
         assert_eq!(fill.0.corner_radius, CornerRadius::same(6));
         assert_eq!(fill.1, input.with_max_x(input.left() + input.width() * 0.25));
-        let marks: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::LineSegment { points, .. } => Some(points),
-            _ => None,
-        }).collect();
-        assert_eq!(marks.len(), 9);
-        for points in marks {
-            assert_eq!((points[0].y + points[1].y) / 2., input.center().y);
+        assert!(vertical_marks(&idle).is_empty(), "idle scrub field should stay clean");
+
+        let center = input.center();
+        let start = render(0.01, vec![egui::Event::PointerMoved(center)]);
+        assert!(vertical_marks(&start).iter().all(|h| *h < 0.1), "marks should start near zero");
+        let growing_output = render(0.09, vec![]);
+        let growing = vertical_marks(&growing_output);
+        assert_eq!(growing.len(), 9);
+        assert!(growing.iter().all(|h| *h > 0.5 && *h < 4.9), "marks did not grow in between: {growing:?}");
+        let open_output = render(0.25, vec![]);
+        let open = vertical_marks(&open_output);
+        assert_eq!(open.len(), 9);
+        let center_mark = open.iter().copied().fold(0., f32::max);
+        let small = open.iter().copied().fold(f32::MAX, f32::min);
+        assert!((center_mark - 5.0).abs() < 0.01 && (small - 3.0).abs() < 0.01, "settled marks: {open:?}");
+        for output in [&idle, &start, &growing_output, &open_output] {
+            for shape in &output.shapes {
+                if let egui::Shape::LineSegment { points, .. } = &shape.shape {
+                    assert!((points[0].y + points[1].y) / 2. == input.center().y);
+                }
+            }
         }
+
+        let away = input.center() + vec2(0., input.height() + 10.);
+        render(0.26, vec![egui::Event::PointerMoved(away)]);
+        assert!(vertical_marks(&render(0.45, vec![])).is_empty(), "marks should shrink away after hover");
+
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let reduced = render(1.0, vec![egui::Event::PointerMoved(center)]);
+        assert_eq!(vertical_marks(&reduced).len(), 9, "reduced motion should show marks immediately");
     }
 
     #[test]
@@ -3264,7 +3307,15 @@ pub(super) fn scrub_hint(ui: &Ui, response: &Response, range: &std::ops::RangeIn
     }
 }
 
-pub(super) fn field_scale(ui: &Ui, rect: egui::Rect, value: f64, range: &std::ops::RangeInclusive<f64>, corner_radius: f32) {
+pub(super) fn field_scale(
+    ui: &Ui,
+    id: egui::Id,
+    response: &Response,
+    rect: egui::Rect,
+    value: f64,
+    range: &std::ops::RangeInclusive<f64>,
+    corner_radius: f32,
+) {
     let span = range.end() - range.start();
     if !value.is_finite() || !span.is_finite() || span <= 0. {
         return;
@@ -3279,9 +3330,15 @@ pub(super) fn field_scale(ui: &Ui, rect: egui::Rect, value: f64, range: &std::op
     if edge > rect.left() {
         ui.painter_at(rect.with_max_x(edge)).rect_filled(rect, corner_radius, fill);
     }
+    // The unit marks unfold on hover and leave the idle field clean.
+    let grow = super::motion::toggle(ui, id.with("scale-marks"), response.hovered() || response.dragged());
+    if grow <= 0. {
+        return;
+    }
+    let mark = mark.gamma_multiply(grow);
     for i in 1..10 {
         let x = egui::lerp(rect.x_range(), i as f32 / 10.);
-        let half_height = if i == 5 { 2.5 } else { 1.5 };
+        let half_height = if i == 5 { 2.5 } else { 1.5 } * grow;
         let y = rect.center().y;
         ui.painter().vline(x, y - half_height..=y + half_height, Stroke::new(1., mark));
     }
@@ -3541,7 +3598,7 @@ pub fn scrub(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIn
     let fill = if hovered && !editing { p.hover } else { p.control };
     painter.set(background, egui::Shape::rect_filled(rect, 6, fill));
     if !editing {
-        field_scale(ui, rect, *value, &range, 6.);
+        field_scale(ui, response.id, &response, rect, *value, &range, 6.);
         let number = format!("{value:.2}");
         let number = number.trim_end_matches('0').trim_end_matches('.');
         let bounds = rolling_field(ui, response.id, rect, *value, unit, format!("{number}{unit}"));
