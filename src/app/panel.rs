@@ -117,9 +117,10 @@ pub fn switch(ui: &mut Ui, title: &str, value: &mut bool, bold: bool) -> Respons
         response.mark_changed();
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, title));
-    label(ui, row.with_max_x(row.right() - 42.), title, bold);
-    let pill = Rect::from_center_size(row.right_center() - vec2(18., 0.), vec2(34., 20.));
     let t = super::motion::toggle(ui, response.id, *value);
+    let center = row.right_center() - vec2(widgets::SWITCH_WIDTH / 2. + 1., 0.);
+    let (pill, knob) = widgets::switch_rects(center, t);
+    label(ui, row.with_max_x(pill.left() - 7.), title, bold);
     let fill = widgets::lerp_color(Color32::from_rgb(74, 74, 77), theme::accent(), t);
     let edge = widgets::lerp_color(Color32::from_rgb(89, 89, 92), Color32::from_rgb(255, 221, 68), t);
     let thumb = widgets::lerp_color(Color32::WHITE, Color32::from_rgb(33, 28, 9), t);
@@ -127,8 +128,7 @@ pub fn switch(ui: &mut Ui, title: &str, value: &mut bool, bold: bool) -> Respons
     if response.hovered() {
         ui.painter().rect_filled(pill, 10, pal(ui).hover);
     }
-    let thumb_x = egui::lerp(pill.left() + 10.0..=pill.right() - 10.0, t);
-    ui.painter().circle_filled(pos2(thumb_x, pill.center().y), 8., thumb);
+    ui.painter().rect_filled(knob, 8, thumb);
     focus(ui, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

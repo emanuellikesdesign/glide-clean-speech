@@ -890,16 +890,26 @@ fn slider_impl(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeIncl
     changed
 }
 
-/// Keep the track compact while giving the switch a full-height target.
+pub(super) const SWITCH_WIDTH: f32 = 44.;
+
+pub(super) fn switch_rects(center: egui::Pos2, t: f32) -> (egui::Rect, egui::Rect) {
+    let track = egui::Rect::from_center_size(center, vec2(SWITCH_WIDTH, 20.));
+    let inner = track.shrink(2.);
+    let x = egui::lerp(inner.left()..=inner.right() - 26., t);
+    let thumb = egui::Rect::from_min_size(egui::pos2(x, inner.top()), vec2(26., inner.height()));
+    (track, thumb)
+}
+
+/// Give the switch a full-height target.
 pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
-    let (target, mut resp) = ui.allocate_exact_size(vec2(36.0, theme::CONTROL_H), Sense::click());
-    let rect = egui::Rect::from_center_size(target.center(), vec2(34.0, 20.0));
+    let (target, mut resp) = ui.allocate_exact_size(vec2(SWITCH_WIDTH + 2., theme::CONTROL_H), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label));
     let t = super::motion::toggle(ui, resp.id, *on);
+    let (rect, thumb) = switch_rects(target.center(), t);
     let p = pal(ui);
     let off = if ui.visuals().dark_mode { Color32::from_rgb(0x4a, 0x4a, 0x4d) } else { Color32::from_rgb(0xd9, 0xd9, 0xdc) };
     let bg = lerp_color(off, theme::accent(), t);
@@ -909,8 +919,8 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     if resp.has_focus() {
         ui.painter().rect_stroke(rect.expand(2.0), 12, Stroke::new(1.5, p.text), egui::StrokeKind::Outside);
     }
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
-    ui.painter().circle(egui::pos2(x, rect.center().y), 8.0, lerp_color(Color32::WHITE, theme::ON_YELLOW, t), Stroke::new(0.5, p.control_border));
+    ui.painter().rect(thumb, 8, lerp_color(Color32::WHITE, theme::ON_YELLOW, t),
+        Stroke::new(0.5, p.control_border), egui::StrokeKind::Inside);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
