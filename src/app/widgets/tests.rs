@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn percentage_edits_only_commit_when_the_control_changes() {
+    let original = 1.0 / 7.0;
+    let mut value = original;
+    assert!(!edit_percent(&mut value, |pct| {
+        assert_eq!(*pct, original * 100.);
+        *pct = pct.round();
+        false
+    }));
+    assert_eq!(value, original);
+    assert!(edit_percent(&mut value, |pct| {
+        *pct = 125.5;
+        true
+    }));
+    assert_eq!(value, 1.255);
+}
+
+#[test]
+fn number_labels_keep_integer_zeroes_and_trim_fractional_zeroes() {
+    for (value, label) in [(100., "100"), (0., "0"), (0.05, "0.05"), (-1.2, "-1.2"), (9.999, "10")] {
+        assert_eq!(format_number(value), label);
+    }
+}
+
+#[test]
 fn scroll_fade_tracks_the_rendered_offset() {
     let ctx = egui::Context::default();
     let frame = |jump| {

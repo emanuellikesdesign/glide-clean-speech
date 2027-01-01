@@ -372,8 +372,7 @@ pub fn number_field(
             }
         }
         numeric_access(ui, &response, v, &range, step, name);
-        let n = format!("{:.2}", *v);
-        let raw = n.trim_end_matches('0').trim_end_matches('.');
+        let raw = widgets::format_number(*v);
         if response.clicked() {
             use egui::text::{CCursor, CCursorRange};
             ui.data_mut(|d| d.insert_temp(edit_id, (*v, raw.to_owned(), raw.to_owned())));
@@ -507,13 +506,7 @@ pub fn pad(ui: &Ui, rect: Rect) {
 }
 
 pub(super) fn percent(ui: &mut Ui, rect: Rect, title: &str, v: &mut f64, range: RangeInclusive<f64>, step: f64) -> bool {
-    let mut n = *v * 100.;
-    if number(ui, rect, title, &mut n, range, step, "%") {
-        *v = n / 100.;
-        true
-    } else {
-        false
-    }
+    widgets::edit_percent(v, |pct| number(ui, rect, title, pct, range, step, "%"))
 }
 
 pub fn position(ui: &mut Ui, x: &mut f64, y: &mut f64, anchors_only: bool) -> bool {

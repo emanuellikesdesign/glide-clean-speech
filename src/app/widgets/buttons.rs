@@ -1,0 +1,359 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TextButtonKind {
+    Flat,
+    Quiet,
+    Menu,
+    MenuControl,
+    MenuIcon,
+    IconText,
+    Toggle,
+}
+
+fn allocate_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> (egui::Rect, Response) {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    (rect, hand(response, enabled))
+}
+
+fn toolbar_fill(ui: &Ui, response: &Response, enabled: bool, selected: bool) -> Color32 {
+    let p = pal(ui);
+    let selection = motion::toggle(ui, response.id.with("selection"), selected && enabled);
+    let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
+    let resting = lerp_color(Color32::TRANSPARENT, p.hover, hover);
+    if response.is_pointer_button_down_on() { p.pressed } else { lerp_color(resting, p.pressed, selection) }
+}
+
+/// Hover and selection change paint without changing the hit area.
+pub(super) fn text_button(
+    ui: &mut Ui, label: &str, icon: Option<Icon>, selected: bool, enabled: bool,
+    size: egui::Vec2, kind: TextButtonKind,
+) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let (rect, response) = allocate_button(ui, size, enabled);
+    // Popup state controls the arrow independently of the button's fill.
+    let disclosure_open = selected != response.clicked();
+    let selected = selected && !matches!(icon, Some(Icon::AngleDown));
+    if kind != TextButtonKind::MenuControl {
+        response.widget_info(|| match kind {
+            TextButtonKind::Toggle => egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, selected, label),
+            TextButtonKind::IconText | TextButtonKind::Quiet | TextButtonKind::MenuIcon => {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
+            }
+            TextButtonKind::MenuControl => unreachable!(),
+            _ => egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, label),
+        });
+    }
+    let p = pal(ui);
+    let menu = matches!(kind, TextButtonKind::Menu | TextButtonKind::MenuControl | TextButtonKind::MenuIcon);
+    let leading_icon = matches!(kind, TextButtonKind::IconText | TextButtonKind::Toggle | TextButtonKind::MenuIcon);
+    let selection = motion::toggle(ui, response.id.with("selection"), selected && enabled);
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
+    let resting_fill = if pressed {
+        p.pressed
+    } else {
+        lerp_color(Color32::TRANSPARENT, p.hover, hover)
+    };
+    let selected_fill = if menu || kind == TextButtonKind::Toggle { p.pressed } else { theme::accent() };
+    let fill = if enabled { lerp_color(resting_fill, selected_fill, selection) } else { Color32::TRANSPARENT };
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    let resting_color = if !enabled && menu {
+        p.secondary
+    } else if !enabled {
+        p.tertiary
+    } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
+        lerp_color(p.secondary, p.text, hover)
+    } else {
+        p.text
+    };
+    let selected_color = if !enabled {
+        resting_color
+    } else if selected && kind == TextButtonKind::Toggle {
+        p.text
+    } else if selected && !menu {
+        theme::ON_YELLOW
+    } else {
+        resting_color
+    };
+    let color = lerp_color(resting_color, selected_color, selection);
+    let icon_room = if leading_icon {
+        0.0
+    } else if icon.is_some() || menu {
+        20.0
+    } else {
+        0.0
+    };
+    let left = rect.left() + 8.0 + if leading_icon { 20.0 } else { 0.0 };
+    let max_width = (rect.right() - 8.0 - icon_room - left).max(0.0);
+    let mut job = theme::singleline_job(theme::TypeRole::Button, label, color);
+    job.wrap.max_width = max_width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let at = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+    if let Some(icon) = icon {
+        let center = if leading_icon {
+            egui::pos2(rect.left() + 16.0, rect.center().y)
+        } else {
+            egui::pos2(rect.right() - 16.0, rect.center().y)
+        };
+        let size = if matches!(icon, Icon::AngleDown | Icon::AngleRight) { 12.0 } else { 16.0 };
+        if matches!(icon, Icon::AngleDown) {
+            chevron(ui, center, size, color, disclosure_open);
+        } else {
+            icon.paint(ui, center, size, color);
+        }
+    } else if kind == TextButtonKind::Menu && selection > 0.0 {
+        Icon::Checkmark.paint(
+            ui,
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            8.0 + 4.0 * selection,
+            p.accent_text.linear_multiply(selection),
+        );
+    }
+    response
+}
+
+fn label_width_for_role(ui: &Ui, label: &str, role: theme::TypeRole) -> f32 {
+    ui.painter()
+        .layout_no_wrap(label.to_owned(), role.font(), pal(ui).text)
+        .size()
+        .x
+}
+
+pub(super) fn label_width(ui: &Ui, label: &str) -> f32 {
+    label_width_for_role(ui, label, theme::TypeRole::Button)
+}
+
+pub(in crate::app) fn button_width(ui: &Ui, label: &str, has_icon: bool) -> f32 {
+    label_width(ui, label) + 16.0 + if has_icon { 20.0 } else { 0.0 }
+}
+
+pub(super) const TOOL_PAD: f32 = 8.0;
+const TOOL_ICON_SIZE: f32 = 16.0;
+const TOOL_LABEL_X: f32 = 32.0;
+pub(super) const TOOL_CHEVRON_SIZE: f32 = 12.0;
+const TOOL_MENU_LEFT: f32 = TOOL_PAD + 4.;
+pub(super) const TOOL_MENU_CHROME: f32 = TOOL_MENU_LEFT + 28.;
+pub(super) const TOOL_MENU_MIN_WIDTH: f32 = 2.0 * TOOL_PAD + TOOL_CHEVRON_SIZE;
+
+/// Width of the toolbar button used by the timeline and the editor title bar.
+pub(in crate::app) fn tool_button_width(ui: &Ui, label: &str) -> f32 {
+    label_width(ui, label) + TOOL_LABEL_X + TOOL_PAD
+}
+
+/// Paint the shared icon-and-label content inside an existing button rect.
+pub(in crate::app) fn paint_tool_button(ui: &Ui, rect: egui::Rect, icon: Icon, label: &str, icon_tint: Option<Color32>, color: Color32) {
+    icon.paint(ui, pos2(rect.left() + TOOL_ICON_SIZE, rect.center().y), TOOL_ICON_SIZE, icon_tint.unwrap_or(color));
+    ui.painter().text(
+        pos2(rect.left() + TOOL_LABEL_X, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        theme::TypeRole::Button.font(),
+        color,
+    );
+}
+
+/// The shared toolbar action: 30 pt high, 16 pt icon at 16 pt, label at 32 pt,
+/// and 8 pt padding on the outside. `icon_tint` is used for the record dot.
+pub(in crate::app) fn tool_button(ui: &mut Ui, icon: Icon, label: &str, icon_tint: Option<Color32>) -> Response {
+    let width = tool_button_width(ui, label);
+    symbol_button(ui, label, true, vec2(width, theme::CONTROL_H), true, |ui, center, color| {
+        let rect = egui::Rect::from_center_size(center, vec2(width, theme::CONTROL_H));
+        paint_tool_button(ui, rect, icon, label, icon_tint, color);
+    })
+}
+
+/// A trailing-chevron toolbar button. Returns the response and whether the
+/// label was elided to fit `max_width`. The label yields before the chevron,
+/// and neither paint nor allocation exceeds the supplied width.
+pub(in crate::app) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32, selected: bool) -> (Response, bool) {
+    let title = |s: &str| theme::singleline_job(theme::TypeRole::Button, s, pal(ui).text);
+    let natural = ui.painter().layout_job(title(label));
+    let natural_width = natural.size().x + TOOL_MENU_CHROME;
+    let width = natural_width.min(max_width.max(0.0));
+    let elided = !label.is_empty() && natural_width > width;
+    let room = width - TOOL_MENU_CHROME;
+    let galley = if !elided {
+        Some(natural)
+    } else if room >= ui.painter().layout_job(title("…")).size().x {
+        let mut job = title(label);
+        job.wrap.max_width = room;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        Some(ui.painter().layout_job(job))
+    } else {
+        None
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, theme::TOOLBAR_BUTTON), Sense::click());
+    let response = hand(response, true);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    // Menu popups toggle after the button is painted. Derive the next state from
+    // the click so the opening and closing frames do not show stale paint.
+    let open = selected != response.clicked();
+    let p = pal(ui);
+    let fill = toolbar_fill(ui, &response, true, open);
+    // The same filled toolbar control as Record, without the split divider.
+    ui.painter().rect(rect, 8, p.control, Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 8, fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    if let Some(galley) = galley && galley.size().x <= room + 0.01 {
+        ui.painter().galley(pos2(rect.left() + TOOL_MENU_LEFT, rect.center().y - galley.size().y / 2.0), galley, p.text);
+    }
+    let chevron_size = TOOL_CHEVRON_SIZE.min(width);
+    let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
+        TOOL_PAD
+    } else {
+        ((width - chevron_size) / 2.0).max(0.0)
+    };
+    if chevron_size > 0.0 {
+        let color = if open || response.hovered() || response.is_pointer_button_down_on() {
+            p.text
+        } else {
+            p.secondary
+        };
+        chevron(
+            ui,
+            pos2(rect.right() - chevron_pad - chevron_size / 2.0, rect.center().y),
+            chevron_size,
+            color,
+            open,
+        );
+    }
+    (response, elided)
+}
+
+/// A borderless button with an optional trailing Chunk icon.
+pub fn flat_button(ui: &mut Ui, label: &str, icon: Option<Icon>, selected: bool) -> Response {
+    let width = button_width(ui, label, icon.is_some());
+    text_button(ui, label, icon, selected, true, vec2(width, theme::CONTROL_H), TextButtonKind::Flat)
+}
+
+/// Tertiary action: discoverable, but quieter than the document and primary action.
+pub fn flat_button_quiet(ui: &mut Ui, label: &str, icon: Option<Icon>, selected: bool) -> Response {
+    let width = button_width(ui, label, icon.is_some());
+    text_button(ui, label, icon, selected, true, vec2(width, theme::CONTROL_H), TextButtonKind::Quiet)
+}
+
+/// Flat button with fixed bounds, for the precisely laid out recording strip.
+pub fn flat_button_sized(ui: &mut Ui, label: &str, icon: Option<Icon>, selected: bool, size: egui::Vec2) -> Response {
+    text_button(ui, label, icon, selected, true, size, TextButtonKind::Flat)
+}
+
+/// A checked toggle keeps the same label and footprint as its unchecked state.
+pub fn icon_text_button(ui: &mut Ui, icon: Icon, label: &str, checked: Option<bool>) -> Response {
+    let width = button_width(ui, label, true);
+    let kind = if checked.is_some() { TextButtonKind::Toggle } else { TextButtonKind::IconText };
+    let selected = checked.unwrap_or(false);
+    text_button(ui, label, Some(icon), selected, true, vec2(width, theme::CONTROL_H), kind)
+}
+
+/// Primary (accent) button.
+pub fn primary(ui: &mut Ui, text: &str) -> Response {
+    primary_sized(ui, text, vec2(0., theme::CONTROL_H))
+}
+
+pub fn primary_sized(ui: &mut Ui, text: &str, size: egui::Vec2) -> Response {
+    ui.add(
+        egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, text, theme::ON_YELLOW))
+            .fill(theme::accent())
+            .stroke(Stroke::new(1., pal(ui).accent_line))
+            .corner_radius(CornerRadius::same(7))
+            .min_size(size),
+    )
+}
+
+pub(in crate::app) fn primary_tool_button_width(ui: &Ui, label: &str) -> f32 {
+    label_width_for_role(ui, label, theme::TypeRole::PrimaryButton) + 2.0 * theme::GROUP_GAP
+}
+
+/// The title bar's primary action has 16 pt horizontal padding.
+pub(in crate::app) fn primary_tool_button(ui: &mut Ui, label: &str) -> Response {
+    let width = primary_tool_button_width(ui, label);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, theme::TOOLBAR_BUTTON), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    let fill = if response.is_pointer_button_down_on() {
+        lerp_color(theme::accent(), Color32::BLACK, 0.12)
+    } else if response.hovered() {
+        lerp_color(theme::accent(), Color32::WHITE, 0.12)
+    } else {
+        theme::accent()
+    };
+    let border = if response.has_focus() { Stroke::new(2., pal(ui).text) } else { Stroke::new(1., pal(ui).accent_line) };
+    ui.painter().rect(rect, 8, fill, border, egui::StrokeKind::Inside);
+    ui.painter().text(rect.left_center() + vec2(theme::GROUP_GAP, 0.), egui::Align2::LEFT_CENTER,
+        label, theme::TypeRole::PrimaryButton.font(), theme::ON_YELLOW);
+    hand(response, ui.is_enabled())
+}
+
+/// Small borderless button painted with a Chunk interface icon.
+pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
+    let toolbar = matches!(
+        icon,
+        Icon::AngleLeft | Icon::Layers | Icon::Cog | Icon::ArrowRotateLeft | Icon::ArrowRotateRight | Icon::ArrowULeftUp | Icon::ArrowURightUp
+    );
+    let size = if toolbar { egui::Vec2::splat(theme::TOOLBAR_BUTTON) } else { vec2(26.0, 22.0) };
+    icon_button_tone(ui, icon, enabled, size, toolbar)
+}
+
+/// Icon button with explicit stable bounds, used by the compact transport.
+pub fn icon_button_sized(ui: &mut Ui, icon: Icon, enabled: bool, size: egui::Vec2) -> Response {
+    icon_button_tone(ui, icon, enabled, size, false)
+}
+
+/// Tertiary icon action with a softer idle color and a clear hover color.
+pub fn icon_button_quiet_sized(ui: &mut Ui, icon: Icon, enabled: bool, size: egui::Vec2) -> Response {
+    icon_button_tone(ui, icon, enabled, size, true)
+}
+
+fn icon_button_tone(ui: &mut Ui, icon: Icon, enabled: bool, size: egui::Vec2, quiet: bool) -> Response {
+    let name = match icon {
+        Icon::AngleLeft => "Back to recording setup",
+        Icon::Cog => "Settings",
+        Icon::Layers => "Presets",
+        Icon::ArrowRotateLeft | Icon::ArrowULeftUp => "Undo",
+        Icon::ArrowRotateRight | Icon::ArrowURightUp => "Redo",
+        _ => icon.slug(),
+    };
+    symbol_button(ui, name, enabled, size, quiet, |ui, center, color| icon.paint(ui, center, 16.0, color))
+}
+
+pub(in crate::app) fn symbol_button(ui: &mut Ui, name: &str, enabled: bool, size: egui::Vec2, quiet: bool,
+    paint: impl FnOnce(&Ui, egui::Pos2, Color32)) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let (rect, response) = allocate_button(ui, size, enabled);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    let p = pal(ui);
+    let fill = toolbar_fill(ui, &response, enabled, false);
+    if enabled && fill.a() > 0 {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    let color = if !enabled {
+        p.tertiary
+    } else if quiet && !response.hovered() {
+        p.secondary
+    } else {
+        p.text
+    };
+    paint(ui, rect.center(), color);
+    response
+}
+
+pub(in crate::app) fn hand(response: Response, enabled: bool) -> Response {
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+}
