@@ -17,7 +17,9 @@ const RULER_TOP_INSET: f32 = PIN_H + 1.;
 const DOT_Y: f32 = RULER_TOP_INSET + LABEL_H + 3.;
 const RULER_H: f32 = DOT_Y + 4.;
 const TRACK_H: f32 = 40.0;
-const GUTTER: f32 = 2. * rail::ICON_SIZE;
+/// Align icons with the panel's content edge and leave the same 16 pt margin
+/// between their artwork and the tracks.
+const GUTTER: f32 = rail::ICON_SIZE + theme::GROUP_GAP;
 const GAP: f32 = theme::DETAIL_GAP;
 const EDGE: f32 = 7.0;
 /// Row of "data may be visible" warnings above the masks (only when any).
@@ -36,8 +38,8 @@ const TRACKS: [(Icon, &str); 4] = [
 ];
 
 fn track_icon(ui: &Ui, x: f32, y: f32, icon: Icon, name: &str) {
-    let center = pos2(x + GUTTER / 2., y);
-    let bounds = Rect::from_center_size(center, vec2(GUTTER, GUTTER));
+    let center = pos2(x + rail::ICON_SIZE / 2., y);
+    let bounds = Rect::from_min_size(pos2(x, y - GUTTER / 2.), vec2(GUTTER, GUTTER));
     let response = ui.interact(bounds, ui.id().with(("timeline-track-icon", name)), Sense::hover());
     icon.paint(ui, center, rail::ICON_SIZE, pal(ui).secondary);
     super::widgets::toolbar_tooltip(ui, &response, name);
@@ -837,7 +839,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let center = pos2(GUTTER / 2., 80.);
+        let center = pos2(rail::ICON_SIZE / 2., 80.);
         let mut time = 0.;
         let mut render = |events| {
             time += 0.1;
@@ -851,8 +853,11 @@ mod tests {
 
         let output = render(vec![]);
         assert_eq!(GUTTER, 32.);
-        assert_eq!(painted_icon_rect(&output, &ctx, TRACKS[0].0),
-            Rect::from_center_size(center, vec2(rail::ICON_SIZE, rail::ICON_SIZE)));
+        let artwork = painted_icon_rect(&output, &ctx, TRACKS[0].0);
+        assert_eq!(artwork, Rect::from_center_size(center, vec2(rail::ICON_SIZE, rail::ICON_SIZE)));
+        assert_eq!(artwork.left(), 0., "icon should align with the panel content edge");
+        assert_eq!(GUTTER - artwork.right(), theme::GROUP_GAP,
+            "icon-to-track space should match the panel's left margin");
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "Clip"
         )), "track name should not be painted beside the icon");

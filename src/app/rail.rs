@@ -58,9 +58,9 @@ pub(super) const fn icon(tab: Option<Tab>) -> Icon {
         Some(Tab::Animation) => Icon::Bolt,
         Some(Tab::Audio) => Icon::VolumeHigh,
         Some(Tab::Transcript) => Icon::AlignTextJustify,
-        Some(Tab::Fillers) => Icon::Waveform,
-        Some(Tab::Shortcuts) => Icon::Keyboard,
-        Some(Tab::Teleprompter) => Icon::CardStack,
+        Some(Tab::Fillers) => Icon::CommentsSlash,
+        Some(Tab::Shortcuts) => Icon::Command,
+        Some(Tab::Teleprompter) => Icon::Indent,
     }
 }
 
@@ -148,7 +148,7 @@ mod tests {
             egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.texture_id),
             _ => None,
         }).collect();
-        let expected: std::collections::BTreeSet<_> = ["video-camera", "card-stack"].iter().map(|slug| {
+        let expected: std::collections::BTreeSet<_> = ["video-camera", "indent"].iter().map(|slug| {
             ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", *slug))))
                 .unwrap_or_else(|| panic!("rail did not load the {slug} mask")).id()
         }).collect();
@@ -168,8 +168,8 @@ mod tests {
             _ => None,
         }).collect();
         let expected: std::collections::BTreeSet<_> = [
-            "video", "camera", "volume-high", "card-stack",
-            "align-text-justify", "waveform", "cursor", "bolt", "keyboard",
+            "video", "camera", "volume-high", "indent",
+            "align-text-justify", "comments-slash", "cursor", "bolt", "command",
         ].iter().map(|slug| {
             ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", *slug))))
                 .unwrap_or_else(|| panic!("rail did not load the {slug} mask")).id()
