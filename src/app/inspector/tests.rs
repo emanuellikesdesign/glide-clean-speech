@@ -539,6 +539,22 @@ fn voice_modulation_type_dropdown_selects_presets_and_keeps_custom_pitch() {
     assert_eq!(rig.frame(vec![]).1, 1.5, "reselecting Custom changed the pitch");
 }
 
+fn card_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.rect.center().to_vec2()),
+        _ => None,
+    }).unwrap_or_else(|| panic!("missing {label} card"))
+}
+
+fn card_button(pos: egui::Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 #[test]
 fn cursor_style_cards_show_undistorted_images_and_select_each_skin() {
     let dir = std::env::temp_dir().join(format!("glide-cursor-cards-{}", std::process::id()));
@@ -580,18 +596,9 @@ fn cursor_style_cards_show_undistorted_images_and_select_each_skin() {
         ("Original", CursorSkin::System),
     ] {
         let output = render(&mut skin, vec![]);
-        let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.rect.center().to_vec2()),
-            _ => None,
-        }).unwrap_or_else(|| panic!("missing {label} card"));
-        let button = |pressed| Event::PointerButton {
-            pos,
-            pressed,
-            button: PointerButton::Primary,
-            modifiers: egui::Modifiers::NONE,
-        };
-        render(&mut skin, vec![Event::PointerMoved(pos), button(true)]);
-        render(&mut skin, vec![button(false)]);
+        let pos = card_center(&output, label);
+        render(&mut skin, vec![Event::PointerMoved(pos), card_button(pos, true)]);
+        render(&mut skin, vec![card_button(pos, false)]);
         assert_eq!(skin, expected, "{label} card did not select its skin");
     }
     drop(ed);
@@ -617,18 +624,9 @@ fn click_effect_cards_select_each_effect() {
         ("None", ClickEffect::None),
     ] {
         let output = render(&mut effect, vec![]);
-        let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.rect.center().to_vec2()),
-            _ => None,
-        }).unwrap_or_else(|| panic!("missing {label} card"));
-        let button = |pressed| Event::PointerButton {
-            pos,
-            pressed,
-            button: PointerButton::Primary,
-            modifiers: egui::Modifiers::NONE,
-        };
-        render(&mut effect, vec![Event::PointerMoved(pos), button(true)]);
-        render(&mut effect, vec![button(false)]);
+        let pos = card_center(&output, label);
+        render(&mut effect, vec![Event::PointerMoved(pos), card_button(pos, true)]);
+        render(&mut effect, vec![card_button(pos, false)]);
         assert_eq!(effect, expected, "{label} card did not select its effect");
     }
 }

@@ -127,6 +127,21 @@ fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
+fn render_position_pad(ctx: &egui::Context, point: &mut (f64, f64), events: Vec<egui::Event>) -> egui::FullOutput {
+    crate::app::test_frame(ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
+        events,
+        ..Default::default()
+    }, |ui| position_editor(ui, "Position", &mut point.0, &mut point.1, (1.0, 1.0)))
+}
+
+fn position_pad_rect(output: &egui::FullOutput) -> egui::Rect {
+    output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Rect(rect) if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01 => Some(rect.rect),
+        _ => None,
+    }).expect("position pad")
+}
+
 fn render_compact_slider(ctx: &egui::Context, value: &mut f64, track_rect: &mut egui::Rect, events: Vec<egui::Event>) -> egui::FullOutput {
     crate::app::test_frame(ctx,
         egui::RawInput {
@@ -331,14 +346,8 @@ fn toolbar_buttons_keep_quiet_hover_pressed_and_open_paint() {
     };
     let (idle, tool, menu) = render(vec![], false);
     let pos = tool.center();
-    let button = |pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
     let (hovered, hovered_tool, _) = render(vec![egui::Event::PointerMoved(pos)], false);
-    let (pressed, pressed_tool, _) = render(vec![egui::Event::PointerMoved(pos), button(true)], false);
+    let (pressed, pressed_tool, _) = render(vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)], false);
     let (open, _, open_menu) = render(vec![], true);
     assert_eq!((hovered_tool.min, hovered_tool.max), (tool.min, tool.max));
     assert_eq!((pressed_tool.min, pressed_tool.max), (tool.min, tool.max));
@@ -353,16 +362,10 @@ fn toolbar_buttons_keep_quiet_hover_pressed_and_open_paint() {
     assert_eq!(fill(&pressed, tool), Some(p.pressed));
     assert_eq!(fill(&open, menu), Some(p.pressed));
 
-    let _ = render(vec![button(false)], false);
+    let _ = render(vec![pointer_button(pos, false)], false);
     let menu_pos = menu.center();
-    let menu_click = |pressed| egui::Event::PointerButton {
-        pos: menu_pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let _ = render(vec![egui::Event::PointerMoved(menu_pos), menu_click(true)], false);
-    let (opening, _, opening_menu) = render(vec![menu_click(false)], false);
+    let _ = render(vec![egui::Event::PointerMoved(menu_pos), pointer_button(menu_pos, true)], false);
+    let (opening, _, opening_menu) = render(vec![pointer_button(menu_pos, false)], false);
     assert_eq!(fill(&opening, opening_menu), Some(p.pressed),
         "the opening release should already use open-menu paint");
 }
@@ -431,27 +434,18 @@ fn position_editor_drags_to_arbitrary_points_and_clamps_to_the_pad() {
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == label)));
     }
-    let pad = output.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Rect(rect) if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01 => Some(rect.rect),
-        _ => None,
-    }).expect("position pad");
+    let pad = position_pad_rect(&output);
     let bounds = pad.shrink(18.0);
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
     let target = bounds.lerp_inside(vec2(0.23, 0.71));
-    let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target), button(target, true)]);
-    let _ = render(&ctx, &mut point, vec![button(target, false)]);
+    let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target), pointer_button(target, true)]);
+    let _ = render(&ctx, &mut point, vec![pointer_button(target, false)]);
     assert!((point.0 - 0.23).abs() < 0.02, "x was {}", point.0);
     assert!((point.1 - 0.71).abs() < 0.02, "y was {}", point.1);
 
     let outside = egui::pos2(bounds.right() + 40.0, bounds.top() - 40.0);
-    let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target), button(target, true)]);
+    let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target), pointer_button(target, true)]);
     let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(outside)]);
-    let _ = render(&ctx, &mut point, vec![button(outside, false)]);
+    let _ = render(&ctx, &mut point, vec![pointer_button(outside, false)]);
     assert_eq!(point, (1.0, 0.0));
 }
 
@@ -587,28 +581,12 @@ fn position_pad_clicks_near_guides_align_exactly_and_drag_stays_free() {
     let ctx = egui::Context::default();
     theme::apply(&ctx);
     let mut point = (0.31, 0.37);
-    fn render(ctx: &egui::Context, point: &mut (f64, f64), events: Vec<egui::Event>) -> egui::FullOutput {
-        crate::app::test_frame(ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
-            events,
-            ..Default::default()
-        }, |ui| position_editor(ui, "Position", &mut point.0, &mut point.1, (1.0, 1.0)))
-    }
-    let output = render(&ctx, &mut point, vec![]);
-    let pad = output.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Rect(rect) if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01 => Some(rect.rect),
-        _ => None,
-    }).expect("position pad");
+    let output = render_position_pad(&ctx, &mut point, vec![]);
+    let pad = position_pad_rect(&output);
     let bounds = pad.shrink(18.0);
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
     let click = |ctx: &egui::Context, point: &mut (f64, f64), pos| {
-        let _ = render(ctx, point, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
-        let _ = render(ctx, point, vec![button(pos, false)]);
+        let _ = render_position_pad(ctx, point, vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)]);
+        let _ = render_position_pad(ctx, point, vec![pointer_button(pos, false)]);
     };
 
     let bottom_right = bounds.lerp_inside(vec2(1.0, 1.0));
@@ -624,9 +602,9 @@ fn position_pad_clicks_near_guides_align_exactly_and_drag_stays_free() {
     let top_center = bounds.lerp_inside(vec2(0.5, 0.0));
     let press = top_center + vec2(3.0, 4.0);
     let target = bounds.lerp_inside(vec2(0.27, 0.63));
-    let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(press), button(press, true)]);
-    let _ = render(&ctx, &mut point, vec![egui::Event::PointerMoved(target)]);
-    let _ = render(&ctx, &mut point, vec![button(target, false)]);
+    let _ = render_position_pad(&ctx, &mut point, vec![egui::Event::PointerMoved(press), pointer_button(press, true)]);
+    let _ = render_position_pad(&ctx, &mut point, vec![egui::Event::PointerMoved(target)]);
+    let _ = render_position_pad(&ctx, &mut point, vec![pointer_button(target, false)]);
     assert!((point.0 - 0.27).abs() < 0.02, "x was {}", point.0);
     assert!((point.1 - 0.63).abs() < 0.02, "y was {}", point.1);
 }
@@ -637,29 +615,13 @@ fn position_pad_hover_and_focus_use_shared_rings_and_keyboard_nudging() {
     theme::apply(&ctx);
     let p = theme::palette(false);
     let mut point = (0.5, 0.5);
-    fn render(ctx: &egui::Context, point: &mut (f64, f64), events: Vec<egui::Event>) -> egui::FullOutput {
-        crate::app::test_frame(ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
-            events,
-            ..Default::default()
-        }, |ui| position_editor(ui, "Position", &mut point.0, &mut point.1, (1.0, 1.0)))
-    }
-    let idle = render(&ctx, &mut point, vec![]);
-    let pad = idle.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Rect(rect) if (rect.rect.size() - vec2(96.0, 96.0)).length() < 0.01 => Some(rect.rect),
-        _ => None,
-    }).expect("position pad");
-    let hovered = render(&ctx, &mut point, vec![egui::Event::PointerMoved(pad.center())]);
+    let idle = render_position_pad(&ctx, &mut point, vec![]);
+    let pad = position_pad_rect(&idle);
+    let hovered = render_position_pad(&ctx, &mut point, vec![egui::Event::PointerMoved(pad.center())]);
     assert!(hovered.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle)
         if circle.radius == 11.0 && circle.stroke.width == 1.5 && circle.stroke.color == p.text)));
-    let button = |pressed| egui::Event::PointerButton {
-        pos: pad.center(),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let _ = render(&ctx, &mut point, vec![button(true)]);
-    let _ = render(&ctx, &mut point, vec![button(false)]);
+    let _ = render_position_pad(&ctx, &mut point, vec![pointer_button(pad.center(), true)]);
+    let _ = render_position_pad(&ctx, &mut point, vec![pointer_button(pad.center(), false)]);
     let key = |pressed| egui::Event::Key {
         key: egui::Key::ArrowLeft,
         physical_key: None,
@@ -668,8 +630,8 @@ fn position_pad_hover_and_focus_use_shared_rings_and_keyboard_nudging() {
         modifiers: egui::Modifiers::NONE,
     };
     let before = point.0;
-    let held = render(&ctx, &mut point, vec![key(true)]);
-    let _ = render(&ctx, &mut point, vec![key(false)]);
+    let held = render_position_pad(&ctx, &mut point, vec![key(true)]);
+    let _ = render_position_pad(&ctx, &mut point, vec![key(false)]);
     assert!(point.0 < before, "left arrow did not nudge the position");
     assert!(held.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
         if (rect.rect.size() - vec2(100.0, 100.0)).length() < 0.01
@@ -681,26 +643,19 @@ fn position_pad_hover_and_focus_use_shared_rings_and_keyboard_nudging() {
 fn position_pad_noop_knob_click_preserves_the_exact_model_value() {
     let ctx = egui::Context::default();
     theme::apply(&ctx);
-    fn render(ctx: &egui::Context, point: &mut (f64, f64), events: Vec<egui::Event>) -> egui::FullOutput {
-        crate::app::test_frame(ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 180.))),
-            events,
-            ..Default::default()
-        }, |ui| position_editor(ui, "Position", &mut point.0, &mut point.1, (1., 1.)))
-    }
 
     let original = (0.37, 0.41);
     let mut point = original;
-    let output = render(&ctx, &mut point, vec![]);
+    let output = render_position_pad(&ctx, &mut point, vec![]);
     let knob = output.shapes.iter().find_map(|shape| match &shape.shape {
         egui::Shape::Circle(circle) if circle.radius == Knob::RADIUS && circle.fill == theme::accent() => {
             Some(circle.center)
         }
         _ => None,
     }).expect("current position knob");
-    render(&ctx, &mut point, vec![egui::Event::PointerMoved(knob), pointer_button(knob, true)]);
-    render(&ctx, &mut point, vec![pointer_button(knob, false)]);
-    render(&ctx, &mut point, vec![]);
+    render_position_pad(&ctx, &mut point, vec![egui::Event::PointerMoved(knob), pointer_button(knob, true)]);
+    render_position_pad(&ctx, &mut point, vec![pointer_button(knob, false)]);
+    render_position_pad(&ctx, &mut point, vec![]);
     assert_eq!(point, original, "a no-op knob click wrote f32 conversion noise");
 }
 
@@ -1002,11 +957,8 @@ fn mirror_switch_changes_only_camera_orientation() {
     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
         if t.galley.text() == "Mirrored" && t.pos.y < theme::CONTROL_H)));
     let pos = egui::pos2(262., theme::CONTROL_H / 2.);
-    let button = |pressed| egui::Event::PointerButton {
-        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
-    };
-    render(vec![egui::Event::PointerMoved(pos), button(true)]);
-    render(vec![button(false)]);
+    render(vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)]);
+    render(vec![pointer_button(pos, false)]);
     assert_eq!(camera, crate::project::model::CameraStyle { mirror: !before.mirror, ..before });
 }
 
@@ -1106,15 +1058,9 @@ fn controls_keep_their_bounds_on_hover_press_and_selection() {
     };
     let idle = render_flat(vec![], false);
     let pos = idle.center();
-    let button = |pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
     let hovered = render_flat(vec![egui::Event::PointerMoved(pos)], false);
-    let pressed = render_flat(vec![egui::Event::PointerMoved(pos), button(true)], false);
-    let selected = render_flat(vec![button(false)], true);
+    let pressed = render_flat(vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)], false);
+    let selected = render_flat(vec![pointer_button(pos, false)], true);
     assert_eq!((hovered.min, hovered.max), (idle.min, idle.max));
     assert_eq!((pressed.min, pressed.max), (idle.min, idle.max));
     assert_eq!((selected.min, selected.max), (idle.min, idle.max));
@@ -1367,15 +1313,9 @@ fn loop_toggle_keeps_its_bounds() {
     };
     let idle = render(vec![], false);
     let pos = idle.center();
-    let button = |pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
     let hovered = render(vec![egui::Event::PointerMoved(pos)], false);
-    let pressed = render(vec![egui::Event::PointerMoved(pos), button(true)], false);
-    let selected = render(vec![button(false)], true);
+    let pressed = render(vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)], false);
+    let selected = render(vec![pointer_button(pos, false)], true);
     assert_eq!((hovered.min, hovered.max), (idle.min, idle.max));
     assert_eq!((pressed.min, pressed.max), (idle.min, idle.max));
     assert_eq!((selected.min, selected.max), (idle.min, idle.max));
@@ -1458,14 +1398,8 @@ fn compact_slider_uses_appkit_proportions_and_preserves_dragging() {
     )));
 
     let pos = egui::pos2(track_rect.right() - 2.0, track_rect.center().y);
-    let button = |pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
-    render_compact_slider(&ctx, &mut value, &mut track_rect, vec![egui::Event::PointerMoved(pos), button(true)]);
-    render_compact_slider(&ctx, &mut value, &mut track_rect, vec![button(false)]);
+    render_compact_slider(&ctx, &mut value, &mut track_rect, vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)]);
+    render_compact_slider(&ctx, &mut value, &mut track_rect, vec![pointer_button(pos, false)]);
     assert!(value > 0.9, "slider drag no longer updates the value: {value}");
 }
 
@@ -1476,21 +1410,15 @@ fn compact_slider_release_frame_stays_at_the_pointer() {
     let mut value = 0.25f64;
     let mut track_rect = egui::Rect::NOTHING;
     render_compact_slider(&ctx, &mut value, &mut track_rect, vec![]);
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
     let start = egui::pos2(track_rect.left() + 2.0, track_rect.center().y);
     render_compact_slider(&ctx, &mut value, &mut track_rect, vec![
         egui::Event::PointerMoved(start),
-        button(start, true),
+        pointer_button(start, true),
     ]);
     let end = egui::pos2(track_rect.right() - 2.0, track_rect.center().y);
     let output = render_compact_slider(&ctx, &mut value, &mut track_rect, vec![
         egui::Event::PointerMoved(end),
-        button(end, false),
+        pointer_button(end, false),
     ]);
     assert!(value > 0.9, "release value was {value}");
     let expected_x = track_rect.right() - theme::SLIDER_KNOB_W / 2.0;
@@ -1568,11 +1496,8 @@ fn color_field_matches_property_size_and_opens_the_full_picker() {
         }
     }
     assert_eq!(opacity, "100%");
-    let button = |pressed| egui::Event::PointerButton {
-        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
-    };
-    frame(&ctx, &mut color, vec![egui::Event::PointerMoved(pos), button(true)]);
-    frame(&ctx, &mut color, vec![button(false)]);
+    frame(&ctx, &mut color, vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)]);
+    frame(&ctx, &mut color, vec![pointer_button(pos, false)]);
     let open = frame(&ctx, &mut color, vec![]);
     for channel in ["R", "G", "B"] {
         assert!(open.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -1729,14 +1654,8 @@ fn color_hex_edits_rgb_and_alpha_and_preserves_invalid_drafts() {
         egui::Shape::Text(text) if text.galley.text() == "#ff7850" => Some(text.pos + text.galley.size() / 2.0),
         _ => None,
     }).expect("hex field");
-    let button = |pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
-    render(&mut color, vec![egui::Event::PointerMoved(pos), button(true)]);
-    render(&mut color, vec![button(false)]);
+    render(&mut color, vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)]);
+    render(&mut color, vec![pointer_button(pos, false)]);
     let replace = |text: &str| vec![
         key(egui::Key::A, true, egui::Modifiers::COMMAND),
         key(egui::Key::A, false, egui::Modifiers::COMMAND),
