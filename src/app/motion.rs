@@ -12,8 +12,9 @@ const STAGGER: f64 = 0.045;
 const BLUR: f64 = 50.;
 const COLUMNS: usize = 9;
 
-/// Unit marks take this many base durations to grow on hover; folding away takes one.
+/// Unit marks take this many base durations to grow on hover, and fewer to fold away.
 const UNFOLD: f32 = 2.;
+const FOLD: f32 = 1.5;
 
 #[derive(Clone, Copy)]
 struct Column {
@@ -311,18 +312,6 @@ pub fn toggle(ui: &Ui, id: impl egui::AsId, target: bool) -> f32 {
     animate_bool_eased(ui.ctx(), id, target, easing::cubic_in_out, ui.style().animation_time)
 }
 
-/// Unit marks are only a few points tall, so they grow over twice the base
-/// duration and slow down as they rise. Their ink reaches full strength first,
-/// because a line scaled down to nothing is too faint to see growing.
-/// Returns the height and the ink, each from 0 to 1.
-pub fn unfold(ui: &Ui, id: impl egui::AsId, target: bool) -> (f32, f32) {
-    let base = ui.style().animation_time;
-    let time = if target { base * UNFOLD } else { base };
-    let x = ui.ctx().animate_bool_with_time(Id::new(id), target, time);
-    let height = if target { easing::cubic_out(x) } else { 1. - easing::cubic_out(1. - x) };
-    (height, (x * 4.).min(1.))
-}
-
 #[derive(Clone, Copy)]
 struct ValueMotion {
     from: f32,
@@ -331,11 +320,26 @@ struct ValueMotion {
     value: f32,
 }
 
+/// Unit marks are only a few points tall, so they take longer than other
+/// transitions. They rise over twice the base duration, slowing as they go,
+/// and fold away a little faster. Returns how far they have grown, from 0 to 1.
+pub fn unfold(ui: &Ui, id: impl egui::AsId, target: bool) -> f32 {
+    let base = ui.style().animation_time;
+    let (duration, curve) = if target {
+        (base * UNFOLD, easing::cubic_out as fn(f32) -> f32)
+    } else {
+        (base * FOLD, easing::cubic_in_out as fn(f32) -> f32)
+    };
+    ease(ui, Id::new(id).with("unfold"), if target { 1. } else { 0. }, duration, curve)
+}
+
 /// Ease a scalar from its currently rendered value, including on reversal.
 pub fn value(ui: &Ui, id: impl egui::AsId, target: f32) -> f32 {
-    let id = Id::new(id).with("value-motion");
+    ease(ui, Id::new(id).with("value-motion"), target, ui.style().animation_time, easing::cubic_out)
+}
+
+fn ease(ui: &Ui, id: Id, target: f32, duration: f32, curve: fn(f32) -> f32) -> f32 {
     let ctx = ui.ctx();
-    let duration = ui.style().animation_time;
     let now = ui.input(|input| input.time);
     if duration <= 0.0 {
         set_value_id(ui, id, target);
@@ -353,7 +357,7 @@ pub fn value(ui: &Ui, id: impl egui::AsId, target: f32) -> f32 {
         state.started = now;
     }
     let progress = ((now - state.started) as f32 / duration).clamp(0.0, 1.0);
-    state.value = state.from + (state.to - state.from) * easing::cubic_out(progress);
+    state.value = state.from + (state.to - state.from) * curve(progress);
     state.value = state.value.clamp(state.from.min(state.to), state.from.max(state.to));
     if progress >= 1.0 {
         state.from = target;

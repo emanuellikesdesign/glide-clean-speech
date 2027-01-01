@@ -1823,27 +1823,38 @@ mod tests {
         assert_eq!(fill.1, input.with_max_x(input.left() + input.width() * 0.25));
         assert!(vertical_marks(&idle).is_empty(), "idle scrub field should stay clean");
 
+        // The tallest mark is the center one; the other eight share a height.
+        let ends = |marks: &[(f32, u8)]| {
+            let shortest = marks.iter().copied().fold((f32::MAX, 0u8), |a, b| if b.0 < a.0 { b } else { a });
+            let tallest = marks.iter().copied().fold((f32::MIN, 0u8), |a, b| if b.0 > a.0 { b } else { a });
+            (shortest, tallest)
+        };
+        // Each mark fades in over its first 3 points and out over its last 3.
+        let check_fade = |marks: &[(f32, u8)]| {
+            for (h, a) in marks {
+                let expected = (46. * (h / 3.).min(1.)).round() as i32;
+                assert!((i32::from(*a) - expected).abs() <= 1, "mark {h} pt tall should have alpha {expected}, not {a}");
+            }
+        };
+
         let center = input.center();
         let mut now = 0.01;
-        let start = render(now, vec![egui::Event::PointerMoved(center)]);
-        assert!(vertical_marks(&start).iter().all(|(h, _)| *h < 1.), "marks should start shorter than a dot");
-        // Draw one frame at a time, the way the app does, and follow the tallest mark.
-        let mut trace = Vec::new();
+        let start = vertical_marks(&render(now, vec![egui::Event::PointerMoved(center)]));
+        assert!(start.iter().all(|(h, _)| *h < 2.), "marks should start as dots: {start:?}");
+        // Draw one frame at a time, the way the app does.
+        let mut heights = Vec::new();
         for _ in 0..24 {
             now += 1. / 60.;
             let marks = vertical_marks(&render(now, vec![]));
             assert_eq!(marks.len(), 9, "hovered scrub field should draw every unit mark");
-            let height = marks.iter().map(|(h, _)| *h).fold(0f32, f32::max);
-            let ink = marks.iter().map(|(_, a)| *a).fold(u8::MAX, u8::min);
-            trace.push((height, ink));
+            check_fade(&marks);
+            heights.push(ends(&marks).1 .0);
         }
-        let heights: Vec<f32> = trace.iter().map(|(h, _)| *h).collect();
         assert!(heights.windows(2).all(|w| w[0] <= w[1]), "marks should only grow: {heights:?}");
-        let growing = heights.iter().filter(|h| **h > 1.5 && **h < 4.5).count();
+        let growing = heights.iter().filter(|h| **h > 2. && **h < 6.).count();
         assert!(growing >= 6, "the center mark should be seen growing for several frames: {heights:?}");
-        let half = trace.iter().position(|(h, _)| *h >= 2.5).expect("center mark should grow past half");
-        assert!(trace[half].1 >= 38, "ink should arrive ahead of the height: {trace:?}");
-        assert!((trace[23].0 - 5.0).abs() < 0.01 && trace[23].1 == 46, "settled marks: {trace:?}");
+        let marks = vertical_marks(&render(now, vec![]));
+        assert_eq!(ends(&marks), ((5., 46), (7., 46)), "settled marks: {marks:?}");
         for shape in &render(now, vec![]).shapes {
             if let egui::Shape::LineSegment { points, .. } = &shape.shape {
                 assert!((points[0].y + points[1].y) / 2. == input.center().y);
@@ -1854,14 +1865,62 @@ mod tests {
         now += 1. / 60.;
         render(now, vec![egui::Event::PointerMoved(away)]);
         let mut frames = 1;
-        while !vertical_marks(&render(now + frames as f64 / 60., vec![])).is_empty() {
+        loop {
+            let marks = vertical_marks(&render(now + frames as f64 / 60., vec![]));
+            if marks.is_empty() {
+                break;
+            }
+            check_fade(&marks);
+            assert!(marks.iter().all(|(h, a)| *h < 3. || *a == 46), "only marks under 3 points should fade: {marks:?}");
+            assert!(frames < 18, "marks should fold away within three tenths of a second");
             frames += 1;
-            assert!(frames < 12, "marks should fold away within a fifth of a second");
         }
 
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let reduced = render(1.0, vec![egui::Event::PointerMoved(center)]);
         assert_eq!(vertical_marks(&reduced).len(), 9, "reduced motion should show marks immediately");
+    }
+
+    #[test]
+    fn unit_marks_fold_from_the_height_they_reached() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        let input = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(136., theme::CONTROL_H));
+        let mut value = 25.;
+        let mut now = 0.;
+        let mut tallest = |events| {
+            now += 1. / 60.;
+            let output = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, input.size())),
+                time: Some(now),
+                events,
+                ..Default::default()
+            }, |ui| {
+                ui.set_width(input.width());
+                scrub(ui, "Width", &mut value, 0.0..=100.0, "%");
+            });
+            output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    Some((points[0].y - points[1].y).abs())
+                }
+                _ => None,
+            }).fold(0., f32::max)
+        };
+        let center = input.center();
+        let mut reached = 0.;
+        for _ in 0..4 {
+            reached = tallest(vec![egui::Event::PointerMoved(center)]);
+        }
+        assert!(reached > 1.5 && reached < 6., "marks should still be growing: {reached}");
+        let away = input.center() + vec2(0., input.height() + 10.);
+        let mut previous = reached;
+        for _ in 0..30 {
+            let height = tallest(vec![egui::Event::PointerMoved(away)]);
+            assert!(height <= previous && previous - height < reached * 0.2, "fold jumped from {previous} to {height}");
+            previous = height;
+        }
+        assert_eq!(previous, 0.);
     }
 
     #[test]
@@ -3341,17 +3400,19 @@ pub(super) fn field_scale(
     if edge > rect.left() {
         ui.painter_at(rect.with_max_x(edge)).rect_filled(rect, corner_radius, fill);
     }
-    // The unit marks unfold on hover and leave the idle field clean.
-    let (grow, ink) = super::motion::unfold(ui, id.with("scale-marks"), response.hovered() || response.dragged());
+    // Unit marks unfold on hover and leave the idle field clean.
+    let grow = super::motion::unfold(ui, id.with("scale-marks"), response.hovered() || response.dragged());
     if grow <= 0. {
         return;
     }
-    let mark = mark.gamma_multiply(ink);
+    let y = rect.center().y;
     for i in 1..10 {
         let x = egui::lerp(rect.x_range(), i as f32 / 10.);
-        let half_height = if i == 5 { 2.5 } else { 1.5 } * grow;
-        let y = rect.center().y;
-        ui.painter().vline(x, y - half_height..=y + half_height, Stroke::new(1., mark));
+        let height = if i == 5 { 7. } else { 5. } * grow;
+        // A mark fades in over its first 3 points and out over its last, so it
+        // never appears or lingers as a bare dot.
+        let mark = mark.gamma_multiply((height / 3.).min(1.));
+        ui.painter().vline(x, (y - height / 2.)..=(y + height / 2.), Stroke::new(1., mark));
     }
 }
 
