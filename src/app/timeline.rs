@@ -3,6 +3,7 @@
 //! Everything is drawn in playback time; edits are stored in source time.
 
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::collections::BTreeMap;
 
 use super::editor::{Editor, Selection, Tab};
 use super::icons::Icon;
@@ -136,10 +137,8 @@ fn speech_height(ed: &Editor) -> f32 {
 
 #[derive(Clone, Copy)]
 enum Drag {
-    SliceEdge { id: u64, left: bool, scale: f32 },
-    Zoom { id: u64, part: Part, grab_src: f64, orig: (f64, f64) },
-    Layout { id: u64, part: Part, grab_src: f64, orig: (f64, f64) },
-    Mask { id: u64, part: Part, grab_src: f64, orig: (f64, f64) },
+    SliceEdge { id: u64, left: bool, scale: f32, grab_x: f32, edge: f64, width: f32 },
+    Effect { kind: Selection, part: Part, grab_pb: f64, orig: (f64, f64) },
     VoiceOver { id: u64, grab_pb: f64, orig_pb: f64 },
     Playhead,
 }
@@ -149,6 +148,47 @@ enum Part {
     Body,
     Left,
     Right,
+}
+
+fn hit_part(r: Rect, x: f32) -> Part {
+    let left = (x - r.left()).abs();
+    let right = (x - r.right()).abs();
+    if left.min(right) >= EDGE { Part::Body }
+    else if left <= right { Part::Left }
+    else { Part::Right }
+}
+
+impl Drag {
+    fn grip(self) -> Option<(Selection, bool)> {
+        let (selection, part) = match self {
+            Self::SliceEdge { id, left, .. } => return Some((Selection::Slice(id), left)),
+            Self::Effect { kind, part, .. } => (kind, part),
+            _ => return None,
+        };
+        (part != Part::Body).then_some((selection, part == Part::Left))
+    }
+}
+
+/// Measure edge movement on the ruler before converting back to source time.
+/// The cursor and the edge can be on opposite sides of a cut or speed change.
+fn dragged_range(
+    map: &crate::engine::timemap::TimeMap, part: Part, orig: (f64, f64),
+    grab: f64, pointer: f64, minimum: f64, duration: f64,
+) -> (f64, f64) {
+    if grab == pointer { return orig; }
+    let source = |pb: f64| map.to_source(pb.clamp(0., map.duration()));
+    let edge = |time| source(map.to_playback_nearest(time) + (pointer - grab));
+    let len = orig.1 - orig.0;
+    // Allow a short existing segment to grow without jumping to the minimum.
+    let minimum = minimum.min(len);
+    match part {
+        Part::Body => {
+            let start = (orig.0 + (source(pointer) - source(grab))).clamp(0., (duration - len).max(0.));
+            (start, start + len)
+        }
+        Part::Left => (clamp_or(edge(orig.0), 0., orig.1 - minimum, orig.0), orig.1),
+        Part::Right => (orig.0, clamp_or(edge(orig.1), orig.0 + minimum, duration, orig.1)),
+    }
 }
 
 fn speech_chip_rect(row: Rect, left: f32, width: f32) -> Rect {
@@ -201,27 +241,29 @@ fn fold(r: Rect, amount: f32) -> Rect {
 struct Blocks {
     root: std::path::PathBuf,
     /// The previous frame's blocks in this project, or none on the first frame.
-    known: Option<Vec<Painted>>,
+    known: Option<BTreeMap<Selection, Painted>>,
+    current: BTreeMap<Selection, Painted>,
+    origin: egui::Pos2,
     list: egui::Id,
 }
 
 impl Blocks {
-    fn begin(ui: &Ui, root: std::path::PathBuf) -> Self {
+    fn begin(ui: &Ui, root: std::path::PathBuf, origin: egui::Pos2) -> Self {
         let list = ui.id().with("timeline-blocks");
-        let (previous_root, previous) = ui.ctx().data_mut(|d| d.remove_temp::<(std::path::PathBuf, Vec<Painted>)>(list))
+        let (previous_root, previous) = ui.ctx().data_mut(|d| d.remove_temp::<(std::path::PathBuf, BTreeMap<Selection, Painted>)>(list))
             .unwrap_or_default();
-        Self { known: (previous_root == root).then_some(previous), root, list }
+        Self { known: (previous_root == root).then_some(previous), root, list, origin, current: BTreeMap::new() }
     }
 
-    fn paint(&self, ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str) {
+    fn paint(&mut self, ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str) {
         let id = block_key(&self.root, kind);
-        if self.known.as_deref().is_some_and(|known| !known.iter().any(|p| p.kind == kind)) {
+        if self.known.as_mut().is_some_and(|known| known.remove(&kind).is_none()) {
             super::motion::insert(ui, id);
         }
         let amount = super::motion::toggle(ui, id, true);
-        ui.ctx().data_mut(|d| d.get_temp_mut_or_insert_with(self.list, Vec::new).push(Painted {
-            kind, rect: r, label: label.to_owned(), disabled,
-        }));
+        self.current.insert(kind, Painted {
+            kind, rect: r.translate(-self.origin.to_vec2()), label: label.to_owned(), disabled,
+        });
         let Some(colors) = colors(kind, ui.visuals().dark_mode) else { return };
         let r = fold(r, amount);
         if !r.is_positive() || !ui.is_rect_visible(r) { return; }
@@ -229,25 +271,24 @@ impl Blocks {
     }
 
     /// Fold away the blocks that left the timeline since the previous frame.
-    fn finish(&self, ui: &Ui) {
-        let current: Vec<Painted> = ui.ctx().data_mut(|d| d.remove_temp::<Vec<Painted>>(self.list)).unwrap_or_default();
-        let mut next = current.clone();
-        if let Some(known) = &self.known {
-            for old in known {
-                if current.iter().any(|p| p.kind == old.kind) { continue; }
+    fn finish(mut self, ui: &Ui, grip: Option<(Selection, bool)>) -> Option<(Rect, bool)> {
+        let active = grip.and_then(|(kind, left)| self.current.get(&kind)
+            .map(|b| (b.rect.translate(self.origin.to_vec2()), left)));
+        if let Some(known) = self.known {
+            for old in known.into_values() {
                 let amount = super::motion::toggle(ui, block_key(&self.root, old.kind), false);
                 if amount <= 0.0 { continue; }
-                let r = fold(old.rect, amount);
+                let r = fold(old.rect.translate(self.origin.to_vec2()), amount);
                 if r.is_positive() && ui.is_rect_visible(r)
                     && let Some(colors) = colors(old.kind, ui.visuals().dark_mode)
                 {
                     paint_block(ui, r, colors, false, old.disabled, &old.label, amount);
                 }
-                next.push(old.clone());
+                self.current.insert(old.kind, old);
             }
         }
-        let root = self.root.clone();
-        ui.ctx().data_mut(|d| d.insert_temp(self.list, (root, next)));
+        ui.ctx().data_mut(|d| d.insert_temp(self.list, (self.root, self.current)));
+        active
     }
 }
 
@@ -350,7 +391,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let mut area = ui.available_rect_before_wrap();
     let left = area.left();
     let top = area.top();
-    let drag_id = ui.id().with("timeline-drag");
+    let drag_id = ui.id().with(("timeline-drag", &ed.package.root));
     let mut drag: Option<Drag> = ui.data(|d| d.get_temp(drag_id));
     // Trimming changes duration. Hold the ruler steady until the pointer is released.
     let scale = match drag {
@@ -359,7 +400,10 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         _ => fit_scale(area.width(), dur),
     };
     area.min.x += GUTTER;
-    let width = (dur as f32 / 1000.0 * scale).max(area.width());
+    let mut width = (dur as f32 / 1000.0 * scale).max(area.width());
+    if let Some(Drag::SliceEdge { width: initial, .. }) = drag {
+        width = width.max(initial);
+    }
     let track_top = |i: usize| {
         RULER_H + 2. + speech_h + i as f32 * (TRACK_H + GAP) + if i >= 2 { extra } else { 0. }
     };
@@ -375,14 +419,35 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let panel_clip = ui.clip_rect();
     let mut tracks_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
     tracks_ui.set_clip_rect(area.intersect(panel_clip));
-    egui::ScrollArea::horizontal().id_salt("timeline-scroll").auto_shrink(false).show_viewport(&mut tracks_ui, |ui, view| {
-        let blocks = Blocks::begin(ui, ed.package.root.clone());
+    let scroll = egui::ScrollArea::horizontal().id_salt("timeline-scroll").auto_shrink(false);
+    super::widgets::scroll_with_fades(&mut tracks_ui, scroll, true, |ui, view| {
         let (rect, bg) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+        let mut blocks = Blocks::begin(ui, ed.package.root.clone(), rect.min);
         let px_per_ms = scale / 1000.0;
         let x_of = |pb: f64| rect.left() + pb as f32 * px_per_ms;
         let pb_of = |x: f32| ((x - rect.left()) / px_per_ms) as f64;
         let painter = ui.painter_at(rect);
-        let map = ed.preview.scene.map.clone();
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        // Update before measuring and painting so the grip follows this frame's pointer.
+        let ongoing = drag.is_some();
+        if let (Some(d), Some(pos)) = (drag, pointer)
+            && (bg.dragged() || bg.drag_stopped())
+        {
+            apply_drag(ed, d, pos.x, pb_of(pos.x), px_per_ms);
+        }
+        let mut map = ed.preview.scene.map.clone();
+        // Leave space for the trimmed head until release, across all tracks.
+        // Extending into a gap instead pushes the later material to the right.
+        if let Some(Drag::SliceEdge { id, left: true, edge, .. }) = drag {
+            let mut shift = 0.;
+            for link in &mut map.links {
+                if ed.project.timeline.slices.get(link.slice).is_some_and(|s| s.id == id) {
+                    shift = ((link.src_start - edge) / link.speed).max(0.);
+                }
+                link.pb_start += shift;
+                link.pb_end += shift;
+            }
+        }
 
         // Ruler.
         let ruler = Rect::from_min_size(rect.min, vec2(width, RULER_H));
@@ -444,15 +509,13 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             painter.rect_filled(r, CornerRadius::same(6), track_bg);
         }
 
-        let pointer = ui.input(|i| i.pointer.interact_pos());
         let hit_pos = if bg.drag_started() { ui.input(|i| i.pointer.press_origin()).or(pointer) } else { pointer };
         let mut hover_cursor = None;
-        let mut resize_edge = None;
         let mut hit = None;
         let mut speech_action = None;
         if speech_h > 0.0 {
             use super::speech::Action;
-            // The row reveals top-down; chip hit targets keep their settled size.
+            // Only the revealed part of a chip can receive input.
             let settled = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width, SPEECH_H));
             let row = Rect::from_min_size(settled.min, vec2(width,(speech_h - GAP).max(0.)));
             painter.rect_filled(row, CornerRadius::same(6), track_bg);
@@ -466,12 +529,12 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 let w = (next - x - 5.).clamp(21., 116.);
                 let left = (x-1.).clamp(rect.left(), (rect.right()-w).max(rect.left()));
                 let r = speech_chip_rect(settled, left, w);
-                let resp = ui.interact(r,ui.id().with(("speech-cut",i)),Sense::click())
+                let resp = ui.interact(r.intersect(row),ui.id().with(("speech-cut",i)),Sense::click())
                     .on_hover_text(format!("{} · {:.2} s\nClick to restore · Right-click to listen",mark.words,mark.saved_ms(tl)/1000.));
                 let active = ed.speech.focus == Some(i) || resp.hovered();
                 let color = theme::accent();
                 // The guide reaches the clip track; chips reveal top-down with the row.
-                painter.line_segment([pos2(x,settled.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
+                painter.line_segment([pos2(x,row.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
                 let chips = painter.with_clip_rect(row);
                 chips.rect_filled(r,CornerRadius::same(5),if active {color} else {color.gamma_multiply(0.25)});
                 let ink = if active {theme::ON_YELLOW} else {p.text};
@@ -490,9 +553,9 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
 
         // Clip track: one block per kept slice.
         for l in &map.links {
-            let r = Rect::from_min_max(pos2(x_of(l.pb_start) + 1.0, clip_row.top()), pos2(x_of(l.pb_end) - 1.0, clip_row.bottom()));
             let slice = ed.project.timeline.slices.get(l.slice).copied();
             let id = slice.map_or(0, |s| s.id);
+            let r = Rect::from_min_max(pos2(x_of(l.pb_start) + 1.0, clip_row.top()), pos2(x_of(l.pb_end) - 1.0, clip_row.bottom()));
             let selected = ed.selection == Selection::Slice(id);
             let mut label = format!("Screen  ·  {:.1} s", (l.pb_end-l.pb_start)/1000.);
             if (l.speed - 1.0).abs() > 1e-3 {
@@ -504,14 +567,13 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             blocks.paint(ui, r, Selection::Slice(id), selected, false, &label);
             if let Some(pos) = hit_pos
                 && r.expand(2.0).contains(pos)
-                && slice.is_some()
+                && let Some(slice) = slice
             {
-                let near_l = (pos.x - r.left()).abs() < EDGE;
-                let near_r = (pos.x - r.right()).abs() < EDGE;
-                if near_l || near_r {
-                    resize_edge = Some((r, near_l));
-                }
-                hit = Some((Selection::Slice(id), (near_l || near_r).then_some(Drag::SliceEdge { id, left: near_l, scale })));
+                let part = hit_part(r, pos.x);
+                let near_l = part == Part::Left;
+                hit = Some((Selection::Slice(id), (part != Part::Body).then_some(Drag::SliceEdge {
+                    id, left: near_l, scale, grab_x: pos.x, edge: if near_l { slice.start } else { slice.end }, width,
+                })));
             }
         }
 
@@ -549,12 +611,18 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
 
         // Zoom track.
         let zooms = ed.project.timeline.zooms.clone();
-        for z in &zooms {
+        let zoom_lanes = lanes(&zooms.iter().map(|z| match drag {
+            Some(Drag::Effect { kind: Selection::Zoom(id), orig, .. }) if id == z.id => orig,
+            _ => (z.start, z.end),
+        }).collect::<Vec<_>>());
+        let lane_h = zoom_row.height() / zoom_lanes.iter().copied().max().map_or(1, |n| n + 1) as f32;
+        for (z, lane) in zooms.iter().zip(zoom_lanes) {
             let (a, b) = (map.to_playback_nearest(z.start), map.to_playback_nearest(z.end));
             if b <= a {
                 continue;
             }
-            let r = Rect::from_min_max(pos2(x_of(a) + 1.0, zoom_row.top()), pos2(x_of(b) - 1.0, zoom_row.bottom()));
+            let top = zoom_row.top() + lane as f32 * lane_h;
+            let r = Rect::from_min_max(pos2(x_of(a) + 1.0, top), pos2(x_of(b) - 1.0, top + lane_h));
             let selected = ed.selection == Selection::Zoom(z.id);
             let mode = match z.mode {
                 ZoomMode::Auto => "Auto",
@@ -568,17 +636,9 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             if let Some(pos) = hit_pos
                 && r.expand(2.0).contains(pos)
             {
-                let part = if (pos.x - r.left()).abs() < EDGE {
-                    Part::Left
-                } else if (pos.x - r.right()).abs() < EDGE {
-                    Part::Right
-                } else {
-                    Part::Body
-                };
-                if part != Part::Body {
-                    resize_edge = Some((r, part == Part::Left));
-                }
-                hit = Some((Selection::Zoom(z.id), Some(Drag::Zoom { id: z.id, part, grab_src: map.to_source(pb_of(pos.x)), orig: (z.start, z.end) })));
+                let part = hit_part(r, pos.x);
+                let kind = Selection::Zoom(z.id);
+                hit = Some((kind, Some(Drag::Effect { kind, part, grab_pb: pb_of(pos.x), orig: (z.start, z.end) })));
             }
         }
         // Double-click empty zoom track to add a zoom there.
@@ -603,7 +663,10 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
 
         // Mask track: overlapping masks stack in lanes.
         let masks = ed.project.timeline.masks.clone();
-        let mask_lanes = lanes(&masks.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>());
+        let mask_lanes = lanes(&masks.iter().map(|m| match drag {
+            Some(Drag::Effect { kind: Selection::Mask(id), orig, .. }) if id == m.id => orig,
+            _ => (m.start, m.end),
+        }).collect::<Vec<_>>());
         let lane_count = mask_lanes.iter().copied().max().map_or(1, |n| n + 1) as f32;
         for (m, lane) in masks.iter().zip(&mask_lanes) {
             let (a, b) = (map.to_playback_nearest(m.start), map.to_playback_nearest(m.end));
@@ -623,17 +686,9 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             if let Some(pos) = hit_pos
                 && r.expand2(vec2(2., 0.5)).contains(pos)
             {
-                let part = if (pos.x - r.left()).abs() < EDGE {
-                    Part::Left
-                } else if (pos.x - r.right()).abs() < EDGE {
-                    Part::Right
-                } else {
-                    Part::Body
-                };
-                if part != Part::Body {
-                    resize_edge = Some((r, part == Part::Left));
-                }
-                hit = Some((Selection::Mask(m.id), Some(Drag::Mask { id: m.id, part, grab_src: map.to_source(pb_of(pos.x)), orig: (m.start, m.end) })));
+                let part = hit_part(r, pos.x);
+                let kind = Selection::Mask(m.id);
+                hit = Some((kind, Some(Drag::Effect { kind, part, grab_pb: pb_of(pos.x), orig: (m.start, m.end) })));
             }
         }
         // "Data may be visible": content under a blur/pixelate mask moved.
@@ -684,7 +739,10 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         // Layout track.
         if has_cam {
             let layouts = ed.project.timeline.layouts.clone();
-            let layout_lanes = lanes(&layouts.iter().map(|l| (l.start, l.end)).collect::<Vec<_>>());
+            let layout_lanes = lanes(&layouts.iter().map(|l| match drag {
+                Some(Drag::Effect { kind: Selection::Layout(id), orig, .. }) if id == l.id => orig,
+                _ => (l.start, l.end),
+            }).collect::<Vec<_>>());
             let lane_h = layout_row.height() / layout_lanes.iter().copied().max().map_or(1, |n| n + 1) as f32;
             for (l, lane) in layouts.iter().zip(layout_lanes) {
                 let (a, b) = (map.to_playback_nearest(l.start), map.to_playback_nearest(l.end));
@@ -703,22 +761,12 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 if let Some(pos) = hit_pos
                     && r.expand2(vec2(2., 0.5)).contains(pos)
                 {
-                    let part = if (pos.x - r.left()).abs() < EDGE {
-                        Part::Left
-                    } else if (pos.x - r.right()).abs() < EDGE {
-                        Part::Right
-                    } else {
-                        Part::Body
-                    };
-                    if part != Part::Body {
-                        resize_edge = Some((r, part == Part::Left));
-                    }
-                    hit = Some((Selection::Layout(l.id), Some(Drag::Layout { id: l.id, part, grab_src: map.to_source(pb_of(pos.x)), orig: (l.start, l.end) })));
+                    let part = hit_part(r, pos.x);
+                    let kind = Selection::Layout(l.id);
+                    hit = Some((kind, Some(Drag::Effect { kind, part, grab_pb: pb_of(pos.x), orig: (l.start, l.end) })));
                 }
             }
         }
-        blocks.finish(ui);
-
         // Seek immediately on press, before egui's drag threshold is reached.
         // Effect bodies and trim handles own their drags.
         let scrub = hit.is_none() || matches!(hit, Some((Selection::Slice(_), None)));
@@ -768,90 +816,66 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             });
         }
 
-        // Apply an ongoing drag.
-        if let (Some(d), Some(pos)) = (drag, pointer)
-            && (bg.dragged() || (bg.drag_stopped() && matches!(d, Drag::Playhead)))
-        {
-            let src = map.to_source(pb_of(pos.x).clamp(0.0, map.duration()));
+        let target = drag.or_else(|| hit.and_then(|(_, target)| target).filter(|_| bg.hovered()));
+        let active_grip = blocks.finish(ui, target.and_then(Drag::grip));
+        if !ongoing && bg.drag_started() && let (Some(d), Some(pos)) = (drag, pointer) {
+            apply_drag(ed, d, pos.x, pb_of(pos.x), px_per_ms);
+            if !matches!(d, Drag::Playhead) {
+                ui.ctx().request_discard("paint the initial drag at the pointer");
+            }
+        }
+        fn apply_drag(ed: &mut Editor, d: Drag, x: f32, pb: f64, px_per_ms: f32) {
+            let map = &ed.preview.scene.map;
             let dur_src = ed.rec.meta.duration_ms;
             match d {
-                Drag::Playhead => ed.seek(pb_of(pos.x)),
-                Drag::SliceEdge { id, left, .. } => {
-                    let raw = map.to_source(pb_of(pos.x).clamp(0.0, map.duration()));
+                Drag::Playhead => ed.seek(pb),
+                Drag::SliceEdge { id, left, grab_x, edge, .. } => {
                     let mut draft = ed.project.clone();
                     let slices = &mut draft.timeline.slices;
                     if let Some(i) = slices.iter().position(|s| s.id == id) {
                         let lo = if i > 0 { slices[i - 1].end } else { 0.0 };
                         let hi = if i + 1 < slices.len() { slices[i + 1].start } else { dur_src };
                         let s = &mut slices[i];
+                        let target = edge + (x - grab_x) as f64 / px_per_ms as f64 * s.speed;
                         if left {
-                            // Dragging a left edge past its current source start
-                            // extends into the cut region before it.
-                            let target = if pos.x < x_of(map.to_playback_nearest(s.start)) - 1.0 { s.start - (x_of(map.to_playback_nearest(s.start)) - pos.x) as f64 / px_per_ms as f64 * s.speed } else { raw };
                             s.start = clamp_or(target, lo, s.end - 200.0, s.start);
                         } else {
-                            let target = if pos.x > x_of(map.to_playback_nearest(s.end)) + 1.0 { s.end + (pos.x - x_of(map.to_playback_nearest(s.end))) as f64 / px_per_ms as f64 * s.speed } else { raw };
                             s.end = clamp_or(target, s.start + 200.0, hi, s.end);
                         }
                     }
                     ed.commit(draft);
                 }
-                Drag::Zoom { id, part, grab_src, orig } => {
-                    let delta = src - grab_src;
+                Drag::Effect { kind, part, grab_pb, orig } => {
                     let mut draft = ed.project.clone();
-                    if let Some(z) = draft.timeline.zooms.iter_mut().find(|z| z.id == id) {
-                        match part {
-                            Part::Body => {
-                                let len = orig.1 - orig.0;
-                                z.start = (orig.0 + delta).clamp(0.0, (dur_src - len).max(0.0));
-                                z.end = z.start + len;
-                            }
-                            Part::Left => z.start = clamp_or(orig.0 + delta, 0.0, orig.1 - Zoom::MIN_LEN_MS / 2.0, orig.0),
-                            Part::Right => z.end = clamp_or(orig.1 + delta, orig.0 + Zoom::MIN_LEN_MS / 2.0, dur_src, orig.1),
-                        }
-                    }
-                    ed.commit(draft);
-                }
-                Drag::Mask { id, part, grab_src, orig } => {
-                    let delta = src - grab_src;
-                    let mut draft = ed.project.clone();
-                    if let Some(m) = draft.timeline.masks.iter_mut().find(|m| m.id == id) {
-                        match part {
-                            Part::Body => {
-                                let len = orig.1 - orig.0;
-                                m.start = (orig.0 + delta).clamp(0.0, (dur_src - len).max(0.0));
-                                m.end = m.start + len;
-                            }
-                            Part::Left => m.start = clamp_or(orig.0 + delta, 0.0, orig.1 - Mask::MIN_LEN_MS, orig.0),
-                            Part::Right => m.end = clamp_or(orig.1 + delta, orig.0 + Mask::MIN_LEN_MS, dur_src, orig.1),
-                        }
-                    }
-                    ed.commit(draft);
-                }
-                Drag::Layout { id, part, grab_src, orig } => {
-                    let delta = src - grab_src;
-                    let mut draft = ed.project.clone();
-                    if let Some(l) = draft.timeline.layouts.iter_mut().find(|l| l.id == id) {
-                        match part {
-                            Part::Body => {
-                                let len = orig.1 - orig.0;
-                                l.start = (orig.0 + delta).clamp(0.0, (dur_src - len).max(0.0));
-                                l.end = l.start + len;
-                            }
-                            Part::Left => l.start = clamp_or(orig.0 + delta, 0.0, orig.1 - 300.0, orig.0),
-                            Part::Right => l.end = clamp_or(orig.1 + delta, orig.0 + 300.0, dur_src, orig.1),
-                        }
+                    let tl = &mut draft.timeline;
+                    let range = |min| dragged_range(map, part, orig, grab_pb, pb, min, dur_src);
+                    match kind {
+                        Selection::Zoom(id) => if let Some(z) = tl.zooms.iter_mut().find(|z| z.id == id) {
+                            (z.start, z.end) = range(Zoom::MIN_LEN_MS);
+                        },
+                        Selection::Mask(id) => if let Some(m) = tl.masks.iter_mut().find(|m| m.id == id) {
+                            (m.start, m.end) = range(Mask::MIN_LEN_MS);
+                        },
+                        Selection::Layout(id) => if let Some(l) = tl.layouts.iter_mut().find(|l| l.id == id) {
+                            (l.start, l.end) = range(300.);
+                        },
+                        _ => return,
                     }
                     ed.commit(draft);
                 }
                 Drag::VoiceOver { id, grab_pb, orig_pb } => {
                     let mut draft = ed.project.clone();
                     if let Some(v) = draft.timeline.voiceovers.iter_mut().find(|v| v.id == id) {
-                        move_voiceover(&map, v, grab_pb, orig_pb, pb_of(pos.x));
+                        move_voiceover(map, v, grab_pb, orig_pb, pb);
                     }
                     ed.commit(draft);
                 }
             }
+        }
+        if drag.is_some() && !matches!(drag, Some(Drag::Playhead))
+            && (bg.drag_stopped() || ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO))
+        {
+            ui.ctx().request_repaint();
         }
         if bg.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
             drag = None;
@@ -864,7 +888,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 d.remove::<Drag>(drag_id);
             }
         });
-        if let Some((r, left)) = resize_edge && bg.hovered() && drag.is_none() {
+        if let Some((r, left)) = active_grip {
             let grip = Rect::from_center_size(
                 pos2(if left { r.left() + 4. } else { r.right() - 4. }, r.center().y),
                 vec2(6., (r.height() - 6.).clamp(3., 24.)),
@@ -883,7 +907,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         let viewport = painter.clip_rect();
         let mut head = painter.clone();
         head.set_clip_rect(viewport.expand2(vec2(HANDLE_HALF_W + 1., 0.)).intersect(panel_clip));
-        if bg.hovered() && drag.is_none() && resize_edge.is_none()
+        if bg.hovered() && drag.is_none() && active_grip.is_none()
             && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
             && viewport.contains(pos) && pos.x <= x_of(map.duration()) && (pos.x - x).abs() > 1.
         {
@@ -892,7 +916,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         }
         if viewport.x_range().contains(x) {
             let hovered = bg.hovered() && pointer.is_some_and(|pos| ruler.contains(pos) && (pos.x - x).abs() <= HANDLE_HALF_W);
-            if hovered {
+            if hovered && active_grip.is_none() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             let active = hovered || matches!(drag, Some(Drag::Playhead));
@@ -1059,11 +1083,74 @@ mod tests {
         let chip = pos2(GUTTER + 165., RULER_H + 20.);
         frame(&mut ed, vec![Event::PointerMoved(chip), button(chip, true)]);
         frame(&mut ed, vec![button(chip, false)]);
+        assert_eq!(ed.project.timeline, speech, "a hidden chip intercepted a clip click");
+        for _ in 0..15 { frame(&mut ed, vec![]); }
+        frame(&mut ed, vec![Event::PointerMoved(chip), button(chip, true)]);
+        frame(&mut ed, vec![button(chip, false)]);
         assert!(ed.project.timeline.speech.is_empty());
         assert_eq!(ed.project.timeline.slices[0].end, 1000.);
         assert_eq!(ed.project.timeline.slices[1].speed, 2.);
         ed.undo();
         assert_eq!(ed.project.timeline, speech);
+        drop(ed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closing_block_follows_scrolled_content() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.16);
+        let render = |time, scroll: f32, present| {
+            crate::app::test_frame(&ctx, egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                let mut blocks = Blocks::begin(ui, "Test.glide".into(), pos2(-scroll, 0.));
+                if present {
+                    blocks.paint(ui, Rect::from_min_size(pos2(150., 30.), vec2(100., 40.)),
+                        Selection::Zoom(1), false, false, "Zoom");
+                }
+                blocks.finish(ui, None);
+            })
+        };
+        render(0., 0., true);
+        render(0.01, 0., false);
+        let out = render(0.08, 60., false);
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+            if r.rect.left() == 90. && r.rect.width() == 100. && r.rect.height() < 40.)));
+    }
+
+    #[test]
+    fn trim_follows_the_pointer_and_stops_when_it_stops() {
+        use egui::{Event, PointerButton, RawInput};
+        let dir = std::env::temp_dir().join(format!("glide-trim-{}", std::process::id()));
+        let path = dir.join("Trim.glide");
+        crate::synth::write_package(&path, 2., 640, 400).unwrap();
+        let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+        ed.px_per_sec = 100.;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let frame = |ed: &mut Editor, events| crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(720., 360.))),
+            events, ..Default::default()
+        }, |panel| ui(panel, ed));
+        let at = |dx| pos2(GUTTER + 4. + dx, RULER_H + 20.);
+        let button = |dx, pressed| Event::PointerButton {
+            pos: at(dx), button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut ed, vec![]);
+        frame(&mut ed, vec![Event::PointerMoved(at(0.)), button(0., true)]);
+        for dx in [12., 15., 33., 30.] {
+            let out = frame(&mut ed, vec![Event::PointerMoved(at(dx))]);
+            assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+            assert!(out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(r)
+                if r.rect.width() == 6. && r.rect.height() == 24.
+                    && (r.rect.center().x - (GUTTER + dx + 5.)).abs() < 0.01
+            )), "trim handle lagged behind the pointer at {dx}");
+        }
+        let held = ed.project.timeline.slices[0].start;
+        frame(&mut ed, vec![]);
+        assert_eq!(held, ed.project.timeline.slices[0].start, "stationary pointer changed trim");
+        assert!((held - 300.).abs() < 0.01);
+        frame(&mut ed, vec![Event::PointerMoved(at(20.)), button(20., false)]);
+        assert!((ed.project.timeline.slices[0].start - 200.).abs() < 0.01);
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1124,7 +1211,7 @@ mod tests {
         let mut opened = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
         opened.project.timeline.masks = ed.project.timeline.masks.clone();
         opened.project.timeline.voiceovers.clear();
-        assert_eq!(masks(&render(&mut opened, 5.).0)[0].height(), TRACK_H - 1.);
+        assert_eq!(masks(&render(&mut opened, 0.605).0)[0].height(), TRACK_H - 1.);
 
         ed.selection = Selection::Mask(ed.project.timeline.masks[0].id);
         ed.delete_selection();
@@ -1160,6 +1247,11 @@ mod tests {
         let first_layout = ed.selection;
         ed.add_camera_layout();
         let second_layout = ed.selection;
+        ed.project.timeline.zooms.clear();
+        ed.add_zoom();
+        let first_zoom = ed.selection;
+        ed.add_zoom();
+        let second_zoom = ed.selection;
         let voice_id = ed.project.timeline.new_id();
         ed.project.timeline.voiceovers.push(crate::project::model::VoiceOver {
             id: voice_id, file: "test.wav".into(), start: 0.0, duration: 1500.0, ..Default::default()
@@ -1203,6 +1295,7 @@ mod tests {
         assert!(output.shapes.iter().any(|s| matches!(&s.shape,
             egui::Shape::Circle(c) if c.radius == 2. && c.center == pos2(GUTTER + 100., DOT_Y))));
         for (row, lane, expected, label) in [
+            (1, 0, first_zoom, "Delete zoom"), (1, 1, second_zoom, "Delete zoom"),
             (2, 0, first_mask, "Delete mask"), (2, 1, second_mask, "Delete mask"),
             (3, 0, first_layout, "Delete camera layout"), (3, 1, second_layout, "Delete camera layout"),
             (4, 0, voiceover, "Delete voice-over"),
@@ -1372,6 +1465,23 @@ mod tests {
     fn clamp_or_never_panics() {
         assert_eq!(super::clamp_or(5.0, 0.0, 3.0, 9.0), 3.0);
         assert_eq!(super::clamp_or(5.0, 4.0, 3.0, 9.0), 9.0);
+    }
+
+    #[test]
+    fn resize_measures_the_grab_offset_in_playback_time() {
+        use crate::project::model::Slice;
+        let map = crate::engine::timemap::TimeMap::new(&[
+            Slice { end: 1000., ..Default::default() },
+            Slice { start: 2000., end: 5000., speed: 2., ..Default::default() },
+        ], 5000.);
+        let resize = |pb| dragged_range(&map, Part::Right, (0., 2040.), 990., pb, 300., 5000.);
+        assert_eq!(resize(990.), (0., 2040.));
+        assert_eq!(resize(1005.), (0., 2070.));
+        assert_eq!(resize(950.), (0., 980.));
+        assert_eq!(resize(0.), (0., 300.));
+        let short = Rect::from_min_size(egui::Pos2::ZERO, vec2(6., 20.));
+        assert!(hit_part(short, 5.) == Part::Right);
+        assert!(hit_part(short, 1.) == Part::Left);
     }
 
     #[test]

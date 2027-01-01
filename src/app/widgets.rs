@@ -46,6 +46,43 @@ pub fn inspector_scroll_style(ui: &mut Ui) {
     };
 }
 
+/// egui updates its offset after drawing the contents. Use the offset that
+/// positioned this frame's content so the fades never lead it by one frame.
+pub fn scroll_with_fades(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, draw: impl FnOnce(&mut Ui, egui::Rect),
+) {
+    let fade = ui.spacing().scroll.fade;
+    ui.spacing_mut().scroll.fade.strength = 0.;
+    let output = area.show_viewport(ui, |ui, view| {
+        ui.spacing_mut().scroll.fade = fade;
+        draw(ui, view);
+        // Reserve the paint position before egui draws its scrollbar.
+        (view.min, [ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop)])
+    });
+    ui.spacing_mut().scroll.fade = fade;
+    let rect = output.inner_rect;
+    let axis = usize::from(!horizontal);
+    let overflow = output.content_size[axis] - rect.size()[axis];
+    if overflow <= 0. || fade.size <= 0. { return; }
+    let (origin, slots) = output.inner;
+    let offset = origin[axis].clamp(0., overflow);
+    let bg = ui.stack().bg_color();
+    use egui::Direction::*;
+    let directions = if horizontal { [LeftToRight, RightToLeft] } else { [TopDown, BottomUp] };
+    for ((distance, direction), slot) in [offset, overflow - offset].into_iter().zip(directions).zip(slots) {
+        if distance <= 0. { continue; }
+        let mut strip = rect;
+        let size = fade.size.min(rect.size()[axis] * 0.5);
+        if direction == LeftToRight || direction == TopDown {
+            strip.max[axis] = strip.min[axis] + size;
+        } else {
+            strip.min[axis] = strip.max[axis] - size;
+        }
+        let color = bg.gamma_multiply((distance / fade.size).min(1.) * fade.strength);
+        ui.painter().set(slot, egui::Shape::gradient_rect(strip, direction, [color, Color32::TRANSPARENT]));
+    }
+}
+
 /// The one hover bubble: compact padding, no shadow, placed beside or above its target.
 fn tooltip(ui: &Ui, response: &Response, label: &str, align: egui::RectAlign, gap: f32) {
     let frame = egui::Frame::popup(ui.style())
@@ -900,6 +937,33 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_fade_tracks_the_rendered_offset() {
+        let ctx = egui::Context::default();
+        let frame = |jump| {
+            let mut y = 0.;
+            let out = crate::app::test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 200.))),
+                ..Default::default()
+            }, |ui| {
+                inspector_scroll_style(ui);
+                scroll_with_fades(ui, egui::ScrollArea::vertical().animated(false), false, |ui, view| {
+                    y = view.top();
+                    ui.set_height(600.);
+                    if jump { ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::BOTTOM)); }
+                });
+            });
+            let top = out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Mesh(m) if m.calc_bounds().top() == 0. && m.calc_bounds().height() == 20.
+            ));
+            assert_eq!(top, y > 0., "top fade out of sync with visible offset {y}");
+            y
+        };
+        frame(false);
+        frame(true);
+        assert!(frame(false) > 0.);
+    }
 
     fn press_key(key: egui::Key) -> egui::Event {
         egui::Event::Key {

@@ -13,8 +13,9 @@ use crate::project::model::*;
 pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     // Project roots isolate inspector widget, animation and focus state even
     // when different projects reuse the same timeline item IDs.
-    let project = ed.package.root.clone();
-    ui.push_id(project, |ui| ui_inner(ui, ed));
+    let tab = (ed.selection == Selection::None).then_some(ed.tab);
+    let scope = (ed.package.root.clone(), tab, ed.selection);
+    ui.push_id(scope, |ui| ui_inner(ui, ed));
 }
 
 fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
@@ -22,24 +23,24 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
     widgets::inspector_scroll_style(ui);
     if ed.selection == Selection::None && ed.tab == Tab::Transcript {
         let mut draft = ed.project.clone();
-        egui::ScrollArea::vertical()
+        let area = egui::ScrollArea::vertical()
             .id_salt("caption-options")
             .max_height(260.0)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        widgets::scroll_with_fades(ui, area, false, |ui, _| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
         ed.commit(draft);
         widgets::gap(ui, theme::GROUP_GAP);
         super::transcript::panel(ui, ed);
         return;
     }
     let panel = (ed.selection == Selection::None).then_some(ed.tab);
-    egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .id_salt(("inspector", panel, std::mem::discriminant(&ed.selection)))
         .auto_shrink(false)
         // Long panels fade at their edges instead of showing a scrollbar handle.
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    widgets::scroll_with_fades(ui, area, false, |ui, _| {
         widgets::inspector_content(ui);
         let mut draft = ed.project.clone();
         if !matches!(ed.selection, Selection::Slice(_) | Selection::Mask(_)) {
@@ -415,6 +416,7 @@ mod tests {
         ed.rec.meta.mic = Some(crate::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
         let ids: Vec<u64> = (0..3).map(|_| ed.project.timeline.new_id()).collect();
         let take = |id| VoiceOver { id, file: "take.wav".into(), duration: 1000., ..Default::default() };
+        let timings = std::cell::RefCell::new(Vec::new());
         ed.project.timeline.voiceovers = vec![take(ids[0]), take(ids[1])];
         let ctx = Context::default();
         theme::apply(&ctx);
@@ -428,6 +430,10 @@ mod tests {
                 ..Default::default()
             }, |panel| audio(panel, ed, &mut draft));
             ed.commit(draft);
+            *timings.borrow_mut() = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(" – ") => Some(t.galley.text().to_owned()),
+                _ => None,
+            }).collect();
             let text = |label: &str| output.shapes.iter().filter_map(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.text().contains(label) => Some(t.pos.y),
                 _ => None,
@@ -454,6 +460,15 @@ mod tests {
         assert!(one < opening && opening < two);
         assert_eq!(render(&mut ed, 0.6), (2, two));
         assert_eq!(ed.project.timeline.voiceovers.len(), 2);
+        ed.project.timeline.voiceovers.insert(1, VoiceOver { start: 500., ..take(ids[1]) });
+        render(&mut ed, 0.61);
+        render(&mut ed, 0.85);
+        let order = timings.borrow().clone();
+        assert_eq!(order.len(), 3);
+        assert_ne!(order[1], order[2]);
+        ed.project.timeline.voiceovers.remove(1);
+        render(&mut ed, 0.87);
+        assert_eq!(*timings.borrow(), order, "the closing row must stay between the other takes");
     }
 
     #[test]
@@ -490,6 +505,12 @@ mod tests {
         assert!(opening.0 > off.0 && opening.0 < full.0);
         assert_eq!(render(0.45, &mut cursor), full);
         assert_eq!(cursor.smoothing, Some(SpringConfig::CURSOR_RAPID));
+        cursor.smoothing = None;
+        render(0.46, &mut cursor);
+        for t in [0.5, 0.6, 0.7] {
+            crate::app::test_frame(&ctx, RawInput { time: Some(t), ..Default::default() }, |_| {});
+        }
+        assert_eq!(render(0.71, &mut cursor), off, "returning to the tab resumed a stale fold");
     }
 
     #[test]
@@ -1629,14 +1650,16 @@ fn voice_rows(ui: &mut Ui, ed: &Editor, voiceovers: &mut Vec<VoiceOver>) {
             })
         }).inner
     };
-    for vo in voiceovers.iter_mut() {
-        let id = vo.id;
-        draw(ui, id, Some(vo));
-        rows.push(id);
+    let mut order: Vec<_> = voiceovers.iter().map(|v| v.id).collect();
+    for (index, &id) in previous.iter().enumerate() {
+        if !order.contains(&id) {
+            order.insert(index.min(order.len()), id);
+        }
     }
-    // A take that left the timeline keeps folding until it is gone.
-    for id in previous.iter().copied().filter(|id| !rows.contains(id)).collect::<Vec<_>>() {
-        if draw(ui, id, None) > 0. { rows.push(id); }
+    for id in order {
+        let take = voiceovers.iter_mut().find(|v| v.id == id);
+        let present = take.is_some();
+        if draw(ui, id, take) > 0. || present { rows.push(id); }
     }
     if let Some(id) = remove { voiceovers.retain(|v| v.id != id); }
     ui.ctx().data_mut(|data| {

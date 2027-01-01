@@ -20,7 +20,7 @@ use crate::project::recording::Recording;
 use crate::project::Package;
 use crate::render::Gpu;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Selection {
     None,
     Slice(u64),
@@ -932,9 +932,9 @@ impl Editor {
                 let tab = (self.selection == Selection::None).then_some(self.tab);
                 super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
                 if self.selection == Selection::None && self.tab == Tab::Teleprompter {
-                    egui::ScrollArea::vertical().id_salt("editor-script")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
+                    let area = egui::ScrollArea::vertical().id_salt("editor-script")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                    widgets::scroll_with_fades(ui, area, false, |ui, _| {
                         widgets::inspector_content(ui);
                         chrome.script_panel(ui);
                     });

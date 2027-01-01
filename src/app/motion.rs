@@ -304,7 +304,19 @@ fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, lead: f32, paint_closing: 
     let duration = ui.style().animation_time;
     // Always advance the boolean manager, including at zero duration, so an old
     // transition cannot resume when reduced motion is turned off again.
-    let amount = toggle(ui, id, visible);
+    let now = ui.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let last = ctx.data_mut(|data| {
+        let last = data.get_temp_mut_or_insert_with(id.with("last-render"), || (frame, now));
+        std::mem::replace(last, (frame, now))
+    });
+    // An inactive inspector misses animation ticks. Settle it when returning
+    // after a full transition, without skipping edits after an idle frame.
+    let amount = if frame > last.0 + 1 && now - last.1 >= duration as f64 {
+        animate_bool_eased(&ctx, id, visible, easing::cubic_in_out, 0.)
+    } else {
+        toggle(ui, id, visible)
+    };
     if !visible {
         surrender_focus(&ctx, id);
     }
