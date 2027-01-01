@@ -457,7 +457,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             rows.sort_by(|a, b| a.0.total_cmp(&b.0));
             widgets::gap(ui, theme::GROUP_GAP);
             let area = egui::ScrollArea::vertical().id_salt("speech-joins").max_height(ui.available_height().max(160.)).auto_shrink([false, true]);
-            widgets::scroll_with_fades(ui, area, false, |ui, _| {
+            let surface = pal(ui).inspector;
+            widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 for (i, (at, mark, command, selected)) in rows.into_iter().enumerate() {
                     if i > 0 {

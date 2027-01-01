@@ -119,6 +119,9 @@ pub const DETAIL_GAP: f32 = GRID;
 pub const ROW_GAP: f32 = 2. * GRID;
 pub const GROUP_GAP: f32 = 4. * GRID;
 pub const SECTION_GAP: f32 = 6. * GRID;
+/// Shared scroll-edge scrim length and edge coverage.
+pub const SCRIM_SIZE: f32 = 28.0;
+pub const SCRIM_STRENGTH: f32 = 1.0;
 pub const HEADING_GAP: f32 = ROW_GAP;
 pub const TASK_GAP: f32 = 2. * GROUP_GAP;
 /// Title bar controls have eight points of padding above and below.
@@ -288,6 +291,7 @@ fn style_for(s: &mut egui::Style, dark: bool) {
     s.spacing.scroll = egui::style::ScrollStyle {
         bar_width: 7.0,
         handle_min_length: 24.0,
+        fade: egui::style::ScrollFadeStyle { strength: SCRIM_STRENGTH, size: SCRIM_SIZE },
         ..egui::style::ScrollStyle::floating()
     };
     s.interaction.selectable_labels = false;

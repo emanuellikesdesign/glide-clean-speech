@@ -421,7 +421,8 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
     let mut tracks_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
     tracks_ui.set_clip_rect(area.intersect(panel_clip));
     let scroll = egui::ScrollArea::horizontal().id_salt("timeline-scroll").auto_shrink(false);
-    super::widgets::scroll_with_fades(&mut tracks_ui, scroll, true, |ui, view| {
+    let surface = pal(&tracks_ui).inspector;
+    super::widgets::scroll_with_fades_on(&mut tracks_ui, scroll, true, surface, |ui, view| {
         let (rect, bg) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
         let mut blocks = Blocks::begin(ui, ed.package.root.clone(), rect.min);
         let px_per_ms = scale / 1000.0;

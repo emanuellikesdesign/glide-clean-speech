@@ -247,19 +247,18 @@ pub fn dropdown<T: Clone + PartialEq, S: AsRef<str>>(ui: &mut Ui, title: &str, v
     let current = options.iter().find(|(v, _)| v == value).map_or("Unavailable", |(_, s)| s.as_ref());
     let rect = if title.is_empty() { block(ui, ROW) } else { trailing(ui, title, 172.) };
     menu(ui, rect, title, current, |ui| {
-        egui::ScrollArea::vertical()
-            .max_height(320.)
-            .show(ui, |ui| {
-                for (v, name) in options {
-                    if widgets::menu_item(ui, name.as_ref(), v == value).on_hover_text(name.as_ref()).clicked() {
-                        *value = v.clone();
-                        ui.close();
-                        return true;
-                    }
+        let area = egui::ScrollArea::vertical().max_height(320.);
+        let surface = pal(ui).popover;
+        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+            for (v, name) in options {
+                if widgets::menu_item(ui, name.as_ref(), v == value).on_hover_text(name.as_ref()).clicked() {
+                    *value = v.clone();
+                    ui.close();
+                    return true;
                 }
-                false
-            })
-            .inner
+            }
+            false
+        })
     })
 }
 
@@ -527,7 +526,7 @@ pub fn coordinates(ui: &mut Ui, x: &mut f64, y: &mut f64, anchors_only: bool) ->
 }
 
 pub(super) fn bounded_coordinates(ui: &mut Ui, x: &mut f64, y: &mut f64, anchors_only: bool, room: (f64, f64)) -> bool {
-    let rect = block(ui, super::shadow::PAD_HEIGHT);
+    let rect = block(ui, crate::app::shadow::PAD_HEIGHT);
     pad(ui, rect);
     let mut changed = false;
     let dots = rect.shrink(18.);
@@ -940,10 +939,11 @@ mod tests {
             };
             render(vec![]);
             if i < 9 {
-                click(pos2(18. + (i % 3) as f32 * 121.5, 41. + (i / 3) as f32 * 68.), render);
+                let step = (crate::app::shadow::PAD_HEIGHT - 36.) / 2.;
+                click(pos2(18. + (i % 3) as f32 * 121.5, 41. + (i / 3) as f32 * step), render);
                 assert_eq!((x, y), ((i % 3) as f64 / 2., (i / 3) as f64 / 2.));
             } else {
-                click(pos2(if i == 9 { 103. } else { 199. }, 256.), render);
+                click(pos2(if i == 9 { 103. } else { 199. }, 256. - (172. - crate::app::shadow::PAD_HEIGHT)), render);
                 assert_eq!(v, if i == 9 { 25. } else { 95. });
             }
         }
@@ -1013,14 +1013,16 @@ mod tests {
         });
         render(vec![]);
         let cursor = |pt| render(vec![Event::PointerMoved(pt)]).platform_output.cursor_icon;
-        for y in [18., 86., 154.] {
+        let shift = 172. - crate::app::shadow::PAD_HEIGHT;
+        let row = (crate::app::shadow::PAD_HEIGHT - 36.) / 2.;
+        for y in [18., 18. + row, crate::app::shadow::PAD_HEIGHT - 18.] {
             for x in [18., WIDTH / 2., WIDTH - 18.] {
                 assert_eq!(cursor(pos2(x, y)), egui::CursorIcon::PointingHand);
             }
         }
-        assert_ne!(cursor(pos2(75., 86.)), egui::CursorIcon::PointingHand);
-        assert_eq!(cursor(pos2(WIDTH - 18., 233.)), egui::CursorIcon::PointingHand);
-        assert_eq!(cursor(pos2(18., 271.)), egui::CursorIcon::PointingHand);
+        assert_ne!(cursor(pos2(75., 18. + row / 2.)), egui::CursorIcon::PointingHand);
+        assert_eq!(cursor(pos2(WIDTH - 18., 233. - shift)), egui::CursorIcon::PointingHand);
+        assert_eq!(cursor(pos2(18., 271. - shift)), egui::CursorIcon::PointingHand);
     }
 
     #[test]

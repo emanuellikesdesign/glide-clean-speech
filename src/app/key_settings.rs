@@ -257,15 +257,16 @@ impl Dialog {
         }
         if let Some(error) = &self.error {
             widgets::gap(ui, theme::ROW_GAP);
-            egui::ScrollArea::vertical()
+            let area = egui::ScrollArea::vertical()
                 .id_salt("keychain-error")
                 .max_height(96.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    let mut job = theme::layout_job(theme::TypeRole::Body, error.as_str(), red, ui.available_width());
-                    job.wrap.break_anywhere = true;
-                    ui.add(egui::Label::new(job));
-                });
+                .auto_shrink([false, true]);
+            let surface = theme::pal(ui).popover;
+            widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+                let mut job = theme::layout_job(theme::TypeRole::Body, error.as_str(), red, ui.available_width());
+                job.wrap.break_anywhere = true;
+                ui.add(egui::Label::new(job));
+            });
         }
         widgets::panel_divider(ui);
         let mut changed = false;

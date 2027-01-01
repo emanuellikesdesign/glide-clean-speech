@@ -934,7 +934,8 @@ impl Editor {
                 if self.selection == Selection::None && self.tab == Tab::Teleprompter {
                     let area = egui::ScrollArea::vertical().id_salt("editor-script")
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-                    widgets::scroll_with_fades(ui, area, false, |ui, _| {
+                    let surface = pal(ui).inspector;
+                    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
                         widgets::inspector_content(ui);
                         chrome.script_panel(ui);
                     });

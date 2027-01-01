@@ -20,9 +20,9 @@ fn panel(ui: &mut Ui, id: &'static str, contents: impl FnOnce(&mut Ui)) {
             let height = ui.available_height();
             egui::Frame::new().fill(p.inspector).corner_radius(22).inner_margin(3).stroke(Stroke::new(1., p.separator)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                egui::ScrollArea::vertical().max_height((height - 8.).max(36.))
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, contents);
+                let area = egui::ScrollArea::vertical().max_height((height - 8.).max(36.))
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                super::widgets::scroll_with_fades_on(ui, area, false, p.inspector, |ui, _| contents(ui));
             });
         });
 }

@@ -94,7 +94,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         .max_height(text_height)
         .auto_shrink(false)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    widgets::scroll_with_fades(ui, area, false, |ui, _| {
+    let surface = pal(ui).inspector;
+    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
             widgets::inspector_content(ui);
             for (track, words) in tracks.iter().enumerate() {
                 if tracks.len() > 1 {

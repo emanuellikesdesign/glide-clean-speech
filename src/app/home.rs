@@ -803,8 +803,10 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
     }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 294.), Sense::hover());
     panel::pad(ui, rect);
+    let surface = pal(ui).field;
     let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.)));
-    let focused = egui::ScrollArea::vertical().id_salt("script-text").auto_shrink(false).show(&mut editor, |ui| {
+    let area = egui::ScrollArea::vertical().id_salt("script-text").auto_shrink(false);
+    let focused = widgets::scroll_with_fades_on(&mut editor, area, false, surface, |ui, _| {
         let edit = egui::TextEdit::multiline(&mut tp.script)
             .frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(17)
             .hint_text(RichText::new("Type or paste your script…").color(pal(ui).secondary))
@@ -812,7 +814,7 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         let response = ui.add(edit);
         changed |= response.changed();
         response.has_focus()
-    }).inner;
+    });
     if focused {
         ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, pal(ui).accent_line), egui::StrokeKind::Inside);
     }
@@ -933,7 +935,8 @@ pub fn recents(ui: &mut Ui, projects: &[ProjectEntry], thumbs: &mut Thumbs, curr
     if projects.is_empty() {
         recordings_empty(ui);
     } else {
-        egui::ScrollArea::vertical().id_salt("recordings-list").max_height(LIST_MAX_H).auto_shrink([false, true]).show(ui, |ui| {
+        let area = egui::ScrollArea::vertical().id_salt("recordings-list").max_height(LIST_MAX_H).auto_shrink([false, true]);
+        widgets::scroll_with_fades_on(ui, area, false, p.popover, |ui, _| {
             ui.spacing_mut().item_spacing.y = theme::DETAIL_GAP;
             action = recent_list(ui, projects, thumbs, current, ui.available_width());
         });
@@ -1233,7 +1236,7 @@ impl Chrome<'_> {
                 painter.rect_stroke(rect, corners, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
             }
         }
-        painter.circle_filled(main_rect.left_center() + vec2(18., 0.), 6., RED);
+        painter.circle_filled(main_rect.left_center() + vec2(18., 0.), 4.5, RED);
         painter.text(main_rect.left_center() + vec2(32., 0.), egui::Align2::LEFT_CENTER, &label, theme::TypeRole::Button.font(), p.text);
         let arrow = group.with_min_x(divider).center();
         widgets::chevron(ui, arrow, 12., if options_open || menu.hovered() { p.text } else { p.secondary }, options_open);
@@ -1553,7 +1556,8 @@ pub fn start_view(
             widgets::set_slider_background(ui, p.sidebar);
             widgets::inspector_scroll_style(ui);
             super::motion::tab_content(ui, egui::Id::new(*show_script));
-            egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false).show(ui, |ui| {
+            let area = egui::ScrollArea::vertical().id_salt(("setup", *show_script)).auto_shrink(false);
+            widgets::scroll_with_fades_on(ui, area, false, p.sidebar, |ui, _| {
                 widgets::inspector_content(ui);
                 if *show_script {
                     ui.add_space(f32::from(theme::PANEL_INSET));
@@ -2196,7 +2200,31 @@ mod tests {
                 let record_right = record.1.x + record.2.x + 8.0 + theme::ROW_GAP + theme::TOOLBAR_BUTTON;
                 let export_left = export.1.x - 16.0;
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c)
-                    if c.fill == RED && c.radius == 6. && c.center == egui::pos2(record_left + 18., 24.))));
+                    if c.fill == RED && c.radius == 4.5 && c.center == egui::pos2(record_left + 18., 24.))));
+                let p = theme::palette(false);
+                let title_rect = egui::Rect::from_min_max(
+                    egui::pos2(title_left, 8.),
+                    egui::pos2(title_right, 8. + theme::TOOLBAR_BUTTON),
+                );
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.rect == title_rect
+                        && r.fill == p.control
+                        && r.corner_radius == egui::CornerRadius::same(8)
+                        && r.stroke == egui::Stroke::new(1., p.control_border))),
+                    "the title button does not share Record's filled control surface");
+                let divider_inside_title = out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::LineSegment { points, stroke }
+                        if (points[0].x - points[1].x).abs() < 0.01
+                            && points[0].x > title_left
+                            && points[0].x < title_right
+                            && *stroke == egui::Stroke::new(1., p.control_border)));
+                assert!(!divider_inside_title, "the single title button must not draw a divider");
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.rect.size() == vec2(record_right - record_left, theme::TOOLBAR_BUTTON)
+                        && r.fill == p.control
+                        && r.corner_radius == egui::CornerRadius::same(8)
+                        && r.stroke == egui::Stroke::new(1., p.control_border))),
+                    "Record lost its filled control surface");
                 assert!((record_left - settings - half - 24.).abs() < 0.01);
                 assert!((export_left - record_right - 12.).abs() < 0.01);
                 assert!((width - 16. - (export.1.x + export.2.x + 16.)).abs() < 1.0);

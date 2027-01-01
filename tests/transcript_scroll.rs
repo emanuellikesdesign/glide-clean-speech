@@ -87,15 +87,15 @@ fn edge_scrims(output: &egui::FullOutput, top: f32, bottom: f32) -> Vec<Rect> {
         .iter()
         .filter_map(|shape| match &shape.shape {
             Shape::Mesh(mesh)
-                if mesh.vertices.len() == 4
-                    && mesh.vertices.iter().any(|v| v.color.a() > 0)
-                    && mesh.vertices.iter().any(|v| v.color.a() == 0) =>
+                if mesh.vertices.len() > 4
+                    && mesh.vertices.first().unwrap().color.a() == 255
+                    && mesh.vertices.last().unwrap().color.a() == 0 =>
             {
                 let bounds = mesh.calc_bounds();
-                ((bounds.height() - 20.0).abs() < 0.5
+                ((bounds.height() - theme::SCRIM_SIZE).abs() < 0.5
                     && bounds.width() > 100.0
-                    && bounds.center().y > top
-                    && bounds.center().y < bottom)
+                    && bounds.bottom() > top
+                    && bounds.top() < bottom)
                     .then_some(bounds)
             }
             _ => None,

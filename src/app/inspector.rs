@@ -28,7 +28,8 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
             .max_height(260.0)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        widgets::scroll_with_fades(ui, area, false, |ui, _| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
+        let surface = pal(ui).inspector;
+        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
         ed.commit(draft);
         widgets::gap(ui, theme::GROUP_GAP);
         super::transcript::panel(ui, ed);
@@ -40,7 +41,8 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
         .auto_shrink(false)
         // Long panels fade at their edges instead of showing a scrollbar handle.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    widgets::scroll_with_fades(ui, area, false, |ui, _| {
+    let surface = pal(ui).inspector;
+    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
         widgets::inspector_content(ui);
         let mut draft = ed.project.clone();
         if !matches!(ed.selection, Selection::Slice(_) | Selection::Mask(_)) {
@@ -345,14 +347,14 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A scroll scrim: a 20-point gradient from the panel colour to transparent.
+    /// A shared scroll scrim: an eased falloff from the panel colour to transparent.
     fn fades_at_an_edge(output: &egui::FullOutput) -> bool {
         output.shapes.iter().any(|shape| matches!(
             &shape.shape,
-            egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4
-                && mesh.vertices.iter().any(|v| v.color.a() > 0)
+            egui::Shape::Mesh(mesh) if mesh.vertices.len() > 4
+                && mesh.vertices.iter().any(|v| v.color.a() == 255)
                 && mesh.vertices.iter().any(|v| v.color.a() == 0)
-                && (mesh.calc_bounds().height() - 20.0).abs() < 0.5
+                && (mesh.calc_bounds().height() - theme::SCRIM_SIZE).abs() < 0.5
         ))
     }
 

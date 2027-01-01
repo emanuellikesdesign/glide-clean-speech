@@ -44,11 +44,12 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
             };
             ui.label(theme::text(theme::TypeRole::Title, title, pal(ui).text));
             let max_content_h = (ctx.content_rect().height() - 220.0).clamp(120.0, 480.0);
-            egui::ScrollArea::vertical()
+            let area = egui::ScrollArea::vertical()
                 .id_salt("export-content")
                 .max_height(max_content_h)
-                .auto_shrink([false, true])
-                .show(ui, |ui| content(ui, ed));
+                .auto_shrink([false, true]);
+            let surface = pal(ui).popover;
+            widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| content(ui, ed));
             footer(ui, ed);
         });
     if ed.export.running.is_none() && !modal.any_popup_open && modal.should_close() {

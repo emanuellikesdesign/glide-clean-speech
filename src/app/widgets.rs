@@ -42,45 +42,110 @@ pub fn inspector_scroll_style(ui: &mut Ui) {
         bar_inner_margin: 4.0,
         bar_outer_margin: 0.0,
         floating_allocated_width: 0.0,
+        fade: egui::style::ScrollFadeStyle { strength: theme::SCRIM_STRENGTH, size: theme::SCRIM_SIZE },
         ..egui::style::ScrollStyle::floating()
     };
 }
 
+/// One eased falloff shared by every scrolling surface, panel, popup or track.
+const SCRIM_STEPS: usize = 24;
+
+/// Opacity of the scrim from its outer edge (`0`) to its inner edge (`1`).
+/// The smoothstep complement keeps the clipped edge fully covered and tapers
+/// to zero without a visible seam on either end.
+pub fn scrim_alpha(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let s = t * t * (3. - 2. * t);
+    1. - s
+}
+
+fn scrim_mesh(strip: egui::Rect, direction: egui::Direction, color: Color32, strength: f32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=SCRIM_STEPS {
+        let t = i as f32 / SCRIM_STEPS as f32;
+        let tint = color.gamma_multiply(scrim_alpha(t) * strength);
+        let (a, b) = match direction {
+            egui::Direction::LeftToRight => {
+                let x = egui::lerp(strip.left()..=strip.right(), t);
+                (egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom()))
+            }
+            egui::Direction::RightToLeft => {
+                let x = egui::lerp(strip.right()..=strip.left(), t);
+                (egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom()))
+            }
+            egui::Direction::TopDown => {
+                let y = egui::lerp(strip.top()..=strip.bottom(), t);
+                (egui::pos2(strip.left(), y), egui::pos2(strip.right(), y))
+            }
+            egui::Direction::BottomUp => {
+                let y = egui::lerp(strip.bottom()..=strip.top(), t);
+                (egui::pos2(strip.left(), y), egui::pos2(strip.right(), y))
+            }
+        };
+        mesh.colored_vertex(a, tint);
+        mesh.colored_vertex(b, tint);
+        if i > 0 {
+            let base = (i as u32 - 1) * 2;
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 3, base + 2);
+        }
+    }
+    mesh
+}
+
 /// egui updates its offset after drawing the contents. Use the offset that
-/// positioned this frame's content so the fades never lead it by one frame.
-pub fn scroll_with_fades(
-    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, draw: impl FnOnce(&mut Ui, egui::Rect),
-) {
+/// positioned this frame's content so the scrims never lead it by one frame.
+pub fn scroll_with_fades<R>(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, draw: impl FnOnce(&mut Ui, egui::Rect) -> R,
+) -> R {
+    let surface = ui.stack().bg_color();
+    scroll_scrimmed(ui, area, horizontal, surface, draw)
+}
+
+/// Like [`scroll_with_fades`], over an explicitly painted surface.
+pub fn scroll_with_fades_on<R>(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, surface: Color32,
+    draw: impl FnOnce(&mut Ui, egui::Rect) -> R,
+) -> R {
+    scroll_scrimmed(ui, area, horizontal, surface, draw)
+}
+
+fn scroll_scrimmed<R>(
+    ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, surface: Color32,
+    draw: impl FnOnce(&mut Ui, egui::Rect) -> R,
+) -> R {
     let fade = ui.spacing().scroll.fade;
     ui.spacing_mut().scroll.fade.strength = 0.;
     let output = area.show_viewport(ui, |ui, view| {
         ui.spacing_mut().scroll.fade = fade;
-        draw(ui, view);
+        let value = draw(ui, view);
         // Reserve the paint position before egui draws its scrollbar.
-        (view.min, [ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop)])
+        let slots = [ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop)];
+        (view.min, (value, slots))
     });
     ui.spacing_mut().scroll.fade = fade;
     let rect = output.inner_rect;
+    let (origin, (value, slots)) = output.inner;
     let axis = usize::from(!horizontal);
     let overflow = output.content_size[axis] - rect.size()[axis];
-    if overflow <= 0. || fade.size <= 0. { return; }
-    let (origin, slots) = output.inner;
+    if overflow <= 0. || fade.size <= 0. || fade.strength <= 0. { return value; }
     let offset = origin[axis].clamp(0., overflow);
-    let bg = ui.stack().bg_color();
     use egui::Direction::*;
     let directions = if horizontal { [LeftToRight, RightToLeft] } else { [TopDown, BottomUp] };
     for ((distance, direction), slot) in [offset, overflow - offset].into_iter().zip(directions).zip(slots) {
         if distance <= 0. { continue; }
         let mut strip = rect;
-        let size = fade.size.min(rect.size()[axis] * 0.5);
+        // The scrim grows with the hidden offset until it reaches its full size.
+        let size = fade.size.min(distance).min(rect.size()[axis] * 0.5);
         if direction == LeftToRight || direction == TopDown {
             strip.max[axis] = strip.min[axis] + size;
         } else {
             strip.min[axis] = strip.max[axis] - size;
         }
-        let color = bg.gamma_multiply((distance / fade.size).min(1.) * fade.strength);
-        ui.painter().set(slot, egui::Shape::gradient_rect(strip, direction, [color, Color32::TRANSPARENT]));
+        let mesh = scrim_mesh(strip, direction, surface, fade.strength);
+        ui.painter().set(slot, egui::Shape::mesh(mesh));
     }
+    value
 }
 
 /// The one hover bubble: compact padding, no shadow, placed beside or above its target.
@@ -541,7 +606,7 @@ pub(super) fn tool_button(ui: &mut Ui, icon: Icon, label: &str, icon_tint: Optio
 /// label was elided to fit `max_width`. The label yields before the chevron,
 /// and neither paint nor allocation exceeds the supplied width.
 pub(super) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32, selected: bool) -> (Response, bool) {
-    let title = |s: &str| theme::singleline_job(theme::TypeRole::PrimaryButton, s, pal(ui).text);
+    let title = |s: &str| theme::singleline_job(theme::TypeRole::Button, s, pal(ui).text);
     let natural = ui.painter().layout_job(title(label));
     let natural_width = natural.size().x + TOOL_MENU_CHROME;
     let width = natural_width.min(max_width.max(0.0));
@@ -558,27 +623,52 @@ pub(super) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32, selecte
     } else {
         None
     };
-    let response = symbol_button_state(ui, label, true, vec2(width, theme::TOOLBAR_BUTTON), true, Some(selected), |ui, center, color, open| {
-        let rect = egui::Rect::from_center_size(center, vec2(width, theme::TOOLBAR_BUTTON));
-        if let Some(galley) = galley && galley.size().x <= room + 0.01 {
-            ui.painter().galley(pos2(rect.left() + TOOL_PAD, center.y - galley.size().y / 2.0), galley, pal(ui).text);
-        }
-        let chevron_size = TOOL_CHEVRON_SIZE.min(width);
-        let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
-            TOOL_PAD
+    let (rect, response) = ui.allocate_exact_size(vec2(width, theme::TOOLBAR_BUTTON), Sense::click());
+    let response = hand(response, true);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    // Menu popups toggle after the button is painted. Derive the next state from
+    // the click so the opening and closing frames do not show stale paint.
+    let open = selected != response.clicked();
+    let p = pal(ui);
+    let selection = super::motion::toggle(ui, response.id.with("selection"), open);
+    let hover = super::motion::toggle(ui, response.id.with("hover"), response.hovered() && !open);
+    let resting = lerp_color(Color32::TRANSPARENT, p.hover, hover);
+    let fill = if response.is_pointer_button_down_on() {
+        p.pressed
+    } else {
+        lerp_color(resting, p.pressed, selection)
+    };
+    // The same filled toolbar control as Record, without the split divider.
+    ui.painter().rect(rect, 8, p.control, Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 8, fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    if let Some(galley) = galley && galley.size().x <= room + 0.01 {
+        ui.painter().galley(pos2(rect.left() + TOOL_PAD, rect.center().y - galley.size().y / 2.0), galley, p.text);
+    }
+    let chevron_size = TOOL_CHEVRON_SIZE.min(width);
+    let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
+        TOOL_PAD
+    } else {
+        ((width - chevron_size) / 2.0).max(0.0)
+    };
+    if chevron_size > 0.0 {
+        let color = if open || response.hovered() || response.is_pointer_button_down_on() {
+            p.text
         } else {
-            ((width - chevron_size) / 2.0).max(0.0)
+            p.secondary
         };
-        if chevron_size > 0.0 {
-            chevron(
-                ui,
-                pos2(rect.right() - chevron_pad - chevron_size / 2.0, center.y),
-                chevron_size,
-                color,
-                open,
-            );
-        }
-    });
+        chevron(
+            ui,
+            pos2(rect.right() - chevron_pad - chevron_size / 2.0, rect.center().y),
+            chevron_size,
+            color,
+            open,
+        );
+    }
     (response, elided)
 }
 
@@ -966,15 +1056,96 @@ mod tests {
                     if jump { ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::BOTTOM)); }
                 });
             });
-            let top = out.shapes.iter().any(|s| matches!(&s.shape,
-                egui::Shape::Mesh(m) if m.calc_bounds().top() == 0. && m.calc_bounds().height() == 20.
+            let scrim = out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Mesh(m) if m.calc_bounds().top() == 0. && m.calc_bounds().height() == theme::SCRIM_SIZE
             ));
-            assert_eq!(top, y > 0., "top fade out of sync with visible offset {y}");
+            assert_eq!(scrim, y > 0., "top scrim out of sync with visible offset {y}");
             y
         };
         frame(false);
         frame(true);
         assert!(frame(false) > 0.);
+    }
+
+    #[test]
+    fn scrim_curve_stays_opaque_at_the_edge_and_smooth_to_zero() {
+        assert_eq!(scrim_alpha(0.), 1.);
+        assert_eq!(scrim_alpha(1.), 0.);
+        assert!((scrim_alpha(0.5) - 0.5).abs() < 1e-6);
+        assert!(scrim_alpha(0.1) > 0.95, "the clipped edge must be fully covered");
+        for t in [0.05, 0.1, 0.2] {
+            assert!(scrim_alpha(t) > 1. - t, "edge should stay covered at {t}");
+        }
+        for t in [0.8, 0.9, 0.95] {
+            assert!(scrim_alpha(t) < 1. - t, "tail should taper softly at {t}");
+        }
+        let mut previous = 1.;
+        for i in 1..=100 {
+            let alpha = scrim_alpha(i as f32 / 100.);
+            assert!(alpha <= previous + 1e-6 && alpha >= 0.);
+            previous = alpha;
+        }
+    }
+
+    #[test]
+    fn shared_scrim_matches_the_painted_surface_on_every_overflowing_edge() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let surface = Color32::from_rgb(37, 37, 39);
+        let scrims = |out: &egui::FullOutput| -> Vec<_> {
+            out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.len() == 2 * (SCRIM_STEPS + 1) => {
+                    Some(mesh.clone())
+                }
+                _ => None,
+            }).collect()
+        };
+        // Vertical content overflows both edges once scrolled into the middle.
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(120., 80.))),
+            ..Default::default()
+        }, |ui| {
+            let area = egui::ScrollArea::vertical().vertical_scroll_offset(40.).animated(false);
+            scroll_with_fades_on(ui, area, false, surface, |ui, _| { ui.set_height(300.); });
+        });
+        let vertical = scrims(&out);
+        assert_eq!(vertical.len(), 2, "both vertical edges need a scrim");
+        for mesh in &vertical {
+            assert_eq!(mesh.calc_bounds().height(), theme::SCRIM_SIZE);
+            assert_eq!(mesh.vertices.first().unwrap().color, surface);
+            assert_eq!(mesh.vertices.last().unwrap().color.a(), 0);
+        }
+        assert!(vertical.iter().any(|mesh| (mesh.calc_bounds().top()).abs() < 0.01));
+        assert!(vertical.iter().any(|mesh| (mesh.calc_bounds().bottom() - 80.).abs() < 0.01));
+
+        // Horizontal content paints the matching left and right scrims.
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(120., 80.))),
+            ..Default::default()
+        }, |ui| {
+            let area = egui::ScrollArea::horizontal().horizontal_scroll_offset(40.).animated(false);
+            scroll_with_fades_on(ui, area, true, surface, |ui, _| { ui.set_width(300.); });
+        });
+        let horizontal = scrims(&out);
+        assert_eq!(horizontal.len(), 2, "both horizontal edges need a scrim");
+        for mesh in &horizontal {
+            assert_eq!(mesh.calc_bounds().width(), theme::SCRIM_SIZE);
+            assert_eq!(mesh.vertices.first().unwrap().color, surface);
+            assert_eq!(mesh.vertices.last().unwrap().color.a(), 0);
+        }
+        assert!(horizontal.iter().any(|mesh| (mesh.calc_bounds().left()).abs() < 0.01));
+        assert!(horizontal.iter().any(|mesh| (mesh.calc_bounds().right() - 120.).abs() < 0.01));
+
+        // A small offset grows the scrim from the edge instead of dimming the whole strip.
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(120., 80.))),
+            ..Default::default()
+        }, |ui| {
+            let area = egui::ScrollArea::vertical().vertical_scroll_offset(4.).animated(false);
+            scroll_with_fades_on(ui, area, false, surface, |ui, _| { ui.set_height(300.); });
+        });
+        let small = scrims(&out);
+        assert!(small.iter().any(|mesh| (mesh.calc_bounds().height() - 4.).abs() < 0.01));
     }
 
     fn press_key(key: egui::Key) -> egui::Event {
@@ -1138,7 +1309,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 100.0))),
                 ..Default::default()
             }, |ui| {
-                ellipsis_width = ui.painter().layout_job(theme::singleline_job(theme::TypeRole::PrimaryButton, "…", pal(ui).text)).size().x;
+                ellipsis_width = ui.painter().layout_job(theme::singleline_job(theme::TypeRole::Button, "…", pal(ui).text)).size().x;
                 let (response, elided) = tool_menu_button(ui, label, max_width, false);
                 button = Some(response.rect);
                 returned_elided = elided;
@@ -1213,10 +1384,10 @@ mod tests {
         assert_eq!((pressed_tool.min, pressed_tool.max), (tool.min, tool.max));
         assert_eq!((open_menu.min, open_menu.max), (menu.min, menu.max));
         let p = theme::palette(false);
-        let fill = |output: &egui::FullOutput, rect: egui::Rect| output.shapes.iter().find_map(|shape| match &shape.shape {
+        let fill = |output: &egui::FullOutput, rect: egui::Rect| output.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Rect(shape) if shape.rect == rect => Some(shape.fill),
             _ => None,
-        });
+        }).last();
         assert_eq!(fill(&idle, tool), None);
         assert_eq!(fill(&hovered, tool), Some(p.hover));
         assert_eq!(fill(&pressed, tool), Some(p.pressed));
@@ -1392,7 +1563,8 @@ mod tests {
                 egui::Shape::Rect(r) => Some(r),
                 _ => None,
             });
-            let pad = rects.find(|r| r.rect.size() == vec2(width, 172.)).unwrap().rect;
+            let pad = rects.find(|r| (r.rect.width() - width).abs() < 0.01
+                && (r.rect.height() - crate::app::shadow::PAD_HEIGHT).abs() < 0.01).unwrap().rect;
             let fields: Vec<_> = rects.filter(|r| r.rect.height() == theme::CONTROL_H && r.fill.a() == 255)
                 .map(|r| r.rect).collect();
             let [x, y, w, h] = fields[..] else { panic!("{fields:?}") };
