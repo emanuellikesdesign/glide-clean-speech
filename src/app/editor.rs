@@ -125,6 +125,8 @@ pub struct Editor {
     playing: Option<(Instant, f64)>,
     pub selection: Selection,
     pub tab: Tab,
+    inspector_hidden: bool,
+    pub(super) split_pair: Option<(u64, u64)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
     last_commit: Option<Instant>,
@@ -199,6 +201,8 @@ impl Editor {
             playing: None,
             selection: Selection::None,
             tab,
+            inspector_hidden: false,
+            split_pair: None,
             undo: vec![],
             redo: vec![],
             last_commit: None,
@@ -367,13 +371,18 @@ impl Editor {
     pub fn split(&mut self) {
         let src = self.source_at_playhead();
         let map = self.preview.scene.map.clone();
+        let mut pair = None;
         self.edit(|p| {
             if p.timeline.slices.is_empty() {
                 let id = p.timeline.new_id();
                 p.timeline.slices.push(Slice { id, start: 0.0, end: map.source_end(), ..Default::default() });
             }
-            crate::engine::typing::split_at(&mut p.timeline, src);
+            if crate::engine::typing::split_at(&mut p.timeline, src) {
+                pair = p.timeline.slices.windows(2).find(|s| s[0].end == src && s[1].start == src)
+                    .map(|s| (s[0].id, s[1].id));
+            }
         });
+        self.split_pair = pair;
     }
 
     /// Cut a range where content under a mask moved out of the edit.
@@ -877,7 +886,7 @@ impl Editor {
                     ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
                     // Center history on the window, independent of the project name.
                     let bar = ui.available_rect_before_wrap();
-                    let center = bar.center().x - (f32::from(theme::toolbar_left()) - f32::from(theme::TOOLBAR_INSET)) / 2.0;
+                    let center = ui.ctx().content_rect().center().x;
                     let pair_width = 2.0 * theme::TOOLBAR_BUTTON + theme::DETAIL_GAP;
                     let action_gap = 3. * theme::GRID;
                     let export_w = widgets::primary_tool_button_width(ui, "Export");
@@ -921,35 +930,40 @@ impl Editor {
         let p = pal(ui);
         self.toolbar(ui, chrome);
 
-        // Inspector.
-        egui::Panel::right("inspector")
-            .exact_size(theme::PANEL_W)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(p.inspector).inner_margin(widgets::inspector_margin(theme::PANEL_INSET)))
-            .show(ui, |ui| {
-                widgets::set_slider_background(ui, p.inspector);
-                widgets::inspector_scroll_style(ui);
-                let tab = (self.selection == Selection::None).then_some(self.tab);
-                super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
-                if self.selection == Selection::None && self.tab == Tab::Teleprompter {
-                    let area = egui::ScrollArea::vertical().id_salt("editor-script")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-                    let surface = pal(ui).inspector;
-                    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
-                        widgets::inspector_content(ui);
-                        chrome.script_panel(ui);
-                    });
-                } else {
-                    inspector::ui(ui, self);
-                }
-            });
+        // Keep the timeline scale stable while dragging in the expanded view.
+        if self.selection != Selection::None && !ui.input(|i| i.pointer.primary_down()) {
+            self.inspector_hidden = false;
+        }
+        if !self.inspector_hidden {
+            egui::Panel::right("inspector")
+                .exact_size(theme::PANEL_W)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(p.inspector).inner_margin(widgets::inspector_margin(theme::PANEL_INSET)))
+                .show(ui, |ui| {
+                    widgets::set_slider_background(ui, p.inspector);
+                    widgets::inspector_scroll_style(ui);
+                    let tab = (self.selection == Selection::None).then_some(self.tab);
+                    super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
+                    if tab == Some(Tab::Teleprompter) {
+                        let area = egui::ScrollArea::vertical().id_salt("editor-script")
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                        let surface = pal(ui).inspector;
+                        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+                            widgets::inspector_content(ui);
+                            chrome.script_panel(ui);
+                        });
+                    } else {
+                        inspector::ui(ui, self);
+                    }
+                });
+        }
 
         // Timeline.
         const SEPARATOR_GAP: f32 = 12.0;
         const TOOL_INSET: i8 = SEPARATOR_GAP as i8;
-        let (warns, speech, voice) = timeline::animated_extra(ui, &self);
+        let rows = timeline::Rows::new(Some(ui), self);
         egui::Panel::bottom("timeline")
-            .exact_size(timeline::panel_height(self, SEPARATOR_GAP, warns + speech + voice))
+            .exact_size(timeline::panel_height(SEPARATOR_GAP, rows))
             .frame(egui::Frame::new().fill(p.inspector).inner_margin(egui::Margin {
                 top: TOOL_INSET, bottom: theme::DETAIL_GAP as i8,
                 left: theme::GROUP_GAP as i8, right: theme::GROUP_GAP as i8,
@@ -961,10 +975,12 @@ impl Editor {
                 let r = ui.available_rect_before_wrap();
                 ui.painter().hline(r.expand(theme::GROUP_GAP).x_range(), r.top(), egui::Stroke::new(1., p.separator));
                 ui.add_space(timeline::RULER_GAP);
-                timeline::ui(ui, self);
+                timeline::draw(ui, self, rows);
             });
 
-        if let Some(tab) = super::rail::editor(ui, (self.selection == Selection::None).then_some(self.tab)) {
+        let selected = (!self.inspector_hidden && self.selection == Selection::None).then_some(self.tab);
+        if let Some(tab) = super::rail::editor(ui, selected) {
+            self.inspector_hidden = selected == Some(tab);
             self.selection = Selection::None;
             self.tab = tab;
         }

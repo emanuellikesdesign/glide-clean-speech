@@ -14,6 +14,7 @@ These interface icons have individual SVG Repo source records (public domain):
 - `card-stack.png` — https://www.svgrepo.com/show/535248/card-stack.svg
 - `command.png` — https://www.svgrepo.com/svg/535321/command
 - `comments-slash.png` — https://www.svgrepo.com/svg/535322/comments-slash
+- `copy.png`: https://www.svgrepo.com/svg/535325/copy
 - `indent.png` — https://www.svgrepo.com/svg/535450/indent
 - `cursor.png` — https://www.svgrepo.com/show/535338/cursor.svg
 - `volume-high.png` — https://www.svgrepo.com/show/535722/volume-high.svg

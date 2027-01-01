@@ -422,6 +422,66 @@ pub fn tab_content(ui: &mut Ui, tab: Id) {
     ui.multiply_opacity(0.2 + 0.8 * progress);
 }
 
+/// Project the painted face about its top edge. Text and icons rotate with
+/// their surfaces. Only moving faces need an extra tessellation pass.
+pub(super) struct Flip(usize);
+
+impl Flip {
+    pub fn begin(ui: &Ui) -> Self {
+        Self(ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0)))
+    }
+
+    pub fn finish(self, ui: &Ui, face: Rect, amount: f32) {
+        if amount >= 1. || face.height() <= 0. { return; }
+        let ctx = ui.ctx();
+        let layer = ui.layer_id();
+        let viewport = ui.clip_rect();
+        let shapes = ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            let mut shapes = Vec::new();
+            for i in self.0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                    let shape = std::mem::replace(&mut s.shape, egui::Shape::Noop);
+                    if amount <= 0. { return; }
+                    // Rotate the full face before applying the viewport. Otherwise
+                    // the bottom lane disappears halfway through a flip.
+                    let mut clip_rect = s.clip_rect;
+                    if clip_rect.bottom() >= viewport.bottom().min(face.top() + amount * face.height()) {
+                        clip_rect.max.y = clip_rect.bottom().max(face.bottom());
+                    }
+                    shapes.push(egui::epaint::ClippedShape { clip_rect, shape });
+                });
+            }
+            shapes
+        });
+        if amount <= 0. { return; }
+        let depth = (1. - amount * amount).sqrt();
+        let center = face.intersect(viewport).center().x;
+        let project = |p: egui::Pos2| {
+            let y = p.y - face.top();
+            let t = (y / face.height()).clamp(0., 1.);
+            let scale = 1. / (1. + depth * t * 0.075);
+            pos2(center + (p.x - center) * scale, face.top() + y * amount * (1. + depth * 0.075) * scale)
+        };
+        let primitives = ctx.tessellate(shapes, ctx.pixels_per_point());
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            for item in primitives {
+                let egui::epaint::Primitive::Mesh(mut mesh) = item.primitive else { continue };
+                for v in &mut mesh.vertices {
+                    v.pos = project(v.pos);
+                    v.color = v.color.gamma_multiply(1. - depth * 0.26);
+                }
+                let clip = item.clip_rect.intersect(face);
+                if !clip.is_positive() { continue; }
+                let clip = Rect::from_two_pos(project(clip.min), project(clip.max))
+                    .union(Rect::from_two_pos(project(clip.left_bottom()), project(clip.right_top())));
+                list.add(viewport.intersect(clip), egui::Shape::mesh(mesh));
+            }
+        });
+    }
+}
+
 /// Start a control that appears for the first time from closed, so it unfolds
 /// instead of arriving fully drawn.
 pub fn insert(ui: &Ui, id: impl egui::AsId) {
@@ -435,9 +495,21 @@ pub fn insert(ui: &Ui, id: impl egui::AsId) {
 pub fn settings<T: Clone + Send + Sync + 'static>(
     ui: &mut Ui, id: Id, current: Option<&mut T>, lead: f32, draw: impl FnOnce(&mut Ui, &mut T),
 ) -> f32 {
+    animate_settings(ui, id, current, lead, false, draw)
+}
+
+pub fn flip_settings<T: Clone + Send + Sync + 'static>(
+    ui: &mut Ui, id: Id, current: Option<&mut T>, draw: impl FnOnce(&mut Ui, &mut T),
+) {
+    animate_settings(ui, id, current, 0., true, draw);
+}
+
+fn animate_settings<T: Clone + Send + Sync + 'static>(
+    ui: &mut Ui, id: Id, current: Option<&mut T>, lead: f32, flip: bool, draw: impl FnOnce(&mut Ui, &mut T),
+) -> f32 {
     let key = id.with("closing-settings");
     let removed = current.is_none();
-    let amount = collapse_inner(ui, id, !removed, lead, true, |ui| {
+    let amount = collapse_inner(ui, id, !removed, lead, true, flip, |ui| {
         if let Some(current) = current {
             if ui.is_enabled() {
                 draw(ui, current);
@@ -458,10 +530,10 @@ pub fn settings<T: Clone + Send + Sync + 'static>(
 /// Reveal optional controls and reserve their height while they open.
 /// Hidden closures are not run, so they cannot retain focus or mutate state.
 pub fn collapse(ui: &mut Ui, id: Id, visible: bool, content: impl FnOnce(&mut Ui)) {
-    collapse_inner(ui, id, visible, 0., false, content);
+    collapse_inner(ui, id, visible, 0., false, false, content);
 }
 
-fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, lead: f32, paint_closing: bool, content: impl FnOnce(&mut Ui)) -> f32 {
+fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, lead: f32, paint_closing: bool, flip: bool, content: impl FnOnce(&mut Ui)) -> f32 {
     let ctx = ui.ctx().clone();
     let seen_id = id.with("seen");
     let seen = ctx.data(|data| data.get_temp::<bool>(seen_id).unwrap_or(false));
@@ -517,7 +589,8 @@ fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, lead: f32, paint_closing: 
         .layout(*ui.layout()));
     // The layout bounds scroll with the content. Once open, inherit the
     // viewport clip so controls below the initial fold can scroll into view.
-    if transitioning {
+    let face = (flip && transitioning).then(|| Flip::begin(ui));
+    if transitioning && !flip {
         let reveal = Rect::from_min_size(top, vec2(width, stored_height * amount));
         child.set_clip_rect(child.clip_rect().intersect(reveal));
     }
@@ -525,17 +598,18 @@ fn collapse_inner(ui: &mut Ui, id: Id, visible: bool, lead: f32, paint_closing: 
         // Moving targets should not accept input until fully revealed.
         let opacity = child.opacity();
         child.disable();
-        child.set_opacity(opacity * amount);
+        child.set_opacity(if flip { opacity } else { opacity * amount });
     }
     content(&mut child);
 
     let content_height = child.min_size().y;
     // Clip and cursor allocation share one height basis. The new
     // measurement takes effect on the next frame, including in nested collapses.
-    let measured_height = if transitioning { stored_height } else { content_height };
+    let measured_height = if transitioning && !flip { stored_height } else { content_height };
     // Keep trailing spacing outside the measured rect so nested groups count it once.
     let height = measured_height * amount;
     let content_rect = Rect::from_min_size(top, vec2(width, content_height));
+    if let Some(face) = face { face.finish(ui, content_rect, amount); }
     ui.spacing_mut().item_spacing.y = spacing * amount;
     ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.spacing_mut().item_spacing.y = spacing;
@@ -561,6 +635,32 @@ mod tests {
             time: Some(time),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn rotating_controls_project_the_whole_face_and_settle_with_reduce_motion() {
+        let ctx = Context::default();
+        let render = |time, visible: bool, duration| {
+            crate::app::test_frame(&ctx, input(time), |ui| {
+                ui.style_mut().animation_time = duration;
+                flip_settings(ui, Id::new("face"), visible.then_some(&mut ()), |ui, _| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(200., 30.), Sense::hover());
+                    ui.painter().rect_filled(rect, 0, egui::Color32::WHITE);
+                });
+            })
+        };
+        render(0., false, DURATION);
+        render(0.01, true, DURATION);
+        let mid = render(0.09, true, DURATION);
+        let mesh = mid.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Mesh(m) => Some(m), _ => None,
+        }).unwrap();
+        let bounds = mesh.calc_bounds();
+        assert!(bounds.height() > 1. && bounds.height() < 30.);
+        assert!(mesh.vertices.iter().filter(|v| v.pos.y > bounds.center().y)
+            .all(|v| v.pos.x > bounds.left() && v.pos.x < bounds.right()));
+        let settled = render(0.1, true, 0.);
+        assert!(settled.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.height() == 30.)));
     }
 
     fn frame(ctx: &Context, time: f64, visible: bool) -> egui::FullOutput {

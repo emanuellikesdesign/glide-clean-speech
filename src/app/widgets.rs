@@ -572,7 +572,8 @@ const TOOL_PAD: f32 = 8.0;
 const TOOL_ICON_SIZE: f32 = 16.0;
 const TOOL_LABEL_X: f32 = 32.0;
 const TOOL_CHEVRON_SIZE: f32 = 12.0;
-const TOOL_MENU_CHROME: f32 = 36.0;
+const TOOL_MENU_LEFT: f32 = TOOL_PAD + 4.;
+const TOOL_MENU_CHROME: f32 = TOOL_MENU_LEFT + 28.;
 const TOOL_MENU_MIN_WIDTH: f32 = 2.0 * TOOL_PAD + TOOL_CHEVRON_SIZE;
 
 /// Width of the toolbar button used by the timeline and the editor title bar.
@@ -647,7 +648,7 @@ pub(super) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32, selecte
         ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
     }
     if let Some(galley) = galley && galley.size().x <= room + 0.01 {
-        ui.painter().galley(pos2(rect.left() + TOOL_PAD, rect.center().y - galley.size().y / 2.0), galley, p.text);
+        ui.painter().galley(pos2(rect.left() + TOOL_MENU_LEFT, rect.center().y - galley.size().y / 2.0), galley, p.text);
     }
     let chevron_size = TOOL_CHEVRON_SIZE.min(width);
     let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
@@ -1247,8 +1248,8 @@ mod tests {
         let title = text("Legacy clamp");
         let chevron = icon(Icon::AngleDown);
         assert!(!menu_elided);
-        assert_eq!(menu.size(), vec2(title.galley.size().x + 36.0, theme::TOOLBAR_BUTTON));
-        assert_eq!(title.pos.x - menu.left(), 8.0);
+        assert_eq!(menu.size(), vec2(title.galley.size().x + 40.0, theme::TOOLBAR_BUTTON));
+        assert_eq!(title.pos.x - menu.left(), 12.0);
         assert_eq!(chevron.center().x, menu.right() - 14.0);
         assert_eq!(chevron.width(), 12.0);
         assert_eq!(chevron.left() - (title.pos.x + title.galley.size().x), 8.0);
@@ -1344,7 +1345,7 @@ mod tests {
                 let last = title.galley.rows.last().and_then(|row| row.row.glyphs.last()).map(|glyph| glyph.chr);
                 assert!(title.galley.elided);
                 assert_eq!(last, Some('…'));
-                assert_eq!(title.pos.x, rect.left() + TOOL_PAD);
+                assert_eq!(title.pos.x, rect.left() + 12.);
                 assert!(title.galley.size().x <= label_room + 0.01);
                 assert!(title.pos.x + title.galley.size().x + TOOL_PAD <= chevron.left() + 0.01);
             }

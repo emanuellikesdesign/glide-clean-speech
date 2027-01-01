@@ -57,16 +57,25 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         .flatten()
         .filter(|w| w.removed.is_none())
         .count();
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), theme::BODY_LINE_H), egui::Layout::left_to_right(Align::Center), |ui| {
+    let now = ui.input(|i| i.time);
+    let copied = now < ed.speech.copied_until;
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), theme::CONTROL_H), egui::Layout::left_to_right(Align::Center), |ui| {
         ui.label(theme::text(theme::TypeRole::Heading, "Transcript", colors.text));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let unit = if count == 1 { "word" } else { "words" };
-            widgets::caption(ui, &format!("{count} {unit}"));
+            let icon = if copied { widgets::Icon::Checkmark } else { widgets::Icon::Copy };
+            let copy = widgets::symbol_button(ui, "Copy final text", true, egui::Vec2::splat(theme::CONTROL_H), true,
+                |ui, center, color| icon.paint(ui, center, 16., if copied { colors.accent_text } else { color }));
+            if copy.on_hover_text(if copied { "Copied" } else { "Copy final text" }).clicked() {
+                ui.ctx().copy_text(
+                    tracks.iter().map(|words| transcript::clean_text(words)).collect::<Vec<_>>().join("\n\n"),
+                );
+                ed.speech.copied_until = now + 1.5;
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(1510));
+            }
         });
     });
-    // Keep the text in place when the last cut is restored.
-    let summary = if tl.speech.is_empty() { "No cuts applied".to_owned() } else { speech::summary(tl) };
-    widgets::description(ui, &summary);
+    let unit = if count == 1 { "word" } else { "words" };
+    widgets::description(ui, &format!("{count} {unit}"));
     widgets::choice(ui, &mut ed.speech.clean, &[(false, "Review cuts"), (true, "Final text")]);
     let clean = ed.speech.clean;
     if !transcript::covers_narration(tl) {
@@ -87,7 +96,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
         Color32::from_rgb(176, 56, 49)
     };
     let mut followed = false;
-    let text_height = (ui.available_height() - theme::TASK_GAP - theme::CONTROL_H).max(0.);
+    let text_height = ui.available_height();
     ui.set_max_width(scroll_width);
     let area = egui::ScrollArea::vertical()
         .id_salt("transcript-text")
@@ -192,17 +201,6 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 }
             }
         });
-    widgets::inspector_content(ui);
-    widgets::panel_divider(ui);
-    let now = ui.input(|i| i.time);
-    let label = if now < ed.speech.copied_until { "Copied" } else { "Copy final text" };
-    if ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label)).clicked() {
-        ui.ctx().copy_text(
-            tracks.iter().map(|words| transcript::clean_text(words)).collect::<Vec<_>>().join("\n\n"),
-        );
-        ed.speech.copied_until = now + 1.5;
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1510));
-    }
     if let Some(action) = action {
         speech::perform(ed, action);
     }

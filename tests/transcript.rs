@@ -222,13 +222,21 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
     assert_eq!(ed.playhead, 660.);
     let review = frame(&mut ed, vec![]);
     let switch = find(&review, "Review cuts").unwrap();
-    let copy = find(&review, "Copy final text").unwrap();
-    assert!(switch.y < find(&review, "Hello").unwrap().y && copy.y > 600.);
+    let title = find(&review, "Transcript").unwrap();
+    let count = find(&review, "3 words").unwrap();
+    assert!(title.y < count.y && count.y < switch.y);
+    assert!(switch.y < find(&review, "Hello").unwrap().y);
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", "copy")))).unwrap();
+    let copy = review.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Mesh(m) if m.texture_id == texture.id() => Some(m.calc_bounds().center()),
+        _ => None,
+    }).unwrap();
+    assert!(copy.x > title.x && (copy.y - title.y).abs() < 4.);
     click(&mut ed, "Final text");
     let out = frame(&mut ed, vec![]);
     assert!(find(&out, "um").is_none());
-    assert_eq!(find(&out, "Copy final text").unwrap(), copy);
-    let out = click(&mut ed, "Copy final text");
+    assert_eq!(find(&out, "3 words").unwrap(), count);
+    let out = click_at(&mut ed, copy);
     assert!(
         out.platform_output
             .commands

@@ -205,7 +205,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         if shot.menu.as_deref() == Some("hover-loop") {
             // Loop is the third transport tool, after Play and From the beginning.
             // The tools sit at the top of the timeline panel, below its 12-point inset.
-            let panel = editor.as_ref().map_or(0.0, |ed| super::timeline::panel_height(ed, 12.0, super::timeline::extra_height(ed)));
+            let panel = editor.as_ref().map_or(0.0, |ed| super::timeline::panel_height(12.0, super::timeline::Rows::new(None, ed)));
             let x = theme::GROUP_GAP + 80.0 + 30.0 + 2.0 * theme::ROW_GAP + 15.0;
             let y = h - panel + 12.0 + theme::CONTROL_H / 2.;
             input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));

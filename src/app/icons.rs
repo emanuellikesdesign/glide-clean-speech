@@ -34,6 +34,7 @@ pub enum Icon {
     ArrowUpLeft,
     ArrowUpRight,
     Checkmark,
+    Copy,
     Circle,
     CirclePause,
     CircleStop,
@@ -106,6 +107,7 @@ impl Icon {
             Self::ArrowUpLeft => "arrow-up-left",
             Self::ArrowUpRight => "arrow-up-right",
             Self::Checkmark => "checkmark",
+            Self::Copy => "copy",
             Self::Circle => "circle",
             Self::CirclePause => "circle-pause",
             Self::CircleStop => "circle-stop",
@@ -186,6 +188,7 @@ impl Icon {
             ArrowUpLeft => "arrow-up-left",
             ArrowUpRight => "arrow-up-right",
             Checkmark => "checkmark",
+            Copy => "copy",
             Circle => "circle",
             CirclePause => "circle-pause",
             CircleStop => "circle-stop",
@@ -243,8 +246,12 @@ impl Icon {
 
     /// Paint the icon stretched to `rect`.
     pub fn paint_rect(self, ui: &Ui, rect: Rect, tint: Color32) {
+        self.paint_part(ui, rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), tint);
+    }
+
+    pub(super) fn paint_part(self, ui: &Ui, rect: Rect, uv: Rect, tint: Color32) {
         let tex = self.texture(ui.ctx());
-        ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        ui.painter().image(tex.id(), rect, uv, tint);
     }
 
     /// Paint the icon rotated clockwise by `angle` radians around `center`.
@@ -339,7 +346,7 @@ mod tests {
             Icon::ArrowsRepeat, Icon::ArrowsRotateClockwise, Icon::ArrowULeftUp, Icon::ArrowURightUp, Icon::ArrowUpLeft, Icon::ArrowUpRight, Icon::Checkmark,
             Icon::Circle, Icon::CirclePause, Icon::CircleStop, Icon::ClosedCaptioning, Icon::Cog, Icon::Crop,
             Icon::Layers, Icon::Cursor, Icon::Desktop, Icon::EyeSlash, Icon::Flashlight, Icon::Hand, Icon::Image, Icon::Images, Icon::Indent,
-            Icon::Keyboard, Icon::Mobile, Icon::Moon, Icon::Pause, Icon::Play, Icon::Robot, Icon::Scissors, Icon::Screencast,
+            Icon::Copy, Icon::Keyboard, Icon::Mobile, Icon::Moon, Icon::Pause, Icon::Play, Icon::Robot, Icon::Scissors, Icon::Screencast,
             Icon::SkipBackward, Icon::SquarePlus, Icon::Stop, Icon::Stopwatch, Icon::Sun, Icon::Text,
             Icon::TriangleExclamation, Icon::Trash, Icon::VectorSquare, Icon::Video, Icon::VideoCamera, Icon::VolumeHigh,
             Icon::VolumeX, Icon::Waveform, Icon::Window, Icon::X, Icon::ZoomIn, Icon::ZoomOut,

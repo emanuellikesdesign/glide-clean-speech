@@ -645,7 +645,7 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
     };
     segments(ui, "", &mut c.shape, &[(S::Circle, "Circle"), (S::Squircle, "Squircle"), (custom, "Custom")]);
     let dimensions = !matches!(c.shape, S::Circle | S::Squircle);
-    super::motion::settings(ui, ui.id().with("custom-shape"), dimensions.then_some(&mut *c), 0., |ui, c| {
+    super::motion::flip_settings(ui, ui.id().with("custom-shape"), dimensions.then_some(&mut *c), |ui, c| {
         let row = block(ui, ROW);
         let pitch = (row.width() + 8.) / 3.;
         let field = |i: f32| Rect::from_min_size(row.min + vec2(i * pitch, 0.), vec2(pitch - 8., ROW));
@@ -674,7 +674,7 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
         }
     });
     let roundness = !dimensions && c.shape.uses_roundness();
-    super::motion::settings(ui, ui.id().with("shape-radius"), roundness.then_some(&mut c.roundness), 0., |ui, roundness| {
+    super::motion::flip_settings(ui, ui.id().with("shape-radius"), roundness.then_some(&mut c.roundness), |ui, roundness| {
         let row = block(ui, ROW);
         let mut radius = *roundness * 2.;
         if percent(ui, row, "Roundness", &mut radius, 0. ..=100., 1.) {
