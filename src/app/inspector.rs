@@ -22,17 +22,36 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
     widgets::panel_spacing(ui);
     widgets::inspector_scroll_style(ui);
     if ed.selection == Selection::None && ed.tab == Tab::Transcript {
+        // Give unused caption space back to the playback-following transcript.
+        let height_id = ui.id().with("caption-height");
+        let available = ui.available_height();
+        let limit = (available * 0.45).min(320.);
+        let height = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(theme::CONTROL_H).min(limit);
+        let top = (available - height - theme::TASK_GAP - theme::ROW_GAP).max(0.);
+        ui.allocate_ui(vec2(ui.available_width(), top), |ui| {
+            super::transcript::panel(ui, ed);
+        });
+        ui.scope(|ui| {
+            widgets::inspector_content(ui);
+            widgets::panel_divider(ui);
+        });
         let mut draft = ed.project.clone();
         let area = egui::ScrollArea::vertical()
             .id_salt("caption-options")
-            .max_height(260.0)
+            .max_height(limit)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let surface = pal(ui).inspector;
-        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| { widgets::inspector_content(ui); captions(ui, ed, &mut draft); });
+        let measured = widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+            widgets::inspector_content(ui);
+            captions(ui, ed, &mut draft);
+            ui.min_rect().height()
+        });
+        ui.data_mut(|d| d.insert_temp(height_id, measured));
+        if (measured.min(limit) - height).abs() > 0.5 {
+            ui.ctx().request_discard("caption controls changed height");
+        }
         ed.commit(draft);
-        widgets::gap(ui, theme::GROUP_GAP);
-        super::transcript::panel(ui, ed);
         return;
     }
     let panel = (ed.selection == Selection::None).then_some(ed.tab);
@@ -812,19 +831,45 @@ mod tests {
         crate::synth::write_package(&path, 1.0, 640, 400).unwrap();
         let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
         ed.tab = Tab::Transcript;
+        ed.project.style.captions.show = false;
+        ed.rec.transcript = vec![crate::project::recording::Word {
+            start: 0., end: 500., text: "Example".into(),
+        }];
         let ctx = Context::default();
         theme::apply(&ctx);
-        let output = crate::app::test_frame(&ctx, RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280.0, 900.0))),
-            ..Default::default()
-        }, |panel| ui(panel, &mut ed));
-        let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.text()),
-            _ => None,
-        }).collect();
-        for expected in ["Show captions", "Text size", "Transcript"] {
-            assert!(texts.contains(&expected), "merged Transcript tab is missing {expected}");
-        }
+        crate::app::disable_animations(&ctx);
+        let mut render = |events| {
+            let output = crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300., 720.))),
+                events, ..Default::default()
+            }, |panel| ui(panel, &mut ed));
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                _ => None,
+            }).collect::<std::collections::HashMap<_, _>>()
+        };
+        let off = render(vec![]);
+        assert!(off["Transcript"].y < off["Captions"].y);
+        assert!(!off.contains_key("Show captions") && !off.contains_key("Text size"));
+        let mut click = |pos| {
+            for pressed in [true, false] {
+                render(vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Default::default(),
+                }]);
+            }
+            render(vec![])
+        };
+        let on = click(off["Captions"]);
+        assert!(on["Text size"].y < on["Edit captions"].y);
+        assert!(!on.contains_key("Example"));
+        let editing = click(on["Edit captions"]);
+        assert!(editing.contains_key("Example"));
+        let closed = click(editing["Edit captions"]);
+        assert!(!closed.contains_key("Example"));
+        let confirm = click(closed["Transcribe again"]);
+        assert!(confirm.contains_key("Transcribe microphone"));
+        assert!(click(confirm["Cancel"]).contains_key("Transcribe again"));
+        assert!(ed.transcribing.is_none());
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1431,13 +1476,11 @@ pub(super) fn camera(ui: &mut Ui, d: &mut Project, has: bool) {
 }
 
 fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
-    widgets::heading_text(ui, "Captions");
-    toggle_row(ui, "Show captions", &mut d.style.captions.show);
-    super::motion::collapse(ui, ui.id().with("captions-text-size"), d.style.captions.show, |ui| {
-        slider(ui, "Text size", &mut d.style.captions.size, 0.5..=2.0, "×");
-    });
-    let title = if ed.rec.transcript.is_empty() { "Transcription" } else { "Edit captions" };
-    divided_section(ui, title, |ui| {
+    panel::begin(ui);
+    let s = &mut d.style.captions;
+    panel::switch(ui, "Captions", &mut s.show, true);
+    super::motion::settings(ui, ui.id().with("caption-settings"), s.show.then_some(s), 0., |ui, s| {
+        slider(ui, "Text size", &mut s.size, 0.5..=2.0, "×");
         if ed.rec.transcript.is_empty() {
             if ed.rec.meta.mic.is_some() {
                 transcribe_controls(ui, ed);
@@ -1445,52 +1488,70 @@ fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
                 widgets::description(ui, "Record with the microphone to generate captions.");
             }
         } else {
-            widgets::description(ui, &format!("{} words · Click a line to edit", ed.rec.transcript.len()));
-            widgets::disclosure("Transcribe again").show(ui, |ui| {
-                caption(ui, "Replaces the current captions, including your edits.");
+            let edit_id = ui.id().with("edit-captions");
+            let mut edit = ui.data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
+            if panel::toggle_row(ui, "Edit captions", &mut edit) {
+                ui.data_mut(|d| d.insert_temp(edit_id, edit));
+            }
+            let confirm_id = ui.id().with("replace-captions");
+            let confirm = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
+            if ed.transcribing.is_some() {
                 transcribe_controls(ui, ed);
-            });
-            let lines = crate::engine::captions::lines(&ed.rec.transcript);
-            let mut edited = None;
-            for (i, line) in lines.iter().enumerate() {
-                let id = ui.id().with(("caption-line", i, line.start.to_bits()));
-                let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line.text());
-                ui.horizontal(|ui| {
-                    widgets::small_label(ui, &widgets::fmt_time(line.start));
-                    let r = widgets::with_role_leading(ui, theme::TypeRole::Body, |ui| {
-                        ui.add(egui::TextEdit::multiline(&mut buf)
-                            .desired_rows(1)
-                            .margin(egui::Margin::symmetric(theme::ROW_GAP as i8, theme::DETAIL_GAP as i8))
-                            .min_size(vec2(0., theme::CONTROL_H))
-                            .vertical_align(egui::Align::Center)
-                            .desired_width(f32::INFINITY)
-                            .font(theme::TypeRole::Body.font()))
-                    });
-                    if r.changed() {
-                        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
-                    }
-                    if r.lost_focus() {
-                        ui.data_mut(|d| d.remove::<String>(id));
-                        let buf = buf.replace(['\r', '\n'], " ");
-                        if buf != line.text() {
-                            edited = Some((line.clone(), buf.clone()));
-                        }
-                    }
-                });
-            }
-            if let Some((line, text)) = edited {
-                let mut words = ed.rec.transcript.clone();
-                crate::engine::captions::edit_line(&mut words, &line, &text);
-                match crate::project::write_json(&crate::transcribe::transcript_path(&ed.package), &words) {
-                    Ok(()) => {
-                        ed.rec.transcript = words;
-                        ed.preview.set_project(&ed.project, &ed.rec);
-                    }
-                    Err(e) => ed.status = Some(format!("Couldn't save captions: {e:#}")),
+            } else if confirm {
+                caption(ui, "This replaces your captions, including any edits.");
+                transcribe_controls(ui, ed);
+                if panel::action(ui, "Cancel").clicked() || ed.transcribing.is_some() {
+                    ui.data_mut(|d| d.remove::<bool>(confirm_id));
                 }
+            } else if panel::action(ui, "Transcribe again").clicked() {
+                ui.data_mut(|d| d.insert_temp(confirm_id, true));
             }
+            super::motion::collapse(ui, edit_id, edit, |ui| caption_lines(ui, ed));
         }
     });
+}
+
+fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
+    widgets::description(ui, &format!("{} words · Click a line to edit", ed.rec.transcript.len()));
+    let lines = crate::engine::captions::lines(&ed.rec.transcript);
+    let mut edited = None;
+    for (i, line) in lines.iter().enumerate() {
+        let id = ui.id().with(("caption-line", i, line.start.to_bits()));
+        let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line.text());
+        ui.horizontal(|ui| {
+            widgets::small_label(ui, &widgets::fmt_time(line.start));
+            let r = widgets::with_role_leading(ui, theme::TypeRole::Body, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut buf)
+                    .desired_rows(1)
+                    .margin(egui::Margin::symmetric(theme::ROW_GAP as i8, theme::DETAIL_GAP as i8))
+                    .min_size(vec2(0., theme::CONTROL_H))
+                    .vertical_align(egui::Align::Center)
+                    .desired_width(f32::INFINITY)
+                    .font(theme::TypeRole::Body.font()))
+            });
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+            }
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(id));
+                let buf = buf.replace(['\r', '\n'], " ");
+                if buf != line.text() {
+                    edited = Some((line.clone(), buf));
+                }
+            }
+        });
+    }
+    if let Some((line, text)) = edited {
+        let mut words = ed.rec.transcript.clone();
+        crate::engine::captions::edit_line(&mut words, &line, &text);
+        match crate::project::write_json(&crate::transcribe::transcript_path(&ed.package), &words) {
+            Ok(()) => {
+                ed.rec.transcript = words;
+                ed.preview.set_project(&ed.project, &ed.rec);
+            }
+            Err(e) => ed.status = Some(format!("Couldn't save captions: {e:#}")),
+        }
+    }
 }
 
 /// Quiet engine status and the Transcribe button (or progress while running).

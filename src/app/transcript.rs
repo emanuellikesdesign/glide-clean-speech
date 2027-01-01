@@ -192,11 +192,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 }
             }
         });
-    widgets::inspector_content(ui);
-    widgets::panel_divider(ui);
     let now = ui.input(|i| i.time);
     let label = if now < ed.speech.copied_until { "Copied" } else { "Copy final text" };
-    if ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label)).clicked() {
+    let copy = ui.scope(|ui| {
+        widgets::inspector_content(ui);
+        widgets::panel_divider(ui);
+        super::panel::action(ui, label).clicked()
+    });
+    if copy.inner {
         ui.ctx().copy_text(
             tracks.iter().map(|words| transcript::clean_text(words)).collect::<Vec<_>>().join("\n\n"),
         );
