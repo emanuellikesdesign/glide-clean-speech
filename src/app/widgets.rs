@@ -2526,7 +2526,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
                         egui::Align2::CENTER_CENTER,
                         *label,
                         segment_font.clone(),
-                        p.text,
+                        if sel { p.accent_text } else { p.text },
                     );
                     if response.clicked() && !sel {
                         *value = *v;

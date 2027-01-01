@@ -1,4 +1,4 @@
-//! Speech cleanup and cut review in the Audio inspector.
+//! Filler word analysis and cut review.
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -15,6 +15,7 @@ use crate::fillers::{self, Draft};
 use crate::project::model::Timeline;
 
 struct Job {
+    load: bool,
     cancel: Arc<AtomicBool>,
     base: Timeline,
     handle: JoinHandle<Result<Draft, String>>,
@@ -27,6 +28,8 @@ pub struct State {
     pub stop_at: Option<f64>,
     pub scroll_timeline: bool,
     scroll_list: bool,
+    preview_phrase: Option<(usize, usize)>,
+    confirm_reanalysis: bool,
     pub(super) notice: Option<String>,
     pub(super) clean: bool,
     pub(super) copied_until: f64,
@@ -58,6 +61,8 @@ impl State {
 
     pub fn reset_review(&mut self) {
         self.focus = None;
+        self.preview_phrase = None;
+        self.confirm_reanalysis = false;
         self.stop_at = None;
         self.notice = None;
         self.scroll_list = false;
@@ -79,6 +84,8 @@ pub enum Action {
     LoadTranscript,
     Reanalyze,
     Remove(usize, usize),
+    RemoveAll,
+    Preview(usize, usize),
     Cancel,
     Restore(usize),
     RestoreAll,
@@ -98,7 +105,19 @@ pub fn perform(ed: &mut Editor, action: Action) {
         return;
     }
     let duration = ed.rec.meta.duration_ms;
+    ed.speech.notice = None;
     match action {
+        Action::RemoveAll => {
+            let mut draft = ed.project.clone();
+            let expected = suggestions(&draft.timeline).len();
+            let count = crate::engine::cleanup::transcript::reapply(&mut draft.timeline, duration);
+            if count > 0 {
+                ed.commit(draft);
+            }
+            if count < expected {
+                ed.speech.notice = Some(format!("{} skipped because they overlap other edits.", expected - count));
+            }
+        }
         Action::Remove(track, phrase) => {
             let mut draft = ed.project.clone();
             if crate::engine::cleanup::transcript::remove(
@@ -120,14 +139,7 @@ pub fn perform(ed: &mut Editor, action: Action) {
                 return;
             }
             if !load && !re && crate::engine::cleanup::transcript::covers_narration(&ed.project.timeline) {
-                let mut draft = ed.project.clone();
-                let count =
-                    crate::engine::cleanup::transcript::reapply(&mut draft.timeline, duration);
-                if count > 0 {
-                    ed.commit(draft);
-                } else {
-                    ed.speech.notice = Some("No saved cuts available.".into());
-                }
+                perform(ed, Action::RemoveAll);
                 return;
             }
             ed.pause();
@@ -137,6 +149,7 @@ pub fn perform(ed: &mut Editor, action: Action) {
             let snapshot = ed.project.clone();
             let cancel = Arc::new(AtomicBool::new(false));
             ed.speech.job = Some(Job {
+                load,
                 cancel: cancel.clone(),
                 base: snapshot.timeline.clone(),
                 handle: std::thread::spawn(move || {
@@ -174,23 +187,30 @@ pub fn perform(ed: &mut Editor, action: Action) {
                 Err(e) => ed.speech.notice = Some(e.to_string()),
             }
         }
-        Action::Listen(i) => {
+        Action::Listen(_) | Action::Preview(_, _) => {
             let tl = &ed.project.timeline;
-            let Some(mark) = tl.speech.get(i) else { return };
+            let (mark, focus, phrase) = match action {
+                Action::Listen(i) => (tl.speech.get(i), Some(i), None),
+                Action::Preview(t, p) => (tl.speech_tracks.get(t).and_then(|track| track.phrases.get(p)).map(|p| &p.mark), None, Some((t, p))),
+                _ => unreachable!(),
+            };
+            let Some(mark) = mark else { return };
             let at = mark.playback(tl, &ed.preview.scene.map);
-            let stop = ed.speech.focus == Some(i) && ed.speech.stop_at.is_some();
+            let end = at + if phrase.is_some() { mark.saved_ms(tl) } else { 0. };
+            let stop = ed.speech.focus == focus && ed.speech.preview_phrase == phrase && ed.speech.stop_at.is_some();
             ed.pause();
             ed.selection = Selection::None;
             if ed.tab != Tab::Transcript {
-                ed.tab = Tab::Audio;
+                ed.tab = Tab::Fillers;
             }
-            ed.speech.focus = Some(i);
+            ed.speech.focus = focus;
+            ed.speech.preview_phrase = phrase;
             ed.speech.scroll_list = true;
-            ed.speech.scroll_timeline = true;
+            ed.speech.scroll_timeline = focus.is_some();
             if !stop {
                 ed.seek(at - 1100.);
                 ed.toggle_play();
-                ed.speech.stop_at = Some((at + 1100.).min(ed.duration()));
+                ed.speech.stop_at = Some((end + 1100.).min(ed.duration()));
             }
         }
         Action::Cancel => unreachable!(),
@@ -225,10 +245,17 @@ pub fn poll(ed: &mut Editor) {
             let skipped = draft.skipped.len();
             let n = draft.cuts.len();
             if !draft.project.timeline.speech_tracks.is_empty() {
-                // Keep unrelated changes (e.g. background) made during analysis.
-                ed.edit(|p| p.timeline = draft.project.timeline);
+                // Analysis plans cuts on a scratch timeline. Only apply them on request.
+                let timeline = match review_timeline(job.base, draft.project.timeline, job.load, ed.rec.meta.duration_ms) {
+                    Ok(timeline) => timeline,
+                    Err(err) => {
+                        ed.speech.notice = Some(err.to_string());
+                        return;
+                    }
+                };
+                ed.edit(|p| p.timeline = timeline);
                 ed.selection = Selection::None;
-                ed.tab = Tab::Transcript;
+                ed.tab = if job.load { Tab::Transcript } else { Tab::Fillers };
                 ed.speech.notice = None;
             }
             if skipped > 0 {
@@ -240,14 +267,20 @@ pub fn poll(ed: &mut Editor) {
     }
 }
 
-const ACTION_W: f32 = 88.;
-const RESTORE_W: f32 = theme::CONTROL_H;
+fn review_timeline(mut base: Timeline, analysed: Timeline, load: bool, duration: f64) -> anyhow::Result<Timeline> {
+    if !load && !base.speech.is_empty() {
+        review::restore_all(&mut base, duration)?;
+    }
+    base.speech_tracks = analysed.speech_tracks;
+    Ok(base)
+}
+
+const RESTORE_W: f32 = 88.;
 const CUT_INSET: i8 = theme::ROW_GAP as i8;
 
-fn detail_row(ui: &mut Ui, number: Option<usize>, title: egui::WidgetText, wrap: bool, detail: &str, controls: impl FnOnce(&mut Ui, egui::Response)) -> egui::Rect {
-    let detail = number.map_or_else(|| detail.to_owned(), |n| format!("{n} · {detail}"));
-    let action_width = if number.is_some() { RESTORE_W } else { ACTION_W };
-    let width = (ui.available_width() - action_width - theme::ROW_GAP).max(0.0);
+fn detail_row(ui: &mut Ui, number: usize, title: egui::WidgetText, wrap: bool, detail: &str, controls: impl FnOnce(&mut Ui, egui::Response)) -> egui::Rect {
+    let detail = format!("{number} · {detail}");
+    let width = (ui.available_width() - RESTORE_W - theme::ROW_GAP).max(0.0);
     let wrap_mode = if wrap { egui::TextWrapMode::Wrap } else { egui::TextWrapMode::Truncate };
     // Use the same galleys for measurement and painting so their leading stays identical.
     let title = title.into_galley(ui, Some(wrap_mode), width, egui::FontSelection::Default);
@@ -293,71 +326,142 @@ pub(super) fn summary(tl: &Timeline) -> String {
     format!("{count} {unit} · {seconds:.1} s {result}")
 }
 
+fn suggestions(tl: &Timeline) -> Vec<(usize, usize)> {
+    let mut pending = Vec::new();
+    for (t, track) in tl.speech_tracks.iter().enumerate() {
+        for (p, phrase) in track.phrases.iter().enumerate() {
+            if !tl.speech.contains(&phrase.mark) {
+                pending.push((t, p));
+            }
+        }
+    }
+    pending
+}
+
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     let tl = &ed.project.timeline;
     let active = !tl.speech.is_empty();
     let has_voice = !tl.voiceovers.is_empty();
     let available = has_voice || ed.rec.meta.mic.is_some();
     let busy = ed.speech.busy();
-    let saved = crate::engine::cleanup::transcript::covers_narration(tl);
+    let saved = !tl.speech_tracks.is_empty() || active;
     let enabled = ed.voice.is_none() && ed.export.running.is_none();
     let mut action = None;
     ui.scope(|ui| {
-        let (label, command, tip) = if busy {
-            ("Cancel", Action::Cancel, "Cancel speech analysis")
-        } else if active {
-            ("Analyse", Action::Reanalyze, "Replace current cuts. Uncached narration is sent to Mistral.")
-        } else if saved {
-            ("Analyse", Action::Start, "Reapply saved cuts offline")
-        } else {
-            ("Analyse", Action::Start, "Find and remove filler words")
-        };
-        let mut button = |ui: &mut Ui| {
-            let button = egui::Button::new(label).min_size(vec2(ACTION_W, theme::CONTROL_H));
-            if ui.add_enabled(busy || (enabled && (available || saved || active)), button).on_hover_text(tip).clicked() {
-                action = Some(command);
-            }
-        };
-        let title = theme::text(theme::TypeRole::Heading, "Remove fillers", pal(ui).text);
-        if busy || active {
-            let detail = if busy { "Analysing speech…".to_owned() } else { summary(tl) };
-            detail_row(ui, None, title.into(), false, &detail, |ui, _| button(ui));
-        } else {
-            super::panel::title(ui, "Remove fillers");
-            ui.add_enabled_ui(enabled && (available || saved), |ui| {
-                if super::panel::action(ui, label).on_hover_text(tip).clicked() {
-                    action = Some(command);
+        if busy {
+            widgets::heading_row(ui, "Analysing speech…", |ui| {
+                if widgets::flat_button(ui, "Cancel", None, false).clicked() {
+                    action = Some(Action::Cancel);
                 }
             });
-            widgets::description(ui, if saved {
-                "Saved cuts can be reapplied offline."
-            } else if !available {
+            ui.spinner();
+            return;
+        }
+        if saved && !ed.speech.confirm_reanalysis {
+            widgets::heading_row(ui, "Filler words", |ui| {
+                ui.add_enabled_ui(enabled && available, |ui| {
+                    if widgets::flat_button_quiet(ui, "Re-analyse", Some(widgets::Icon::ArrowsRepeat), false).clicked() {
+                        ed.speech.confirm_reanalysis = true;
+                    }
+                });
+            });
+        } else {
+            super::panel::title(ui, "Filler words");
+        }
+        if !saved || ed.speech.confirm_reanalysis {
+            widgets::description(ui, if !available {
                 "Record a voice-over or use a recording with microphone audio."
             } else if has_voice {
-                "Sends full voice-overs to Mistral. Only narration is shortened."
+                "Mistral analyses your voice-overs. Review each match before shortening the narration."
             } else {
-                "Sends the full microphone track to Mistral. Cuts shorten video and audio together."
+                "Mistral analyses the full microphone track. Removing a match shortens both video and audio."
             });
-        }
-        if active && !busy {
+            if active {
+                widgets::description(ui, "Re-analysing restores existing cuts and replaces this list. You can undo this change.");
+            }
+            if available && ed.speech.key_missing() {
+                widgets::description(ui, "New audio requires a Mistral API key. Cached results work offline.");
+                ui.add_enabled_ui(enabled, |ui| {
+                    if super::panel::action(ui, "Add API key").clicked() {
+                        super::key_settings::request(ui.ctx());
+                    }
+                });
+            }
             widgets::gap(ui, theme::GROUP_GAP);
-            egui::ScrollArea::vertical().id_salt("speech-joins").max_height(272.).auto_shrink([false, true]).show(ui, |ui| {
+            ui.add_enabled_ui(enabled && available, |ui| {
+                let label = if saved { "Replace results" } else { "Analyse" };
+                let button = egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, theme::ON_YELLOW))
+                    .fill(theme::accent()).stroke(egui::Stroke::NONE).corner_radius(8);
+                if ui.add_sized([ui.available_width(), 32.], button).clicked() {
+                    action = Some(if saved { Action::Reanalyze } else { Action::Start });
+                }
+            });
+            if saved && super::panel::action(ui, "Cancel").clicked() {
+                ed.speech.confirm_reanalysis = false;
+            }
+        }
+        if let Some(note) = &ed.speech.notice {
+            widgets::caption(ui, note);
+            if note.contains("MISTRAL_API_KEY") || note.contains("HTTP 401") || note.contains("Keychain") {
+                super::key_settings::button(ui);
+            }
+        }
+        if saved && !ed.speech.confirm_reanalysis {
+            let pending = suggestions(tl);
+            let count = pending.len() + tl.speech.len();
+            let unit = if count == 1 { "match" } else { "matches" };
+            let mut status = format!("{count} {unit}");
+            if active {
+                status.push_str(&format!(" · {}", summary(tl)));
+            }
+            widgets::description(ui, &status);
+            if count > 0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+                    let size = vec2((ui.available_width() - theme::ROW_GAP) / 2., 32.);
+                    for (label, command, allowed) in [
+                        ("Remove all", Action::RemoveAll, !pending.is_empty()),
+                        ("Restore all", Action::RestoreAll, active),
+                    ] {
+                        let primary = command == Action::RemoveAll && allowed;
+                        let p = pal(ui);
+                        let ink = if primary { theme::ON_YELLOW } else { p.text };
+                        let button = egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, ink))
+                            .min_size(size).corner_radius(8).stroke(egui::Stroke::NONE)
+                            .fill(if primary { theme::accent() } else { p.control });
+                        if ui.add_enabled(enabled && allowed, button).clicked() {
+                            action = Some(command);
+                        }
+                    }
+                });
+            }
+            let map = &ed.preview.scene.map;
+            let mut rows = Vec::with_capacity(count);
+            for (i, mark) in tl.speech.iter().enumerate() {
+                rows.push((mark.playback(tl, map), mark, Action::Restore(i), ed.speech.focus == Some(i)));
+            }
+            for (t, p) in pending {
+                let mark = &tl.speech_tracks[t].phrases[p].mark;
+                rows.push((mark.playback(tl, map), mark, Action::Remove(t, p), ed.speech.preview_phrase == Some((t, p))));
+            }
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            widgets::gap(ui, theme::GROUP_GAP);
+            egui::ScrollArea::vertical().id_salt("speech-joins").max_height(ui.available_height().max(160.)).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
-                for (i, mark) in tl.speech.iter().enumerate() {
+                for (i, (at, mark, command, selected)) in rows.into_iter().enumerate() {
                     if i > 0 {
                         cut_separator(ui);
                     }
-                    let selected = ed.speech.focus == Some(i);
                     let playing = selected && ed.speech.stop_at.is_some();
-                    let at = mark.playback(tl, &ed.preview.scene.map);
-                    let timing = format!("{} · −{:.1} s", fmt_time(at), mark.saved_ms(tl) / 1000.);
+                    let sign = if matches!(command, Action::Restore(_)) { "−" } else { "" };
+                    let timing = format!("{} · {sign}{:.1} s", fmt_time(at), mark.saved_ms(tl) / 1000.);
                     let words = if mark.words == "(hesitation)" { "Hesitation" } else { &mark.words };
                     let mut frame = egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(CUT_INSET, theme::DETAIL_GAP as i8))
+                        .inner_margin(CUT_INSET)
                         .corner_radius(8.)
                         .begin(ui);
                     frame.content_ui.add_enabled_ui(enabled, |ui| {
-                        if let Some(edit) = cut_row(ui, i, words, &timing, selected, playing) {
+                        if let Some(edit) = cut_row(ui, i, words, &timing, selected, playing, command) {
                             action = Some(edit);
                         }
                     });
@@ -375,25 +479,23 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 }
             });
         }
-        if let Some(note) = &ed.speech.notice {
-            widgets::gap(ui, theme::ROW_GAP);
-            ui.label(theme::text(theme::TypeRole::Caption, note, pal(ui).text));
-            if note.contains("MISTRAL_API_KEY") || note.contains("HTTP 401") || note.contains("Keychain") {
-                super::key_settings::button(ui);
-            }
-        }
     });
     if let Some(act) = action {
         ed.deferred = Some(Deferred::Speech(act));
     }
 }
 
-fn cut_row(ui: &mut Ui, i: usize, words: &str, timing: &str, selected: bool, playing: bool) -> Option<Action> {
+fn cut_row(ui: &mut Ui, i: usize, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> Option<Action> {
+    let (label, icon, listen) = match command {
+        Action::Restore(index) => ("Restore", widgets::Icon::ArrowRotateLeft, Action::Listen(index)),
+        Action::Remove(t, p) => ("Remove", widgets::Icon::Scissors, Action::Preview(t, p)),
+        _ => unreachable!(),
+    };
     let mut action = None;
     detail_row(
         ui,
-        Some(i + 1),
-        theme::text(theme::TypeRole::Body, words, pal(ui).text).into(),
+        i + 1,
+        theme::text(theme::TypeRole::Body, words, if playing { pal(ui).accent_text } else { pal(ui).text }).into(),
         selected,
         timing,
         |ui, details| {
@@ -407,24 +509,11 @@ fn cut_row(ui: &mut Ui, i: usize, words: &str, timing: &str, selected: bool, pla
             widgets::left_tooltip(ui, &preview, CUT_INSET as f32 + theme::ROW_GAP, &format!("{verb} cut: {words}"));
         }
         if preview.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            action = Some(Action::Listen(i));
+            action = Some(listen);
         }
-        let restore = widgets::symbol_button(ui, "Restore", true, vec2(RESTORE_W, theme::CONTROL_H), true, |ui, center, color| {
-            widgets::Icon::ArrowRotateLeft.paint(ui, center, 16., color);
-        });
-        if restore.hovered() {
-            widgets::left_tooltip(ui, &restore, theme::ROW_GAP, "Restore");
+        if widgets::flat_button_sized(ui, label, Some(icon), false, vec2(RESTORE_W, theme::CONTROL_H)).clicked() {
+            action = Some(command);
         }
-        if restore.clicked() {
-            action = Some(Action::Restore(i));
-        }
-        widgets::context_menu(ui, &restore).show(|ui| {
-            widgets::menu_contents(ui, widgets::CONTEXT_MENU_W);
-            if widgets::menu_item(ui, "Restore all cuts", false).clicked() {
-                action = Some(Action::RestoreAll);
-                ui.close();
-            }
-        });
     });
     action
 }
@@ -463,7 +552,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false);
+            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
         });
         let position = |label: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
@@ -482,7 +571,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(280., 80.))),
             ..Default::default()
         }, |ui| {
-            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false);
+            cut_row(ui, 0, "uh", "0:01.0 · −0.1 s", false, false, Action::Restore(0));
         });
         let has_icon = |slug| ctx.data(|data| {
             data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", slug))).is_some()
@@ -508,7 +597,7 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::app::test_frame(&ctx, input, |ui| {
-                action = cut_row(ui, 11, &words, &timing, selected, false);
+                action = cut_row(ui, 11, &words, &timing, selected, false, Action::Restore(11));
                 assert!(ui.min_rect().width() <= width + 0.5);
                 row = ui.min_rect();
             });
@@ -580,5 +669,25 @@ mod tests {
         let pos = egui::pos2(13., row.bottom() - 2.);
         render(vec![Event::PointerMoved(pos), click(pos, true)], true);
         assert_eq!(render(vec![click(pos, false)], true).0, Some(Action::Listen(11)));
+    }
+
+    #[test]
+    fn analysis_returns_matches_without_applying_cuts() {
+        use crate::project::model::{Phrase, SpeechMark, SpeechTrack};
+        let mut analysed = Timeline::default();
+        let mark = SpeechMark { voice_id: None, start: 500., end: 800., words: "um".into() };
+        analysed.speech_tracks.push(Arc::new(SpeechTrack {
+            voice_id: None, file: "mic.wav".into(), words: vec![],
+            phrases: vec![Phrase { range: 0..0, mark }],
+        }));
+        assert_eq!(crate::engine::cleanup::transcript::reapply(&mut analysed, 3000.), 1);
+        let initial = review_timeline(Timeline::default(), analysed.clone(), false, 3000.).unwrap();
+        assert_eq!(suggestions(&initial), [(0, 0)]);
+        assert!(initial.slices.is_empty() && initial.speech.is_empty());
+        let loaded = review_timeline(analysed.clone(), analysed.clone(), true, 3000.).unwrap();
+        assert_eq!(loaded, analysed);
+        let refreshed = review_timeline(loaded, analysed, false, 3000.).unwrap();
+        assert_eq!(suggestions(&refreshed), [(0, 0)]);
+        assert!(refreshed.speech.is_empty());
     }
 }

@@ -51,13 +51,14 @@ pub fn editor(ui: &mut Ui, selected: Option<Tab>) -> Option<Tab> {
 
 pub(super) const fn icon(tab: Option<Tab>) -> Icon {
     match tab {
-        None => Icon::Screencast,
+        None => Icon::VideoCamera,
         Some(Tab::Background) => Icon::Video,
         Some(Tab::Cursor) => Icon::Cursor,
         Some(Tab::Camera) => Icon::Camera,
         Some(Tab::Animation) => Icon::Bolt,
         Some(Tab::Audio) => Icon::VolumeHigh,
         Some(Tab::Transcript) => Icon::AlignTextJustify,
+        Some(Tab::Fillers) => Icon::Waveform,
         Some(Tab::Shortcuts) => Icon::Keyboard,
         Some(Tab::Teleprompter) => Icon::CardStack,
     }
@@ -69,9 +70,7 @@ fn button(ui: &mut Ui, tab: Option<Tab>, label: &str, selected: bool) -> bool {
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
     let p = pal(ui);
     let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, 18, super::theme::YELLOW);
-    } else if response.is_pointer_button_down_on() {
+    if selected || response.is_pointer_button_down_on() {
         painter.rect_filled(rect, 18, p.pressed);
     } else if response.hovered() {
         painter.rect_filled(rect, 18, p.hover);
@@ -79,7 +78,7 @@ fn button(ui: &mut Ui, tab: Option<Tab>, label: &str, selected: bool) -> bool {
     if response.has_focus() {
         painter.rect_stroke(rect, 18, Stroke::new(1.5, p.text), StrokeKind::Inside);
     }
-    let color = if selected { super::theme::ON_YELLOW } else if response.hovered() { p.text } else { p.secondary };
+    let color = if selected { p.accent_text } else if response.hovered() { p.text } else { p.secondary };
     icon(tab).paint(ui, rect.center(), ICON_SIZE, color);
     if response.clicked() {
         ui.ctx().request_repaint();
@@ -138,6 +137,25 @@ mod tests {
     }
 
     #[test]
+    fn capture_setup_rail_paints_its_navigation_glyphs() {
+        let ctx = egui::Context::default();
+        super::super::theme::apply(&ctx);
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800., 600.))),
+            ..Default::default()
+        }, |ui| { setup(ui, &mut false); });
+        let painted: std::collections::BTreeSet<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.texture_id),
+            _ => None,
+        }).collect();
+        let expected: std::collections::BTreeSet<_> = ["video-camera", "card-stack"].iter().map(|slug| {
+            ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", *slug))))
+                .unwrap_or_else(|| panic!("rail did not load the {slug} mask")).id()
+        }).collect();
+        assert_eq!(painted, expected);
+    }
+
+    #[test]
     fn editor_rail_paints_the_svg_repo_navigation_glyphs() {
         let ctx = egui::Context::default();
         super::super::theme::apply(&ctx);
@@ -151,7 +169,7 @@ mod tests {
         }).collect();
         let expected: std::collections::BTreeSet<_> = [
             "video", "camera", "volume-high", "card-stack",
-            "align-text-justify", "cursor", "bolt", "keyboard",
+            "align-text-justify", "waveform", "cursor", "bolt", "keyboard",
         ].iter().map(|slug| {
             ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", *slug))))
                 .unwrap_or_else(|| panic!("rail did not load the {slug} mask")).id()

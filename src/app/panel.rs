@@ -145,7 +145,7 @@ pub fn trailing(ui: &mut Ui, title: &str, width: f32) -> Rect {
 }
 
 pub fn segments<T: Copy + PartialEq>(ui: &mut Ui, title: &str, value: &mut T, options: &[(T, &str)]) {
-    icon_segments(ui, title, value, options, |ui, center, _, name| icon(ui, center, name));
+    icon_segments(ui, title, value, options, |ui, center, _, name, active| icon(ui, center, name, active));
 }
 
 pub fn icon_segments<T: Copy + PartialEq>(
@@ -153,7 +153,7 @@ pub fn icon_segments<T: Copy + PartialEq>(
     title: &str,
     value: &mut T,
     options: &[(T, &str)],
-    paint: impl Fn(&Ui, egui::Pos2, T, &str),
+    paint: impl Fn(&Ui, egui::Pos2, T, &str, bool),
 ) {
     let tall = title.is_empty();
     let track = if tall { block(ui, 66.) } else { trailing(ui, title, 128.) };
@@ -187,8 +187,9 @@ pub fn icon_segments<T: Copy + PartialEq>(
             ui.painter().rect_filled(rect, 6, p.hover);
         }
         focus(ui, &response);
+        let color = if active { p.accent_text } else { p.text };
         if tall {
-            paint(ui, rect.center() - vec2(0., 9.), v, name);
+            paint(ui, rect.center() - vec2(0., 9.), v, name, active);
         }
         text(
             ui,
@@ -196,17 +197,19 @@ pub fn icon_segments<T: Copy + PartialEq>(
             Align2::CENTER_CENTER,
             name,
             FontId::proportional(if tall { 11. } else { 13. }),
-            p.text,
+            color,
         );
     }
 }
 
-fn icon(ui: &Ui, center: egui::Pos2, name: &str) {
+fn icon(ui: &Ui, center: egui::Pos2, name: &str, active: bool) {
     use widgets::Icon;
+    let p = pal(ui);
+    let color = if active { p.accent_text } else { p.text };
     let glyph = match name {
         "Display" | "Screen" => Some(Icon::Desktop),
         "Window" => Some(Icon::Window),
-        "Area" => Some(Icon::Crop),
+        "Area" => Some(Icon::VectorSquare),
         "iPhone/iPad" => Some(Icon::Mobile),
         "Camera" => Some(Icon::VideoCamera),
         "Both" => Some(Icon::Images),
@@ -216,11 +219,11 @@ fn icon(ui: &Ui, center: egui::Pos2, name: &str) {
         _ => None,
     };
     if let Some(glyph) = glyph {
-        glyph.paint(ui, center, 16., pal(ui).text);
+        glyph.paint(ui, center, 16., color);
         return;
     }
     let painter = ui.painter();
-    let stroke = Stroke::new(1.5, pal(ui).text);
+    let stroke = Stroke::new(1.5, color);
     let size = match name {
         "Custom" => vec2(28., 16.),
         "Circle" | "Squircle" => vec2(16., 16.),
@@ -777,7 +780,7 @@ mod tests {
         for (name, slug) in [
             ("Display", "desktop"),
             ("Window", "window"),
-            ("Area", "crop"),
+            ("Area", "vector-square"),
             ("iPhone/iPad", "mobile"),
             ("Camera", "video-camera"),
             ("Both", "images"),
@@ -785,7 +788,7 @@ mod tests {
             ("Manual", "hand"),
             ("Cursor", "cursor"),
         ] {
-            frame(&ctx, vec![], |ui| icon(ui, pos2(20., 20.), name));
+            frame(&ctx, vec![], |ui| icon(ui, pos2(20., 20.), name, false));
             assert!(has_icon(&ctx, slug), "{name} did not paint {slug}");
         }
     }

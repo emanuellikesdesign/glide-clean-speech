@@ -37,18 +37,20 @@ pub enum Tab {
     Camera,
     Audio,
     Transcript,
+    Fillers,
     Shortcuts,
     Animation,
     Teleprompter,
 }
 
 impl Tab {
-    pub const ALL: [(Tab, &'static str); 8] = [
+    pub const ALL: [(Tab, &'static str); 9] = [
         (Tab::Background, "Canvas"),
         (Tab::Camera, "Camera"),
         (Tab::Audio, "Audio"),
         (Tab::Teleprompter, "Teleprompter"),
         (Tab::Transcript, "Transcript"),
+        (Tab::Fillers, "Filler words"),
         (Tab::Cursor, "Cursor"),
         (Tab::Animation, "Motion"),
         (Tab::Shortcuts, "Keystrokes"),
@@ -176,7 +178,7 @@ impl Editor {
         let preview = Preview::new(gpu, path.to_path_buf(), &project, &rec);
         let mask_watch = super::maskwatch::MaskWatch::new(package.rec(&rec.meta.screen.file));
         let tab = if !project.timeline.speech_tracks.is_empty() { Tab::Transcript }
-            else if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Audio };
+            else if project.timeline.speech.is_empty() { Tab::Background } else { Tab::Fillers };
         let mut audio = AudioPreview::new();
         audio.rebuild_now(&project, &rec, path);
         let peaks = Arc::new(Mutex::new(None));

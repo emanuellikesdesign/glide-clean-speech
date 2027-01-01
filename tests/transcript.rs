@@ -170,6 +170,24 @@ fn click_words_and_copy_clean_text_in_the_inspector() {
         frame(ed, vec![Event::PointerMoved(pos), button(true)]);
         frame(ed, vec![button(false)])
     };
+    ed.tab = Tab::Fillers;
+    ed.rec.meta.mic = Some(glide::project::recording::AudioTrack { file: "mic.wav".into(), track: 0 });
+    frame(&mut ed, vec![]);
+    click(&mut ed, "Restore");
+    assert_eq!(ed.project.timeline.speech.len(), 1);
+    click(&mut ed, "Remove all");
+    assert_eq!(ed.project.timeline.speech.len(), 2);
+    click(&mut ed, "Re-analyse");
+    assert!(find(&frame(&mut ed, vec![]), "Replace results").is_some());
+    click(&mut ed, "Cancel");
+    assert_eq!(ed.project.timeline.speech.len(), 2);
+    click(&mut ed, "Restore all");
+    assert!(ed.project.timeline.speech.is_empty());
+    click(&mut ed, "Remove");
+    assert_eq!(ed.project.timeline.speech.len(), 1);
+    click(&mut ed, "Remove all");
+    assert_eq!(ed.project.timeline.speech.len(), 2);
+    ed.tab = Tab::Transcript;
     frame(&mut ed, vec![]);
     click(&mut ed, "um");
     assert_eq!(ed.project.timeline.speech.len(), 1);

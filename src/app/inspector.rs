@@ -50,6 +50,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                     Tab::Cursor => cursor(ui, ed, &mut draft),
                     Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
                     Tab::Audio => audio(ui, ed, &mut draft),
+                    Tab::Fillers => super::speech::panel(ui, ed),
                     Tab::Transcript | Tab::Teleprompter => (),
                     Tab::Shortcuts => shortcuts(ui, &mut draft, ed.rec.keys.len()),
                     Tab::Animation => animation(ui, ed, &mut draft),
@@ -368,7 +369,7 @@ mod tests {
         theme::apply(&ctx);
         assert_eq!(Tab::ALL.map(|(_, label)| label), [
             "Canvas", "Camera", "Audio", "Teleprompter", "Transcript",
-            "Cursor", "Motion", "Keystrokes",
+            "Filler words", "Cursor", "Motion", "Keystrokes",
         ]);
         let width = super::super::rail::WIDTH;
         let render = |tab: &mut Tab, events| {
@@ -1136,9 +1137,11 @@ fn cursor_preview_texture(ui: &Ui, ed: &Editor, skin: CursorSkin) -> egui::Textu
 
 fn cursor_style_picker(ui: &mut Ui, ed: &Editor, selected: &mut CursorSkin) {
     let options = [(CursorSkin::System, "Original"), (CursorSkin::Vector, "Vector"), (CursorSkin::Touch, "Touch")];
-    panel::icon_segments(ui, "", selected, &options, |ui, center, skin, _| {
+    panel::icon_segments(ui, "", selected, &options, |ui, center, skin, _, active| {
+        let p = pal(ui);
+        let color = if active { p.accent_text } else { p.text };
         if skin == CursorSkin::Vector {
-            widgets::Icon::Cursor.paint(ui, center, 14., pal(ui).text);
+            widgets::Icon::Cursor.paint(ui, center, 14., color);
             return;
         }
         let texture = cursor_preview_texture(ui, ed, skin);
@@ -1146,16 +1149,18 @@ fn cursor_style_picker(ui: &mut Ui, ed: &Editor, selected: &mut CursorSkin) {
         let [width, height] = texture.size();
         let scale = size / width.max(height).max(1) as f32;
         let rect = egui::Rect::from_center_size(center, vec2(width as f32 * scale, height as f32 * scale));
-        ui.painter().image(texture.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.,1.)), Color32::WHITE);
+        let tint = if active { color } else { Color32::WHITE };
+        ui.painter().image(texture.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.,1.)), tint);
     });
 }
 
-fn click_effect_preview(ui: &Ui, center: egui::Pos2, kind: u8, _: &str) {
+fn click_effect_preview(ui: &Ui, center: egui::Pos2, kind: u8, _: &str, active: bool) {
     let p = pal(ui);
     let painter = ui.painter();
-    let ink = |alpha| Color32::from_rgba_unmultiplied(p.text.r(), p.text.g(), p.text.b(), alpha);
+    let color = if active { p.accent_text } else { p.text };
+    let ink = |alpha| Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
     match kind {
-        0 => widgets::Icon::Ban.paint(ui, center, 14., p.text),
+        0 => widgets::Icon::Ban.paint(ui, center, 14., color),
         1 => {
             painter.circle_filled(center, 10.0, ink(12));
             painter.circle_filled(center, 7.0, ink(35));
@@ -1373,10 +1378,6 @@ fn audio(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             system_on = on;
         }
         if system_on && silent(peaks.and_then(|p| p.system)) { caption(ui, "The system audio track is silent."); }
-    }
-    if mic || narration || !d.timeline.speech.is_empty() || ed.speech.busy() || ed.speech.notice.is_some() {
-        panel::divider(ui);
-        super::speech::panel(ui, ed);
     }
     if mic_on || narration {
         panel::section(ui, "Voice modulation");

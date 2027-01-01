@@ -17,7 +17,7 @@ const RULER_TOP_INSET: f32 = PIN_H + 1.;
 const DOT_Y: f32 = RULER_TOP_INSET + LABEL_H + 3.;
 const RULER_H: f32 = DOT_Y + 4.;
 const TRACK_H: f32 = 40.0;
-const GUTTER: f32 = 104.0;
+const GUTTER: f32 = 2. * rail::ICON_SIZE;
 const GAP: f32 = theme::DETAIL_GAP;
 const EDGE: f32 = 7.0;
 /// Row of "data may be visible" warnings above the masks (only when any).
@@ -35,10 +35,12 @@ const TRACKS: [(Icon, &str); 4] = [
     (CAMERA_ICON, "Camera"),
 ];
 
-fn track_label(ui: &Ui, x: f32, y: f32, icon: Icon, name: &str) {
-    let color = pal(ui).secondary;
-    icon.paint(ui, pos2(x + rail::ICON_SIZE / 2., y), rail::ICON_SIZE, color);
-    ui.painter().text(pos2(x + 26., y), egui::Align2::LEFT_CENTER, name, theme::TypeRole::Compact.font(), color);
+fn track_icon(ui: &Ui, x: f32, y: f32, icon: Icon, name: &str) {
+    let center = pos2(x + GUTTER / 2., y);
+    let bounds = Rect::from_center_size(center, vec2(GUTTER, GUTTER));
+    let response = ui.interact(bounds, ui.id().with(("timeline-track-icon", name)), Sense::hover());
+    icon.paint(ui, center, rail::ICON_SIZE, pal(ui).secondary);
+    super::widgets::toolbar_tooltip(ui, &response, name);
 }
 
 pub(super) fn fit_scale(width: f32, duration_ms: f64) -> f32 {
@@ -237,7 +239,7 @@ pub fn empty(ui: &mut Ui) {
     for (i, (icon, name)) in TRACKS.into_iter().take(3).enumerate() {
         let r = Rect::from_min_size(pos2(rect.left()+GUTTER, rect.top() + RULER_H + 2.0 + i as f32 * (TRACK_H + GAP)), vec2(width-GUTTER, TRACK_H));
         painter.rect_filled(r, CornerRadius::same(6), track_fill(ui));
-        track_label(ui, rect.left(), r.center().y, icon, name);
+        track_icon(ui, rect.left(), r.center().y, icon, name);
         if i == 0 {
             painter.text(r.center(), egui::Align2::CENTER_CENTER, "Your recording opens here when you stop", theme::TypeRole::Body.font(), p.secondary);
         }
@@ -271,13 +273,13 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         RULER_H + 2. + speech_h + i as f32 * (TRACK_H + GAP) + if i >= 2 { extra } else { 0. }
     };
     for (i, (icon, name)) in TRACKS.into_iter().take(tracks).enumerate() {
-        track_label(ui, left, top + track_top(i) + TRACK_H / 2., icon, name);
+        track_icon(ui, left, top + track_top(i) + TRACK_H / 2., icon, name);
     }
     if speech_h > 0. {
-        track_label(ui, left, top + RULER_H + 2. + SPEECH_H / 2., rail::icon(Some(Tab::Transcript)), "Speech");
+        track_icon(ui, left, top + RULER_H + 2. + SPEECH_H / 2., rail::icon(Some(Tab::Transcript)), "Speech");
     }
     if voice_h > 0. {
-        track_label(ui, left, top + track_top(tracks) + TRACK_H / 2., rail::icon(Some(Tab::Audio)), "Voice-over");
+        track_icon(ui, left, top + track_top(tracks) + TRACK_H / 2., rail::icon(Some(Tab::Audio)), "Voice-over");
     }
     let panel_clip = ui.clip_rect();
     let mut tracks_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -817,8 +819,53 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
 mod tests {
     use super::*;
 
+    fn painted_icon_rect(output: &egui::FullOutput, ctx: &egui::Context, icon: Icon) -> Rect {
+        let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(
+            egui::Id::new(("chunk-icon", icon.slug())),
+        )).unwrap_or_else(|| panic!("{} icon was not loaded", icon.slug())).id();
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == texture => {
+                Some(Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>()))
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("{} icon was not painted", icon.slug()))
+    }
+
     #[test]
-    fn fit_reserves_fixed_labels_for_short_and_long_recordings() {
+    fn track_icons_are_compact_and_show_names_only_on_hover() {
+        use egui::{Event, RawInput};
+
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let center = pos2(GUTTER / 2., 80.);
+        let mut time = 0.;
+        let mut render = |events| {
+            time += 0.1;
+            crate::app::test_frame(&ctx, RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(240., 160.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            }, |ui| track_icon(ui, 0., center.y, TRACKS[0].0, TRACKS[0].1))
+        };
+
+        let output = render(vec![]);
+        assert_eq!(GUTTER, 32.);
+        assert_eq!(painted_icon_rect(&output, &ctx, TRACKS[0].0),
+            Rect::from_center_size(center, vec2(rail::ICON_SIZE, rail::ICON_SIZE)));
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Clip"
+        )), "track name should not be painted beside the icon");
+
+        render(vec![Event::PointerMoved(center)]);
+        let output = render(vec![Event::PointerMoved(center)]);
+        assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Clip"
+        )).count(), 1, "hover should show the track name as a tooltip");
+    }
+
+    #[test]
+    fn fit_reserves_compact_icon_gutter_for_short_and_long_recordings() {
         for seconds in [0.25, 3., 600., 7200.] {
             let scale = fit_scale(916., seconds * 1000.);
             assert!((scale * seconds as f32 + GUTTER - 916.).abs() < 0.01);
@@ -1026,14 +1073,18 @@ mod tests {
         assert_eq!(extra_height(&ed), baseline + TRACK_H + GAP + WARN_H + GAP);
         ed.selection = Selection::Slice(ed.project.timeline.slices[0].id);
         let output = frame(&mut ed, vec![]);
-        let label_y = |prefix: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t.pos.y),
+        let text_center_y = |prefix: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t.pos.y + t.galley.size().y / 2.),
             _ => None,
         }).unwrap();
-        assert!((label_y("Voice-over") - label_y("Take 1  ·")).abs() < 1.);
-        assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape,
-            egui::Shape::Text(text) if text.galley.text() == "Voice-over"
-        )).count(), 1, "Voice-over track label is duplicated");
+        for name in TRACKS.iter().map(|(_, name)| *name).chain(["Speech", "Voice-over"]) {
+            assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == name
+            )), "track name {name} should only appear in its hover tooltip");
+        }
+        let voice_icon = painted_icon_rect(&output, &ctx, rail::icon(Some(Tab::Audio)));
+        assert!((voice_icon.center().y - text_center_y("Take 1  ·")).abs() < 1.,
+            "voice-over icon should stay aligned with its track");
         ed.mask_watch.found.clear();
         ed.seek(1000.);
         ed.split();
@@ -1110,12 +1161,14 @@ mod tests {
         ed.px_per_sec = 100.;
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        let offscreen_x = GUTTER - 14.;
+        let visible_x = GUTTER + 13.;
         let output = crate::app::test_frame(&ctx, egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(264., 360.))),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(GUTTER + 160., 360.))),
             ..Default::default()
         }, |panel| {
-            // Put the first cut at x=90, just outside the viewport starting at
-            // x=104, and the second at x=117, fully visible 27 points later.
+            // Put the first cut just outside the viewport and the second fully
+            // visible 27 points later, whatever width the icon gutter uses.
             let id = panel.id()
                 .with(egui::IdSalt::new("child"))
                 .with(egui::IdSalt::new("timeline-scroll"));
@@ -1131,8 +1184,8 @@ mod tests {
             egui::Shape::Circle(circle) if circle.radius == 13. => Some(circle.center),
             _ => None,
         }).collect();
-        assert!(!marker_at(90.), "the off-screen marker should not be painted: {markers:?}");
-        assert!(marker_at(117.), "an off-screen cut hid the nearby visible cut marker: {markers:?}");
+        assert!(!marker_at(offscreen_x), "the off-screen marker should not be painted: {markers:?}");
+        assert!(marker_at(visible_x), "an off-screen cut hid the nearby visible cut marker: {markers:?}");
         drop(ed);
         std::fs::remove_dir_all(dir).unwrap();
     }
