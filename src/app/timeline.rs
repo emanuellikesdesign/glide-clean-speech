@@ -23,6 +23,7 @@ const TRACK_H: f32 = 40.0;
 const GUTTER: f32 = rail::ICON_SIZE + theme::GROUP_GAP;
 const GAP: f32 = theme::DETAIL_GAP;
 const EDGE: f32 = 7.0;
+const GRIP_WIDTH: f32 = 6.;
 /// Row of "data may be visible" warnings above the masks (only when any).
 const WARN_H: f32 = 20.0;
 const SPEECH_H: f32 = TRACK_H;
@@ -510,6 +511,16 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
         }
 
         let hit_pos = if bg.drag_started() { ui.input(|i| i.pointer.press_origin()).or(pointer) } else { pointer };
+        // Adjacent grips overlap at a cut. Prefer the block closest to the press.
+        let mut nearest = f32::INFINITY;
+        let mut hits = |r: Rect, pos: egui::Pos2, pad_y| {
+            let distance = r.distance_to_pos(pos);
+            if distance >= nearest || !r.expand2(vec2(GRIP_WIDTH / 2., pad_y)).contains(pos) {
+                return false;
+            }
+            nearest = distance;
+            true
+        };
         let mut hover_cursor = None;
         let mut hit = None;
         let mut speech_action = None;
@@ -566,8 +577,8 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             }
             blocks.paint(ui, r, Selection::Slice(id), selected, false, &label);
             if let Some(pos) = hit_pos
-                && r.expand(2.0).contains(pos)
                 && let Some(slice) = slice
+                && hits(r, pos, 2.)
             {
                 let part = hit_part(r, pos.x);
                 let near_l = part == Part::Left;
@@ -634,7 +645,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             let label = if r.width() < 150. { format!("{scale}× {mode}") } else { format!("{mode} zoom  ·  {scale}×") };
             blocks.paint(ui, r, Selection::Zoom(z.id), selected, z.disabled, &label);
             if let Some(pos) = hit_pos
-                && r.expand(2.0).contains(pos)
+                && hits(r, pos, 2.)
             {
                 let part = hit_part(r, pos.x);
                 let kind = Selection::Zoom(z.id);
@@ -684,7 +695,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             };
             blocks.paint(ui, r, Selection::Mask(m.id), selected, false, label);
             if let Some(pos) = hit_pos
-                && r.expand2(vec2(2., 0.5)).contains(pos)
+                && hits(r, pos, 0.5)
             {
                 let part = hit_part(r, pos.x);
                 let kind = Selection::Mask(m.id);
@@ -759,7 +770,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 };
                 blocks.paint(ui, r, Selection::Layout(l.id), selected, false, label);
                 if let Some(pos) = hit_pos
-                    && r.expand2(vec2(2., 0.5)).contains(pos)
+                    && hits(r, pos, 0.5)
                 {
                     let part = hit_part(r, pos.x);
                     let kind = Selection::Layout(l.id);
@@ -888,13 +899,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
                 d.remove::<Drag>(drag_id);
             }
         });
-        if let Some((r, left)) = active_grip {
-            let grip = Rect::from_center_size(
-                pos2(if left { r.left() + 4. } else { r.right() - 4. }, r.center().y),
-                vec2(6., (r.height() - 6.).clamp(3., 24.)),
-            );
-            painter.rect_filled(grip, 3, p.accent_line);
-            painter.vline(grip.center().x, grip.top() + 3. ..=grip.bottom() - 3., Stroke::new(1., theme::ON_YELLOW));
+        if active_grip.is_some() {
             hover_cursor = Some(egui::CursorIcon::ResizeHorizontal);
         }
         if let Some(c) = hover_cursor {
@@ -921,6 +926,17 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor) {
             }
             let active = hovered || matches!(drag, Some(Drag::Playhead));
             paint_playhead(&head, rect, x, if active { 5. } else { 4. }, Stroke::new(1., p.accent_line));
+        }
+        // Use the playhead's inset so the first and last grips are fully visible.
+        if let Some((r, left)) = active_grip {
+            let center = if left { r.left_center() } else { r.right_center() };
+            if viewport.x_range().contains(center.x) {
+                let grip = Rect::from_center_size(center, vec2(GRIP_WIDTH, (r.height() - 6.).clamp(3., 24.)));
+                head.rect_filled(grip, 3, p.accent_line);
+                if grip.height() > 6. {
+                    head.vline(center.x, grip.top() + 3. ..=grip.bottom() - 3., Stroke::new(1., theme::ON_YELLOW));
+                }
+            }
         }
         // Keep the duration and scissors legible when the playhead crosses a cut.
         for (tip, gap) in cuts {
@@ -1060,11 +1076,11 @@ mod tests {
         frame(&mut ed, vec![Event::PointerMoved(to)]);
         frame(&mut ed, vec![button(to, false)]);
         assert!((ed.playhead - 600.).abs() < 0.01);
-        let edge = pos2(GUTTER + 146., clip.y);
+        let edge = pos2(GUTTER + 149., clip.y);
         let out = frame(&mut ed, vec![Event::PointerMoved(edge)]);
         assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
-            if r.rect.contains(edge) && r.rect.width() <= 8. && r.rect.height() >= 16.)));
+            if r.rect.center() == edge && r.rect.width() == 6. && r.rect.height() == 24.)));
         let pin = pos2(GUTTER + 150., RULER_H - 17.);
         frame(&mut ed, vec![Event::PointerMoved(pin), button(pin, true)]);
         frame(&mut ed, vec![button(pin, false)]);
@@ -1131,18 +1147,22 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(720., 360.))),
             events, ..Default::default()
         }, |panel| ui(panel, ed));
-        let at = |dx| pos2(GUTTER + 4. + dx, RULER_H + 20.);
+        let at = |dx| pos2(GUTTER + 1. + dx, RULER_H + 22.);
         let button = |dx, pressed| Event::PointerButton {
             pos: at(dx), button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
         };
         frame(&mut ed, vec![]);
+        let hover = frame(&mut ed, vec![Event::PointerMoved(at(0.))]);
+        assert!(hover.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+            if r.rect.center() == at(0.) && r.rect.width() == 6. && s.clip_rect.contains_rect(r.rect)
+        )), "the full grip must straddle the first clip's left edge");
         frame(&mut ed, vec![Event::PointerMoved(at(0.)), button(0., true)]);
         for dx in [12., 15., 33., 30.] {
             let out = frame(&mut ed, vec![Event::PointerMoved(at(dx))]);
             assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
             assert!(out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(r)
                 if r.rect.width() == 6. && r.rect.height() == 24.
-                    && (r.rect.center().x - (GUTTER + dx + 5.)).abs() < 0.01
+                    && r.rect.center().distance(at(dx)) < 0.01
             )), "trim handle lagged behind the pointer at {dx}");
         }
         let held = ed.project.timeline.slices[0].start;
