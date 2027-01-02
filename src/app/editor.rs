@@ -1002,12 +1002,15 @@ impl Editor {
             .frame(egui::Frame::new().fill(canvas))
             .show(ui, |ui| {
                 let stage = ui.available_rect_before_wrap();
-                let mut clock = stage;
-                clock.max.y -= theme::ROW_GAP;
-                clock.min.y = clock.bottom() - super::transport::CLOCK_H;
-                let mut avail = stage.shrink(24.0);
-                avail.max.y = clock.top() - theme::GROUP_GAP;
-                ui.scope_builder(egui::UiBuilder::new().max_rect(clock), |ui| super::transport::playback(ui, self));
+                let avail = stage.shrink(24.0);
+                let status = if self.speech.busy() { Some("Analyzing speech…") } else { self.status.as_deref() };
+                if let Some(message) = status {
+                    let bounds = stage.shrink2(vec2(theme::GROUP_GAP, 0.)).with_min_y(avail.bottom());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                            super::transport::status(ui, message);
+                        });
+                }
                 let aspect = self.preview.output_aspect();
                 let mut size = vec2(avail.width(), avail.width() / aspect);
                 if size.y > avail.height() {

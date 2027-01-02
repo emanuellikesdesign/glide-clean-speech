@@ -9,11 +9,9 @@ fn render(ctx: &Context, width: f32, camera: bool, events: Vec<Event>) -> (FullO
         events,
         ..Default::default()
     }, |ui| {
-        clock(ui, "125:34.5", "167:12.0", None);
-        widgets::gap(ui, theme::GROUP_GAP);
-        command = tools(ui, camera, false, false, &mut scale, 20.0..=400.0);
+        command = tools(ui, camera, false, false, &mut scale, 20.0..=400.0, ("125:34.5", "167:12.0"));
         assert!(ui.min_rect().width() <= width + 1.0, "{width} {:?}", ui.min_rect());
-        assert_eq!(ui.min_rect().height(), CLOCK_H + theme::CONTROL_H + theme::GROUP_GAP);
+        assert_eq!(ui.min_rect().height(), theme::CONTROL_H);
     });
     (output, command)
 }
@@ -32,13 +30,12 @@ fn toolbar_tooltips_match_the_navigation_bubble() {
             events,
             ..Default::default()
         }, |ui| {
-            clock(ui, "125:34.5", "167:12.0", None);
-            widgets::gap(ui, theme::GROUP_GAP);
-            let _ = tools(ui, true, false, true, &mut scale, 20.0..=400.0);
+            ui.add_space(48.);
+            let _ = tools(ui, true, false, true, &mut scale, 20.0..=400.0, ("125:34.5", "167:12.0"));
         })
     };
     render(vec![]);
-    let tools_top = CLOCK_H + theme::GROUP_GAP;
+    let tools_top = 48.;
     // Loop is the third control: after Play and From the beginning.
     let loop_center = Pos2::new(PLAY_W + theme::CONTROL_H + 2.0 * theme::ROW_GAP + theme::CONTROL_H / 2.0, tools_top + theme::CONTROL_H / 2.0);
     render(vec![Event::PointerMoved(loop_center)]);
@@ -91,7 +88,7 @@ fn clock_bounds(out: &FullOutput) -> Rect {
     let mut bounds = Rect::NOTHING;
     for shape in &out.shapes {
         if let egui::Shape::Text(text) = &shape.shape
-            && text.pos.y < CLOCK_H
+            && text.galley.text().chars().count() == 1
         {
             bounds = bounds.union(Rect::from_min_size(text.pos, text.galley.size()));
         }
@@ -136,20 +133,31 @@ fn transport_preserves_labels_and_fits_the_timeline() {
             let icons = zoom_icons(&out, width);
             assert_eq!(icons.len(), 2, "missing zoom icons at {width}");
             let (minus, plus) = (icons[0], icons[1]);
-            assert!((clock.x - width / 2.0).abs() < 1.0);
+            let gap = minus.x - theme::CONTROL_H / 2. - clock_bounds(&out).right() - 12.;
+            assert!((gap - theme::DETAIL_GAP).abs() < 1., "clock to zoom gap {gap} at {width}");
+            assert!((clock.y - minus.y).abs() < 1.);
             assert!(play.x < split.x && (play.y - split.y).abs() < 2.0);
             assert!(minus.x > width - SCALE_WIDTH - 60. && plus.x > width - 40.0);
             assert!((split.y - minus.y).abs() < 2.0 && (minus.y - plus.y).abs() < 2.0);
-            let row_center_gap = (CLOCK_H + theme::CONTROL_H) / 2.0 + theme::GROUP_GAP;
-            assert!((split.y - clock.y - row_center_gap).abs() < 2.0, "split y {} clock y {} expected {}", split.y, clock.y, row_center_gap);
             let compact = label(&out, "Add").is_some();
             if width == 584.0 && camera { assert!(compact); }
-            if width >= 760.0 || !camera { assert!(!compact); }
+            if width >= 924.0 { assert!(!compact); }
             assert_eq!(label(&out, "Add zoom").is_some(), !compact);
             assert_eq!(label(&out, "Add mask").is_some(), !compact);
             assert_eq!(label(&out, "Add camera").is_some(), camera && !compact);
         }
     }
+}
+
+#[test]
+fn counter_fits_when_the_wide_caption_editor_is_open() {
+    let ctx = Context::default();
+    theme::apply(&ctx);
+    let width = 980. * 0.55 - 2. * theme::GROUP_GAP;
+    let (out, _) = render(&ctx, width, true, vec![]);
+    let clock = clock_bounds(&out);
+    assert!(clock.left() > label(&out, "Add").unwrap().x + 30.);
+    assert!(clock.right() < zoom_icons(&out, width)[0].x - 20.);
 }
 
 #[test]
@@ -180,38 +188,22 @@ fn transport_spacing_and_play_size_are_stable() {
         _ => None,
     }).expect("play button");
     assert_eq!(play.size(), vec2(PLAY_W, theme::CONTROL_H));
-    assert!((clock.center().y - CLOCK_H / 2.0).abs() < 1.0);
+    assert!((clock.center().y - theme::CONTROL_H / 2.0).abs() < 1.0);
     assert!((command_edge(&out, "Split", true).unwrap() - play.right() - 3.0 * theme::ROW_GAP - 2.0 * theme::CONTROL_H).abs() < 0.25);
     assert_eq!(CLOCK_H, 24.0);
 }
 
 #[test]
-fn status_fits_beside_the_clock_at_minimum_width() {
+fn long_status_is_truncated_in_preview_margin() {
     let ctx = Context::default();
     theme::apply(&ctx);
     let message = "This recording has no audio: system audio and the microphone were off.";
     let output = crate::app::test_frame(&ctx, RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(584., 100.))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240., 24.))),
         ..Default::default()
-    }, |ui| {
-        clock(ui, "0:00.0", "0:48.7", Some(message));
-        assert_eq!(ui.min_rect().height(), CLOCK_H);
-    });
-    let mut digits = Rect::NOTHING;
-    let mut note = Rect::NOTHING;
-    for shape in output.shapes {
-        if let egui::Shape::Text(text) = shape.shape {
-            let bounds = Rect::from_min_size(text.pos, text.galley.size());
-            if text.galley.text() == message {
-                assert!(text.galley.elided);
-                note = bounds;
-            } else {
-                digits = digits.union(bounds);
-            }
-        }
-    }
-    assert!(note.is_positive() && note.right() + theme::GROUP_GAP <= digits.left() + 1., "{note:?} {digits:?}");
-    assert!((digits.center().x - 292.).abs() < 1.);
+    }, |ui| status(ui, message));
+    assert!(output.shapes.iter().any(|item| matches!(&item.shape,
+        egui::Shape::Text(t) if t.galley.text() == message && t.galley.elided && t.galley.size().y <= 24.)));
 }
 
 #[test]
@@ -237,9 +229,7 @@ fn transport_pressed_selected_focus_and_disabled_states_are_distinct() {
         }, |ui| {
             palette = Some(pal(ui));
             set_preview(ui, state);
-            clock(ui, "0:00.0", "0:48.7", None);
-            widgets::gap(ui, theme::GROUP_GAP);
-            tools(ui, false, false, looping, &mut 20.0, 20.0..=400.0);
+            tools(ui, false, false, looping, &mut 20.0, 20.0..=400.0, ("125:34.5", "167:12.0"));
         });
         (output, palette.unwrap())
     }
@@ -331,7 +321,7 @@ fn zoom_buttons_change_only_the_view_scale_and_stop_at_the_limits() {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(924.0, 40.0))),
             events,
             ..Default::default()
-        }, |ui| { tools(ui, false, false, false, scale, 20.0..=400.0); })
+        }, |ui| { tools(ui, false, false, false, scale, 20.0..=400.0, ("125:34.5", "167:12.0")); })
     }
     fn click(ctx: &Context, scale: &mut f32, increase: bool) {
         let icons = zoom_icons(&frame(ctx, scale, vec![]), 924.0);
