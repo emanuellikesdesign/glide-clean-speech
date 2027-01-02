@@ -147,7 +147,7 @@ impl Rows {
                 amount("layout", ed.rec.meta.camera.is_some() && !tl.layouts.is_empty()),
             ],
             warnings: if warnings(ed).is_empty() { 0. } else { WARN_H + GAP },
-            speech: amount("speech", !tl.speech.is_empty()),
+            speech: amount("speech", !tl.speech.is_empty() || tl.speech_tracks.iter().any(|t| !t.phrases.is_empty())),
             voice: amount("voice", !tl.voiceovers.is_empty()),
         }
     }
@@ -635,11 +635,8 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         // Ruler.
         let ruler = Rect::from_min_size(rect.min, vec2(width, RULER_H));
         let tl = &ed.project.timeline;
-        let mut marks: Vec<_> = tl.speech.iter().enumerate().map(|(i,m)|
-            (i, m, x_of(m.playback(tl, &map)))
-        ).collect();
-        marks.sort_by(|a,b| a.2.total_cmp(&b.2));
-        let positions: Vec<_> = marks.iter().map(|m| m.2).collect();
+        let marks = super::speech::fillers(tl, &ed.speech, &map);
+        let positions: Vec<_> = marks.iter().map(|m| x_of(m.at)).collect();
         let mut speech_hint = None;
         let mut cuts = Vec::new();
         let mut restore = None;
@@ -647,8 +644,10 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         for pair in map.links.windows(2) {
             let x = x_of(pair[1].pb_start);
             // Speech cuts have their own restore action in the row below.
-            let near = positions.partition_point(|at| *at < x - 0.1);
-            if positions.get(near).is_some_and(|at| *at <= x + 0.1) { continue; }
+            let near = marks.partition_point(|m| m.at < pair[1].pb_start - 0.001);
+            if marks[near..].iter().take_while(|m| m.at <= pair[1].pb_start + 0.001)
+                .any(|m| matches!(m.command, super::speech::Action::Restore(_)) && m.mark.voice_id.is_none())
+            { continue; }
             if x >= rect.left() + 13. && x <= rect.right() - 13. && x - last_cut >= 28. {
                 // Off-screen cuts must not suppress a nearby visible marker.
                 if x + 13. >= painter.clip_rect().left() && x - 13. <= painter.clip_rect().right() {
@@ -719,39 +718,51 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             let face = Flip::begin(ui);
             let row = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width, SPEECH_H));
             painter.rect_filled(row, RADIUS, track_bg);
-            for ((i, mark, x), cell) in marks.into_iter().zip(speech_cells(row, &positions)) {
+            for (i, (entry, cell)) in marks.into_iter().zip(speech_cells(row, &positions)).enumerate() {
+                let mark = entry.mark;
+                let x = positions[i];
+                let removed = matches!(entry.command, Action::Restore(_));
                 let r = cell.shrink2(vec2((cell.width() * 0.1).min(1.), 0.));
                 let target = if rows.speech == 1. { cell } else { Rect::NOTHING };
-                let resp = ui.interact(target,ui.id().with(("speech-cut",i)),Sense::click())
-                    .on_hover_text("Click to restore · Right-click to listen");
-                let active = ed.speech.focus == Some(i) || resp.hovered() || resp.has_focus();
+                let resp = ui.interact(target,ui.id().with(("speech-cut", mark.voice_id, mark.start.to_bits(), mark.end.to_bits(), i)),Sense::click())
+                    .on_hover_text(if removed { "Click to restore · Right-click to listen" } else { "Click to remove · Right-click to listen" });
+                let active = entry.selected || resp.hovered() || resp.has_focus();
                 let seconds = mark.saved_ms(tl) / 1000.;
-                let detail = || format!("Cut {}  ·  −{seconds:.2} s  ·  {}", i+1, mark.words);
+                let detail = || format!("{} {}  ·  {seconds:.2} s  ·  {}", if removed { "Cut" } else { "Suggestion" }, i+1, mark.words);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), detail()));
                 if active && (resp.hovered() || speech_hint.is_none()) && r.intersects(painter.clip_rect()) {
                     speech_hint = Some((r.center().x, detail()));
                 }
                 let color = theme::accent();
-                if rows.speech == 1. {
+                if removed && rows.speech == 1. {
                     painter.line_segment([pos2(x,row.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
                 }
                 let chips = painter.with_clip_rect(r);
-                chips.rect_filled(r,RADIUS,if active {color} else {color.gamma_multiply(0.25)});
+                chips.rect_filled(r,RADIUS,if active {color} else if removed {color.gamma_multiply(0.25)} else {p.control});
+                if !removed && !active {
+                    chips.rect_stroke(r, RADIUS, Stroke::new(1., p.secondary), egui::StrokeKind::Inside);
+                }
                 let ink = if active {theme::ON_YELLOW} else {p.text};
                 let font = theme::TypeRole::Caption.font();
+                // Keep the word visible when only its duration needs to go.
                 let mut label = chips.layout_no_wrap((i+1).to_string(), font.clone(), ink);
+                if r.width() >= 16. {
+                    let word = chips.layout_no_wrap(mark.words.clone(), font.clone(), ink);
+                    if word.size().x + 6. <= r.width() { label = word; }
+                }
                 if r.width() >= 45. {
-                    let full = chips.layout_no_wrap(format!("{}  {}  −{seconds:.1}s", i+1, mark.words), font, ink);
+                    let sign = if removed { "−" } else { "" };
+                    let full = chips.layout_no_wrap(format!("{}  {}  {sign}{seconds:.1}s", i+1, mark.words), font, ink);
                     if full.size().x + 8. <= r.width() { label = full; }
                 }
                 if label.size().x + 6. <= r.width() {
                     chips.galley(r.center() - label.size() / 2., label, ink);
                 } else {
-                    chips.rect_filled(Rect::from_center_size(r.center(), vec2(2., 10.)), 1, if active { ink } else { p.accent_line });
+                    chips.rect_filled(Rect::from_center_size(r.center(), vec2(2., 10.)), 1, if active || !removed { ink } else { p.accent_line });
                 }
                 if resp.hovered() { hover_cursor = Some(egui::CursorIcon::PointingHand); }
-                if resp.clicked() { speech_action = Some(Action::Restore(i)); }
-                if resp.secondary_clicked() { speech_action = Some(Action::Listen(i)); }
+                if resp.clicked() { speech_action = Some(entry.command); }
+                if resp.secondary_clicked() { speech_action = Some(entry.preview); }
             }
             face.finish(ui, row, rows.speech);
         }
@@ -1190,9 +1201,13 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             }
         }
         if let Some(index) = restore {
-            ed.edit(|project| {
-                crate::engine::cleanup::review::restore_join(&mut project.timeline.slices, index);
+            let mut joined = false;
+            ed.edit(|draft| {
+                joined = crate::engine::cleanup::review::restore_join(&mut draft.timeline.slices, index);
             });
+            if !joined {
+                ed.status = Some("Match the clips’ speed, volume and cursor settings before joining them.".into());
+            }
         } else if let Some(action)=speech_action { super::speech::perform(ed,action); }
         if ed.is_playing() || ed.speech.scroll_timeline {
             ed.speech.scroll_timeline=false;

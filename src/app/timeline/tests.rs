@@ -149,6 +149,36 @@ fn timeline_hover_clip_scrub_and_cut_restore() {
     assert_eq!(ed.project.timeline.slices[1].speed, 2.);
     ed.undo();
     assert_eq!(ed.project.timeline, speech);
+    // A restored phrase remains on the timeline, with its action reversed.
+    ed.edit(|p| {
+        use crate::project::model::{SpeechTrack, Phrase};
+        p.timeline.speech_tracks.push(std::sync::Arc::new(SpeechTrack {
+            voice_id: None, file: "mic.wav".into(), words: vec![],
+            phrases: vec![Phrase { range: 0..0, mark: p.timeline.speech[0].clone() }],
+        }));
+        p.timeline.slices[1].speed = 1.;
+    });
+    for removed in [false, true] {
+        frame(&mut ed, vec![]);
+        frame(&mut ed, vec![Event::PointerMoved(chip), button(chip, true)]);
+        frame(&mut ed, vec![button(chip, false)]);
+        assert_eq!(ed.project.timeline.speech.len(), usize::from(removed));
+        assert_eq!(Rows::new(None, &ed).speech, 1.);
+    }
+    ed.seek(50.);
+    ed.split();
+    assert_eq!(ed.project.timeline.slices.len(), 3, "manual split near the start");
+    ed.split();
+    assert_eq!(ed.project.timeline.slices.len(), 3);
+    assert!(ed.status.is_some(), "explain a split at an existing boundary");
+    ed.seek(400.);
+    ed.split();
+    assert_eq!(ed.project.timeline.slices.len(), 4);
+    let scissors = pos2(GUTTER + 80., RULER_H + 1. - 9. * 1.4);
+    frame(&mut ed, vec![]);
+    frame(&mut ed, vec![Event::PointerMoved(scissors), button(scissors, true)]);
+    frame(&mut ed, vec![button(scissors, false)]);
+    assert_eq!(ed.project.timeline.slices.len(), 3, "clicking the scissors rejoins a manual split");
     drop(ed);
     std::fs::remove_dir_all(dir).unwrap();
 }

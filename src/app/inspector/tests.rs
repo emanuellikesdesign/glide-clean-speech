@@ -728,7 +728,7 @@ fn return_commits_a_caption_and_seeks_the_next_line() {
         crate::app::test_frame(&ctx, RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 540.))),
             events, ..Default::default()
-        }, |panel| ui(panel, ed));
+        }, |panel| ui(panel, ed))
     };
     frame(&mut ed, vec![]);
     ctx.memory_mut(|m| m.request_focus(id(0)));
@@ -742,6 +742,19 @@ fn return_commits_a_caption_and_seeks_the_next_line() {
     assert_eq!(ed.playhead, 1300.);
     assert!(ed.rec.transcript[0].text.contains('!'));
     assert_eq!(ed.rec.transcript[1].text, "Two");
+    let output = frame(&mut ed, vec![Event::Text("?".into())]);
+    let done = output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "Done" => Some(t.visual_bounding_rect().center()),
+        _ => None,
+    }).unwrap();
+    assert!((done.y - (540. - theme::CONTROL_H / 2.)).abs() < 3.);
+    for pressed in [true, false] {
+        frame(&mut ed, vec![Event::PointerMoved(done), Event::PointerButton {
+            pos: done, pressed, button: PointerButton::Primary, modifiers: Default::default(),
+        }]);
+    }
+    assert!(!ed.editing_captions);
+    assert!(ed.rec.transcript[1].text.contains('?'));
     drop(ed);
     std::fs::remove_dir_all(dir).unwrap();
 }

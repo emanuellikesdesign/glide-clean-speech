@@ -386,16 +386,23 @@ impl Editor {
     pub fn split(&mut self) {
         let src = self.source_at_playhead();
         let map = self.preview.scene.map.clone();
+        let frame = 1000. / self.rec.meta.screen.fps.max(1.);
         let mut pair = None;
         self.edit(|p| {
             if p.timeline.slices.is_empty() {
+                if src < frame || map.source_end() - src < frame { return; }
                 let id = p.timeline.new_id();
                 p.timeline.slices.push(Slice { id, start: 0.0, end: map.source_end(), ..Default::default() });
             }
-            if crate::engine::typing::split_at(&mut p.timeline, src) {
+            if crate::engine::typing::split_at_playhead(&mut p.timeline, src, frame) {
                 pair = p.timeline.slices.windows(2).find(|s| s[0].end == src && s[1].start == src)
                     .map(|s| (s[0].id, s[1].id));
             }
+        });
+        self.status = Some(if pair.is_some() {
+            format!("Split at {}", widgets::fmt_time(self.playhead))
+        } else {
+            "Move the playhead at least one frame inside a clip to split it.".into()
         });
         self.split_pair = pair;
     }
@@ -968,7 +975,9 @@ impl Editor {
         {
             let mut visible = !self.inspector_hidden;
             let wide = self.editing_captions && self.tab == Tab::Transcript && self.selection == Selection::None;
-            let width = if wide { (ui.available_width() * 0.3375).clamp(theme::PANEL_W, 465.) } else { theme::PANEL_W };
+            let expanded = (ui.available_width() * 0.3375).clamp(theme::PANEL_W, 465.);
+            let amount = super::motion::unfold(ui, ("caption-width", &self.package.root), wide);
+            let width = egui::lerp(theme::PANEL_W..=expanded, amount);
             egui::Panel::right("inspector")
                 .exact_size(width)
                 .resizable(false)

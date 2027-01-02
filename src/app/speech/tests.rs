@@ -11,9 +11,14 @@ fn cut_separator_aligns_with_the_text_and_takes_one_point() {
         ..Default::default()
     }, |ui| {
         ui.spacing_mut().item_spacing.y = 0.;
-        cut_separator(ui);
+        ui.add_space(1.);
+        let row = ui.available_rect_before_wrap();
+        cut_separator(ui, row, 0., 0.);
+        cut_separator(ui, row, 1., 0.);
+        cut_separator(ui, row, 0., 1.);
         bottom = ui.cursor().top();
     });
+    assert_eq!(output.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. })).count(), 1);
     let line = output.shapes.iter().find_map(|shape| match &shape.shape {
         egui::Shape::LineSegment { points, .. } => Some(points),
         _ => None,
@@ -180,7 +185,7 @@ fn a_hovered_row_lights_up_and_shows_the_preview_icon_beside_its_words() {
             events,
             ..Default::default()
         }, |ui| {
-            let (edit, bounds) = cut_frame(ui, true, 0, 1000., &words, "− 0.10 sec", selected, playing, Action::Restore(0));
+            let (edit, bounds, _) = cut_frame(ui, true, 0, 1000., &words, "− 0.10 sec", selected, playing, Action::Restore(0));
             action = edit;
             row = bounds.rect;
         });

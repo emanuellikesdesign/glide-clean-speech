@@ -42,11 +42,19 @@ pub fn ranges(keys: &[KeyEvent]) -> Vec<(f64, f64)> {
 /// Split slices at a source time (at least 100 ms from slice edges).
 /// Returns false when no slice could be split there.
 pub fn split_at(tl: &mut Timeline, t: f64) -> bool {
-    let Some(i) = tl.slices.iter().position(|s| t > s.start + 100.0 && t < s.end - 100.0) else {
+    split_where(tl, t, |s| t > s.start + 100. && t < s.end - 100.)
+}
+
+pub(crate) fn split_at_playhead(tl: &mut Timeline, t: f64, frame: f64) -> bool {
+    split_where(tl, t, |s| t >= s.start + frame && t <= s.end - frame)
+}
+
+fn split_where(tl: &mut Timeline, t: f64, eligible: impl Fn(&Slice) -> bool) -> bool {
+    let Some(i) = tl.slices.iter().position(eligible) else {
         return false;
     };
     let id = tl.new_id();
-    let right = Slice { id, start: t, ..tl.slices[i] };
+    let right = Slice { id, start: t, speech_join: None, ..tl.slices[i] };
     tl.slices[i].end = t;
     tl.slices.insert(i + 1, right);
     true

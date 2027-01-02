@@ -659,12 +659,7 @@ fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
 
 fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
     use crate::engine::captions;
-    ui.horizontal(|ui| {
-        widgets::heading_text(ui, "Captions");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::primary_tool_button(ui, "Done").clicked() { ed.editing_captions = false; }
-        });
-    });
+    widgets::heading_text(ui, "Captions");
     let scene = &ed.preview.scene;
     let playback = scene.playback_captions();
     let mut legacy = Vec::new();
@@ -681,10 +676,18 @@ fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
     let unit = if count == 1 { "caption" } else { "captions" };
     widgets::description(ui, &format!("{count} {unit} · Press Return for the next line"));
     panel::divider(ui);
+    // Process Done before the rows so the focused draft commits on this frame.
+    let footer = ui.available_rect_before_wrap();
+    let footer = footer.with_min_y(footer.bottom() - theme::CONTROL_H);
+    let mut buttons = ui.new_child(egui::UiBuilder::new().id_salt("caption-footer").max_rect(footer));
+    if widgets::primary_sized(&mut buttons, "Done", footer.size()).clicked() {
+        ed.editing_captions = false;
+    }
     let mut seek = None;
     let mut edited = None;
     let row_id = |i| egui::Id::new(("caption-row", &ed.package.root, i));
     let area = egui::ScrollArea::vertical().id_salt("caption-editor").auto_shrink([false, false])
+        .max_height((footer.top() - theme::GROUP_GAP - ui.cursor().top()).max(0.))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     widgets::scroll_with_fades_on(ui, area, false, pal(ui).inspector, |ui, _| {
         for i in 0..count {
@@ -699,9 +702,12 @@ fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
             ui.horizontal(|ui| {
                 if widgets::flat_button_quiet(ui, &widgets::fmt_time(time), None, false).clicked() { seek = Some(time); }
                 let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                let fast = text.split_whitespace().count() as f64 * 300. > end - time;
+                let reserve = if fast { 18. + ui.spacing().item_spacing.x } else { 0. };
+                let width = (ui.available_width() - reserve).max(1.);
                 let response = ui.add(egui::TextEdit::multiline(&mut text).id(id).desired_rows(1)
-                    .margin(egui::Margin::same(8)).desired_width((ui.available_width() - 30.).max(1.)).font(egui::FontId::proportional(15.)));
-                if text.split_whitespace().count() as f64 * 300. > end - time {
+                    .margin(egui::Margin::same(8)).desired_width(width).font(egui::FontId::proportional(15.)));
+                if fast {
                     let (rect, warning) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
                     widgets::Icon::TriangleExclamation.paint(ui, rect.center(), 16., pal(ui).accent_text);
                     warning.on_hover_text("Fast reading pace: over 200 words per minute");

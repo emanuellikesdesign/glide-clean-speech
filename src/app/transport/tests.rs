@@ -295,6 +295,7 @@ fn transport_buttons_dispatch_independently() {
         for (pos, expected) in [
             (center, Command::PlayPause),
             (beginning, Command::FromBeginning),
+            (pos2(command_edge(&out, "Split", true).unwrap() + 16., split.y), Command::Split),
             (split, Command::Split),
             (loop_pos, Command::Loop),
         ] {

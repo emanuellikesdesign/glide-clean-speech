@@ -410,8 +410,7 @@ fn the_key_dialog_centres_its_copy_and_tucks_its_actions_under_the_field() {
     assert!((text_bounds(&output, "Mistral API key").center().x - axis).abs() < 1.0, "the title sits on the axis");
     let field = key_field(&output);
     assert!((field.center().x - axis).abs() < 0.5);
-    // The actions are a centred pair right under the field, with no divider
-    // between the field and them.
+    // The primary action aligns with the field's right edge.
     let cancel_label = text_bounds(&output, "Cancel");
     let cancel = egui::Rect::from_min_max(
         egui::pos2(cancel_label.left() - 8.0, cancel_label.center().y - theme::CONTROL_H / 2.0),
@@ -421,8 +420,7 @@ fn the_key_dialog_centres_its_copy_and_tucks_its_actions_under_the_field() {
         Shape::Rect(rect) if rect.fill == theme::accent() && rect.rect.contains(text_bounds(&output, "Save key").center()) => Some(rect.rect),
         _ => None,
     }).expect("Save key button");
-    let pair = cancel.union(save_button);
-    assert!((pair.center().x - axis).abs() < 1.0, "the actions are centred: {pair:?}");
+    assert!((save_button.right() - field.right()).abs() < 1.0);
     assert!((save_button.left() - cancel.right() - theme::ROW_GAP).abs() < 1.0, "Cancel hugs Save key");
     assert!((save_button.top() - field.bottom() - theme::GROUP_GAP).abs() < 0.5, "the actions should follow the field closely");
     let p = theme::palette(false);

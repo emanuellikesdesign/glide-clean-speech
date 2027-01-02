@@ -204,6 +204,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
     let mut gesture_y = None;
     // Capture the closing panel at 40 ms intervals after preview warmup.
     let slide = shot.menu.as_deref().and_then(|m| m.strip_prefix("slide-")?.parse::<usize>().ok());
+    let expand = shot.menu.as_deref().and_then(|m| m.strip_prefix("caption-expand-")?.parse::<f64>().ok());
     // `hover-X-Y-MS` samples an interaction after the editor has settled.
     let hover = shot.menu.as_deref().and_then(|m| {
         let mut parts = m.strip_prefix("hover-")?.split('-');
@@ -215,6 +216,10 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         if slide.is_some() && i == 5 && let Some(ed) = &mut editor {
             ed.inspector_hidden = true;
         }
+        if expand.is_some() && i == 5 && let Some(ed) = &mut editor {
+            ed.tab = Tab::Transcript;
+            ed.editing_captions = true;
+        }
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
             time: Some(i as f64 * if slide.is_some() { 0.04 } else { 0.1 }),
@@ -222,6 +227,9 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             ..Default::default()
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        if let Some(ms) = expand && i >= 5 {
+            input.time = Some(0.5 + (i - 5) as f64 * ms / 2000.);
+        }
         if let Some((pos, elapsed)) = hover && i >= 5 {
             input.time = Some(0.5 + (i - 5) as f64 * elapsed / 2.);
             input.events.push(egui::Event::PointerMoved(pos));

@@ -149,10 +149,10 @@ struct DrawnActions {
 /// its left in the order given. Returns the action that was clicked. `id`
 /// tells this surface's row apart from any other drawn in the same frame.
 pub fn action_row(ui: &mut Ui, id: egui::Id, actions: &[Action], look: ActionLook) -> Option<usize> {
-    draw_actions(ui, id, actions, false, look).clicked
+    draw_actions(ui, id, actions, look).clicked
 }
 
-fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool, look: ActionLook) -> DrawnActions {
+fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], look: ActionLook) -> DrawnActions {
     let mut drawn = DrawnActions { clicked: None, focus: None };
     if actions.is_empty() {
         return drawn;
@@ -179,25 +179,12 @@ fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool, l
                 drawn.focus = Some(response.clone());
             }
         };
-        if centered {
-            // The actions sit as one group on the dialog's axis.
-            let group: f32 = actions.iter().map(|action| action_width(ui, action, look)).sum::<f32>()
-                + theme::ROW_GAP * actions.len().saturating_sub(1) as f32;
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add_space(((ui.available_width() - group) / 2.0).max(0.0));
-                ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
-                for index in 0..actions.len() {
-                    place(ui, index);
-                }
-            });
-        } else {
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
-                for index in order {
-                    place(ui, index);
-                }
-            });
-        }
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+            for index in order {
+                place(ui, index);
+            }
+        });
     });
     drawn
 }
@@ -366,7 +353,7 @@ impl Modal {
         self
     }
 
-    /// Centre the title, the description and the action row, and bring the
+    /// Centre the title and description, and bring the
     /// actions up under the content with no divider between. This suits a
     /// short prompt, such as asking for a key.
     pub fn centered(mut self, centered: bool) -> Self {
@@ -428,7 +415,7 @@ impl Modal {
                         divider(ui, theme::GROUP_GAP);
                     }
                 }
-                (inner, draw_actions(ui, id, &actions, centered, ActionLook::Quiet), dismiss_clicked)
+                (inner, draw_actions(ui, id, &actions, ActionLook::Quiet), dismiss_clicked)
             });
         let wanted_out = out.should_close();
         let (inner, drawn, dismiss_clicked) = out.inner;
@@ -514,7 +501,7 @@ impl Card {
                     }
                     body(ui, content);
                     divider(ui, theme::GROUP_GAP);
-                    draw_actions(ui, id, &actions, false, ActionLook::Bordered).clicked
+                    draw_actions(ui, id, &actions, ActionLook::Bordered).clicked
                 })
                 .inner
         })

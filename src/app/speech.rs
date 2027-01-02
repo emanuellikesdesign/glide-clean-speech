@@ -322,10 +322,11 @@ fn detail_row(ui: &mut Ui, title: egui::WidgetText, wrap: bool, detail: &str, co
     row.response.rect
 }
 
-fn cut_separator(ui: &mut Ui) {
-    let rect = ui.available_rect_before_wrap();
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1., pal(ui).separator));
-    ui.add_space(1.);
+fn cut_separator(ui: &Ui, row: egui::Rect, above: f32, below: f32) {
+    let opacity = 1. - above.max(below);
+    if opacity > 0. {
+        ui.painter().hline(row.x_range(), row.top() - 0.5, egui::Stroke::new(1., pal(ui).separator.gamma_multiply(opacity)));
+    }
 }
 
 fn saved_seconds(tl: &Timeline) -> f64 {
@@ -367,6 +368,29 @@ fn suggestions(tl: &Timeline) -> Vec<(usize, usize)> {
         }
     }
     pending
+}
+
+pub(super) struct Filler<'a> {
+    pub at: f64,
+    pub mark: &'a crate::project::model::SpeechMark,
+    pub command: Action,
+    pub preview: Action,
+    pub selected: bool,
+}
+
+pub(super) fn fillers<'a>(tl: &'a Timeline, state: &State, map: &crate::engine::timemap::TimeMap) -> Vec<Filler<'a>> {
+    let mut rows = Vec::with_capacity(tl.speech.len());
+    for (i, mark) in tl.speech.iter().enumerate() {
+        rows.push(Filler { at: mark.playback(tl, map), mark, command: Action::Restore(i),
+            preview: Action::Listen(i), selected: state.focus == Some(i) });
+    }
+    for (t, p) in suggestions(tl) {
+        let mark = &tl.speech_tracks[t].phrases[p].mark;
+        rows.push(Filler { at: mark.playback(tl, map), mark, command: Action::Remove(t, p),
+            preview: Action::Preview(t, p), selected: state.preview_phrase == Some((t, p)) });
+    }
+    rows.sort_by(|a, b| a.at.total_cmp(&b.at));
+    rows
 }
 
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
@@ -431,8 +455,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             }
         }
         if saved && !ed.speech.confirm_reanalysis {
-            let pending = suggestions(tl);
-            let count = pending.len() + tl.speech.len();
+            let rows = fillers(tl, &ed.speech, &ed.preview.scene.map);
+            let count = rows.len();
             panel::title(ui, "Summary");
             summary_card(ui, tl);
             ui.add_enabled_ui(enabled && available, |ui| {
@@ -446,17 +470,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 return;
             }
             panel::title(ui, "Filler words found");
-            let mixed = active && !pending.is_empty();
-            let map = &ed.preview.scene.map;
-            let mut rows = Vec::with_capacity(count);
-            for (i, mark) in tl.speech.iter().enumerate() {
-                rows.push((mark.playback(tl, map), mark, Action::Restore(i), ed.speech.focus == Some(i)));
-            }
-            for (t, p) in pending {
-                let mark = &tl.speech_tracks[t].phrases[p].mark;
-                rows.push((mark.playback(tl, map), mark, Action::Remove(t, p), ed.speech.preview_phrase == Some((t, p))));
-            }
-            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mixed = active && count > tl.speech.len();
             ui.add_space(-theme::ROW_GAP);
             let area = egui::ScrollArea::vertical().id_salt("speech-joins")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -465,15 +479,18 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             let surface = pal(ui).inspector;
             widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
                 ui.spacing_mut().item_spacing.y = 0.;
-                for (i, (at, mark, command, selected)) in rows.into_iter().enumerate() {
+                let mut previous = 0.;
+                for (i, Filler { at, mark, command, selected, .. }) in rows.into_iter().enumerate() {
+                    if i > 0 { ui.add_space(1.); }
                     let playing = selected && ed.speech.stop_at.is_some();
                     let timing = format!("− {:.2} sec", mark.saved_ms(tl) / 1000.);
                     let words = if mark.words == "(hesitation)" { "Hesitation" } else { &mark.words };
-                    let (edit, row) = cut_frame(ui, enabled, i, at, words, &timing, selected, playing, command);
+                    let (edit, row, highlight) = cut_frame(ui, enabled, i, at, words, &timing, selected, playing, command);
+                    if i > 0 { cut_separator(ui, row.rect, previous, highlight); }
+                    previous = highlight;
                     if let Some(edit) = edit {
                         action = Some(edit);
                     }
-                    cut_separator(ui);
                     if selected && ed.speech.scroll_list {
                         row.scroll_to_me(Some(Align::Center));
                         ed.speech.scroll_list = false;
@@ -508,8 +525,8 @@ fn cut_accessible_name(action: &str, row: usize, words: &str, timing: &str) -> S
 
 /// One row of the list: a cut in its frame. The row under the pointer
 /// lightens as the pointer arrives, and the cut being played stays darker.
-/// Returns the action to run and the row's response.
-fn cut_frame(ui: &mut Ui, enabled: bool, index: usize, at: f64, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> (Option<Action>, egui::Response) {
+/// The highlight also fades the dividers on either side of the row.
+fn cut_frame(ui: &mut Ui, enabled: bool, index: usize, at: f64, words: &str, timing: &str, selected: bool, playing: bool, command: Action) -> (Option<Action>, egui::Response, f32) {
     let mut action = None;
     let mut frame = egui::Frame::new()
         .inner_margin(cut_margin())
@@ -528,7 +545,8 @@ fn cut_frame(ui: &mut Ui, enabled: bool, index: usize, at: f64, words: &str, tim
         widgets::lerp_color(egui::Color32::TRANSPARENT, pal(ui).hover, hover)
     };
     frame.paint(ui);
-    (action, row)
+    let hide_dividers = if selected || row.contains_pointer() { 1. } else { hover };
+    (action, row, hide_dividers)
 }
 
 /// One filler. Returns the action to run and how far the row's hover
