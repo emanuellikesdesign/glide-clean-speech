@@ -30,7 +30,29 @@ pub fn builtins(current: &Style) -> [(&'static str, Style); 3] {
     paper.padding = 4.;
     paper.shadow.intensity = 0.;
     paper.corner_radius = 4.;
-    [("Lavender", soft), ("Sunset laptop", studio), ("Paper", paper)]
+    [("Lavender", soft), ("Sunset", studio), ("Paper", paper)]
+}
+
+/// Presets keep the project's camera position when applied.
+pub fn description(style: &Style, current: &Style) -> String {
+    use super::model::DeviceFrame;
+    let background = match style.background {
+        Background::Gradient { .. } => "Gradient",
+        Background::Color { .. } => "Solid",
+        Background::Image { .. } => "Image",
+        Background::Wallpaper { .. } => "Wallpaper",
+    };
+    let pos = current.camera.position;
+    let zone = |x: f64| if x < 1./3. { 0 } else if x > 2./3. { 2 } else { 1 };
+    let anchor = [["TL", "TC", "TR"], ["ML", "Center", "MR"], ["BL", "BC", "BR"]][zone(pos.y)][zone(pos.x)];
+    let camera = if style.camera.hide { "off" } else { anchor };
+    let frame = match style.device {
+        DeviceFrame::None => "No frame",
+        DeviceFrame::Laptop => "Laptop",
+        DeviceFrame::Phone => "Phone",
+        DeviceFrame::Tablet => "Tablet",
+    };
+    format!("{background} - Camera {camera} - {frame}")
 }
 
 pub fn dir() -> PathBuf {
@@ -163,6 +185,15 @@ pub fn apply(style: &mut Style, preset: &Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn description_matches_the_applied_position_and_frame() {
+        let mut current = Style::default();
+        let [_, (name, sunset), _] = builtins(&current);
+        current.camera.position = crate::engine::geom::v2(0., 1.);
+        assert_eq!(name, "Sunset");
+        assert_eq!(description(&sunset, &current), "Gradient - Camera BL - Laptop");
+    }
 
     #[test]
     fn builtins_are_distinct_and_preserve_the_mix() {

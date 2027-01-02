@@ -34,13 +34,13 @@ pub(super) fn label_top(center: f32, galley: &egui::Galley) -> f32 {
     center - if galley.mesh_bounds.is_positive() { galley.mesh_bounds.center().y } else { galley.size().y / 2. }
 }
 
-fn allocate_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> (egui::Rect, Response) {
+pub(super) fn allocate_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> (egui::Rect, Response) {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     (rect, hand(response, enabled))
 }
 
-fn toolbar_fill(ui: &Ui, response: &Response, enabled: bool, selected: bool) -> Color32 {
+pub(super) fn toolbar_fill(ui: &Ui, response: &Response, enabled: bool, selected: bool) -> Color32 {
     let p = pal(ui);
     let selection = motion::toggle(ui, response.id.with("selection"), selected && enabled);
     let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);

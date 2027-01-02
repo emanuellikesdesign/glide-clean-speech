@@ -828,7 +828,8 @@ impl Editor {
             widgets::menu_heading(ui, "Presets");
             widgets::menu_section(ui, "Built-in");
             for (name, style) in presets::builtins(&self.project.style) {
-                if widgets::menu_item(ui, name, false).clicked() {
+                let description = presets::description(&style, &self.project.style);
+                if widgets::preset_item(ui, name, &description).clicked() {
                     self.edit(|d| presets::apply(&mut d.style, &style));
                     ui.close();
                 }
@@ -836,7 +837,16 @@ impl Editor {
             if !list.is_empty() { widgets::menu_section(ui, "My presets"); }
             for p in &list {
                 let label = if default.as_deref() == Some(p.name.as_str()) { format!("{}  (default)", p.name) } else { p.name.clone() };
-                if widgets::menu_item(ui, &label, false).on_hover_text("Apply this style").clicked() {
+                let modified = p.path.metadata().and_then(|m| m.modified()).ok();
+                let id = ui.id().with((&p.path, modified, self.project.style.camera.position.x.to_bits(),
+                    self.project.style.camera.position.y.to_bits()));
+                let description = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
+                    let text = presets::load(p).map(|s| presets::description(&s, &self.project.style))
+                        .unwrap_or_else(|_| "Unavailable".into());
+                    ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
+                    text
+                });
+                if widgets::preset_item(ui, &label, &description).clicked() {
                     match presets::load(p) {
                         Ok(style) => {
                             self.edit(|d| presets::apply(&mut d.style, &style));
@@ -958,7 +968,7 @@ impl Editor {
         {
             let mut visible = !self.inspector_hidden;
             let wide = self.editing_captions && self.tab == Tab::Transcript && self.selection == Selection::None;
-            let width = if wide { (ui.available_width() * 0.45).clamp(theme::PANEL_W, 620.) } else { theme::PANEL_W };
+            let width = if wide { (ui.available_width() * 0.3375).clamp(theme::PANEL_W, 465.) } else { theme::PANEL_W };
             egui::Panel::right("inspector")
                 .exact_size(width)
                 .resizable(false)
@@ -1030,9 +1040,11 @@ impl Editor {
                 if size.y > avail.height() {
                     size = vec2(avail.height() * aspect, avail.height());
                 }
-                let rect = egui::Rect::from_center_size(avail.center(), size);
                 let ppp = ctx.pixels_per_point();
-                let mut px = ((size.x * ppp) as u32, (size.y * ppp) as u32);
+                let mut px = ((size.x * ppp).round() as u32, (size.y * ppp).round() as u32);
+                let size = vec2(px.0 as f32, px.1 as f32) / ppp;
+                let origin = ((avail.center().to_vec2() - size / 2.) * ppp).round() / ppp;
+                let rect = egui::Rect::from_min_size(origin.to_pos2(), size);
                 // Light mode: at most 1920 px wide, drawn scaled up (a full
                 // Retina-size preview is several times the GPU work).
                 if crate::hw::light() && px.0 > 1920 {

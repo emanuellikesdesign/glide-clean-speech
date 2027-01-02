@@ -153,6 +153,28 @@ pub fn menu_item(ui: &mut Ui, label: &str, selected: bool) -> Response {
     menu_item_enabled(ui, label, selected, true)
 }
 
+pub fn preset_item(ui: &mut Ui, name: &str, description: &str) -> Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) = buttons::allocate_button(ui, vec2(menu_size(ui).x, 46.), enabled);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    let p = pal(ui);
+    ui.painter().rect_filled(rect, 6., buttons::toolbar_fill(ui, &response, enabled, false));
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 6., Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    for (label, role, color, offset) in [
+        (name, theme::TypeRole::Button, p.text, -8.),
+        (description, theme::TypeRole::Caption, p.secondary, 9.),
+    ] {
+        let mut job = theme::singleline_job(role, label, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.);
+        let galley = ui.painter().layout_job(job);
+        let at = egui::pos2(rect.left() + 8., buttons::label_top(rect.center().y + offset, &galley));
+        ui.painter().galley(at, galley, color);
+    }
+    response
+}
+
 pub fn menu_item_enabled(ui: &mut Ui, label: &str, selected: bool, enabled: bool) -> Response {
     text_button(ui, label, None, selected, enabled, menu_size(ui), TextButtonKind::Menu)
 }
