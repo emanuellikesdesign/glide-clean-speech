@@ -15,6 +15,7 @@ use super::widgets::{self, caption, gap};
 use super::panel::{self, heading as heading_text, toggle_row};
 use crate::project::{self, Package};
 
+mod area;
 pub(crate) mod script;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,36 +709,9 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             area[2] = area[2].min(width - area[0]);
             area[3] = area[3].min(height - area[1]);
             fit_area(&mut area, width, height);
-            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", area[2], area[3], area[0], area[1]);
-            widgets::disclosure(summary).id_salt("area-dimensions").show(ui, |ui| {
-                for (i, label) in ["Left", "Top", "Width", "Height"].iter().enumerate() {
-                    widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
-                        let bounds = [0. ..=width - area[2], 0. ..=height - area[3], 8. ..=width, 8. ..=height];
-                        let input = egui::DragValue::new(&mut area[i]).speed(1.).suffix(" pt").range(bounds[i].clone())
-                            .custom_parser(|text| widgets::parse_field_number(text, "pt"));
-                        let response = ui.add_sized([OPTION_W, theme::CONTROL_H], input);
-                        widgets::scrub_hint(ui, &response, &bounds[i], " pt");
-                        if response.changed() {
-                            fit_area(&mut area, width, height);
-                            s.area = area;
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding.x = 2.0;
-                    let button_width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
-                    for (name, w, h) in [("1280×720", 1280.0, 720.0), ("1920×1080", 1920.0, 1080.0), ("1080×1080", 1080.0, 1080.0)] {
-                        let button = egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, pal(ui).text))
-                            .min_size(vec2(button_width, theme::CONTROL_H));
-                        if ui.add_enabled(w <= width && h <= height, button).on_disabled_hover_text("Larger than this display").clicked() {
-                            area[2] = w;
-                            area[3] = h;
-                            fit_area(&mut area, width, height);
-                            s.area = area;
-                        }
-                    }
-                });
-            });
+            if area::dimensions(ui, &mut area, (width, height)) {
+                s.area = area;
+            }
         }
     }
 

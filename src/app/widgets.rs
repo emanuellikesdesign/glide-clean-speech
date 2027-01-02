@@ -7,6 +7,7 @@ pub use super::icons::Icon;
 
 use super::{motion, panel};
 
+mod box_model;
 mod buttons;
 mod color;
 mod controls;
@@ -17,6 +18,7 @@ mod position;
 mod scroll;
 mod sliders;
 
+pub use box_model::*;
 pub use buttons::*;
 pub use color::*;
 pub use controls::*;

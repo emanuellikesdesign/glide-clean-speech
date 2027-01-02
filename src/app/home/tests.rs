@@ -1267,3 +1267,194 @@ fn focus_editor_covers_the_canvas_and_keeps_the_script() {
     assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "the editor reopened by itself");
     assert_eq!(tp.script, "One [pause 2] twoa");
 }
+
+/// Recording setup with the Area source, on this Mac's main display.
+fn area_setup(ctx: &egui::Context, settings: &mut Settings, events: Vec<egui::Event>) -> egui::FullOutput {
+    crate::app::test_frame(ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 900.))),
+        events,
+        ..Default::default()
+    }, |ui| {
+        assert!(matches!(record_settings(ui, settings, &mut Devices::default(), None), Action::None));
+    })
+}
+
+fn area_settings(source: SourceKind, area: [f64; 4]) -> Settings {
+    Settings { source, area, ..Default::default() }
+}
+
+#[test]
+fn area_dimensions_are_a_box_model_of_the_display() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    let (_, _, _, width, height) = crate::app::macos::display_frame(0);
+    let header = format!("Display · {} × {}", width.round() as u64, height.round() as u64);
+
+    let out = area_setup(&ctx, &mut area_settings(SourceKind::Area, [200., 150., 1280., 720.]), vec![]);
+    let texts: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t).collect();
+    for label in ["Area", header.as_str(), "200 pt", "150 pt", "1280", "720", "×", "1280×720", "1920×1080", "1080×1080",
+        "The corner numbers place the area. The two in the middle set its size."] {
+        assert!(texts.iter().any(|t| t == label), "missing {label}: {texts:?}");
+    }
+    assert!(!texts.iter().any(|t| t.starts_with("Dimensions")), "the old summary is still shown: {texts:?}");
+    // The display is the pad, and the area is the quieter rectangle inside it.
+    let p = theme::palette(false);
+    let pad = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == p.field && (r.rect.height() - crate::app::widgets::PAD_HEIGHT).abs() < 0.1 => Some(r.rect),
+        _ => None,
+    }).expect("the display pad");
+    let kept = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == p.inspector && pad.contains_rect(r.rect) => Some(r.rect),
+        _ => None,
+    }).expect("the area in the pad");
+    assert!(kept.width() >= 120.0 && kept.height() >= 72.0, "the area is too small to read: {kept:?}");
+    let center = |label: &str| text_shapes(&out).iter().find(|(t, ..)| t == label).map_or_else(|| panic!("missing {label}"), |(_, pos, size, ..)| *pos + *size / 2.0);
+    let (width_at, height_at) = (center("1280"), center("720"));
+    assert!(kept.contains(width_at) && kept.contains(height_at), "the size fields left the area");
+    assert!(width_at.x < height_at.x && (width_at.y - height_at.y).abs() < 0.01);
+
+    // Only the Area source has it.
+    let out = area_setup(&ctx, &mut area_settings(SourceKind::Display, [200., 150., 1280., 720.]), vec![]);
+    let texts: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t).collect();
+    assert!(!texts.iter().any(|t| t == &header || t == "200 pt" || t == "1280×720"), "the Area editor shows for another source: {texts:?}");
+}
+
+#[test]
+fn area_dimensions_move_and_resize_the_area_in_points() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let (_, _, _, width, height) = crate::app::macos::display_frame(0);
+    let mut s = area_settings(SourceKind::Area, [200., 150., 1280., 720.]);
+    let field = |out: &egui::FullOutput, label: &str| {
+        let texts = text_shapes(out);
+        texts.iter().find(|(t, ..)| t == label).map_or_else(|| panic!("missing {label}: {texts:?}"), |(_, pos, size, ..)| *pos + *size / 2.0)
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+    };
+    let drag = |s: &mut Settings, label: &str, by: egui::Vec2| {
+        let pos = field(&area_setup(&ctx, s, vec![]), label);
+        area_setup(&ctx, s, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        let to = pos + by;
+        area_setup(&ctx, s, vec![egui::Event::PointerMoved(to)]);
+        area_setup(&ctx, s, vec![button(to, false)]);
+    };
+    let type_into = |s: &mut Settings, label: &str, text: &str| {
+        let pos = field(&area_setup(&ctx, s, vec![]), label);
+        area_setup(&ctx, s, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        area_setup(&ctx, s, vec![button(pos, false)]);
+        area_setup(&ctx, s, vec![egui::Event::Text(text.into())]);
+        area_setup(&ctx, s, vec![egui::Event::Key {
+            key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+        }]);
+        area_setup(&ctx, s, vec![]);
+    };
+
+    // The corner numbers place the area. Dragging right adds, as does dragging up.
+    drag(&mut s, "200 pt", vec2(20., 0.));
+    assert_eq!(s.area, [220., 150., 1280., 720.]);
+    drag(&mut s, "150 pt", vec2(0., 30.));
+    assert_eq!(s.area, [220., 120., 1280., 720.]);
+
+    // The middle numbers set its size, in points.
+    type_into(&mut s, "1280", "640");
+    assert_eq!(s.area, [220., 120., 640., 720.]);
+    type_into(&mut s, "720", "400");
+    assert_eq!(s.area, [220., 120., 640., 400.]);
+
+    // The area stays on the display.
+    drag(&mut s, "220 pt", vec2(100_000., 0.));
+    assert_eq!(s.area[0], width - 640., "the left edge went past the display");
+    assert_eq!(s.area[1], 120.);
+    let too_wide = format!("{}", width + 500.0);
+    type_into(&mut s, "640", &too_wide);
+    assert_eq!(s.area[2], width, "the width is capped by the display");
+    type_into(&mut s, "400", "2");
+    assert_eq!(s.area[3], 8., "a recording needs 8 points");
+
+    // A preset sets the size and keeps the area on the display.
+    let preset = [(1280., 720.), (1920., 1080.), (1080., 1080.)].into_iter()
+        .find(|(w, h)| *w <= width && *h <= height).expect("no preset fits this display");
+    s.area = [width - 100., height - 100., 400., 300.];
+    let out = area_setup(&ctx, &mut s, vec![]);
+    let label = format!("{}×{}", preset.0 as u64, preset.1 as u64);
+    let pos = field(&out, &label);
+    area_setup(&ctx, &mut s, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+    area_setup(&ctx, &mut s, vec![button(pos, false)]);
+    assert_eq!(s.area, [width - preset.0, height - preset.1, preset.0, preset.1]);
+}
+
+#[test]
+#[ignore = "writes the Area box model images using Metal"]
+fn area_dimensions_crops() {
+    use crate::render::{Gpu, gpu::read_texture};
+    let gpu = Gpu::headless().unwrap();
+    std::fs::create_dir_all(".artifacts").unwrap();
+    let (_, _, _, width, height) = crate::app::macos::display_frame(0);
+    for dark in [false, true] {
+        for (state, area) in [
+            ("default", [(width * 0.1).round(), (height * 0.1).round(), 1280., 720.]),
+            ("small", [(width * 0.55).round(), (height * 0.5).round(), 400., 300.]),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            theme::apply(&ctx);
+            ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            crate::app::disable_animations(&ctx);
+            let mut s = area_settings(SourceKind::Area, area);
+            let (w, h) = (340., 640.);
+            let mut renderer = egui_wgpu::Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm, Default::default());
+            let mut last = None;
+            for i in 0..3 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                    time: Some(i as f64 * 0.1),
+                    system_theme: Some(if dark { egui::Theme::Dark } else { egui::Theme::Light }),
+                    ..Default::default()
+                };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+                let mut out = ctx.run_ui(input, |ui| {
+                    let p = theme::pal(ui);
+                    ui.painter().rect_filled(ui.max_rect(), 0, p.sidebar);
+                    egui::Frame::NONE.inner_margin(egui::Margin { left: 21, right: 20, top: 20, bottom: 0 }).show(ui, |ui| {
+                        let _ = record_settings(ui, &mut s, &mut Devices::default(), None);
+                    });
+                });
+                for (id, deltas) in &out.textures_delta.set {
+                    for d in deltas { renderer.update_texture(&gpu.device, &gpu.queue, *id, d); }
+                }
+                out.textures_delta.clear();
+                last = Some(out);
+            }
+            let out = last.unwrap();
+            let ppp = out.pixels_per_point;
+            let prims = ctx.tessellate(out.shapes, ppp);
+            let (pw, ph) = ((w * ppp) as u32, (h * ppp) as u32);
+            let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: None, size: wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
+            let view = target.create_view(&Default::default());
+            let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [pw, ph], pixels_per_point: ppp };
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            let extra = renderer.update_buffers(&gpu.device, &gpu.queue, &mut enc, &prims, &sd);
+            gpu.queue.submit(extra);
+            let bg = theme::palette(dark).window;
+            let [r, g, b, _] = bg.to_normalized_gamma_f32();
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
+            renderer.render(&mut pass, &prims, &sd);
+            drop(pass);
+            let rgba = read_texture(&gpu, &target, pw, ph, enc);
+            image::save_buffer(format!(".artifacts/area-{state}-{}.png", if dark { "dark" } else { "light" }), &rgba, pw, ph, image::ExtendedColorType::Rgba8).unwrap();
+        }
+    }
+}

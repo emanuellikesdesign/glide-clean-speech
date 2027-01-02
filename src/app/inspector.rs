@@ -386,17 +386,12 @@ fn panel_action(ui: &mut Ui, label: &str) -> bool {
 }
 
 pub(super) fn crop_box_header(ui: &mut Ui, recording: crate::engine::geom::Vec2) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Crop").font(theme::semibold(theme::BODY)).color(pal(ui).text));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            widgets::caption(ui, &format!("Source · {} × {}", recording.x.round() as u32, recording.y.round() as u32));
-        });
-    });
-    widgets::gap(ui, theme::HEADING_GAP);
+    widgets::box_header(ui, "Crop", "Source", (recording.x, recording.y));
 }
 
 /// A small, editable box model: the outer rectangle is the source and the
-/// quiet center is the portion that remains after cropping.
+/// quiet center is the portion that remains after cropping. Its four
+/// fields are how much each side crops, as a share of the source.
 pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, crop: &mut crate::engine::geom::Rect) -> bool {
     let (mut l, mut t, mut r, mut b) = (
         crop.x * 100.0,
@@ -404,50 +399,17 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         (1.0 - crop.x - crop.w) * 100.0,
         (1.0 - crop.y - crop.h) * 100.0,
     );
-    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::shadow::PAD_HEIGHT), Sense::hover());
-    // Nested radii stay concentric: 8 pt outside, 4 pt after this moat.
-    let canvas = outer.shrink(4.0);
-    // Preserve a readable center even when both opposing edges are at 45%.
-    let max_x = ((canvas.width() - 120.0) / 2.0).max(24.0);
-    let max_y = ((canvas.height() - 72.0) / 2.0).max(24.0);
-    let inset = |value: f64, max: f32| max * (value as f32 / 45.0).clamp(0.0, 1.0);
-    let inner = egui::Rect::from_min_max(
-        canvas.min + vec2(inset(l, max_x), inset(t, max_y)),
-        canvas.max - vec2(inset(r, max_x), inset(b, max_y)),
-    );
-    let p = pal(ui);
-    let painter = ui.painter();
-    painter.rect_filled(outer, CornerRadius::same(8), p.field);
-    let accent = |alpha| Color32::from_rgba_unmultiplied(p.accent_line.r(), p.accent_line.g(), p.accent_line.b(), alpha);
-    let strength = l.max(r).max(t).max(b);
-    if strength > 0.001 {
-        painter.rect_filled(canvas, CornerRadius::same(4), accent(14 + (strength as f32 * 0.2) as u8));
-    }
-    // Uncropped edges inherit the outer radius; cropped inner corners use 6 pt.
-    let radius = |value: f64| if value > 0.001 { 6 } else { 4 };
-    let corners = CornerRadius {
-        nw: radius(l).max(radius(t)),
-        ne: radius(r).max(radius(t)),
-        sw: radius(l).max(radius(b)),
-        se: radius(r).max(radius(b)),
+    let model = widgets::BoxModel { source: (recording.x, recording.y), kept: *crop };
+    let (width, height) = model.kept_size();
+    let pad = widgets::box_pad(ui, &model, &format!("{} × {}", width.round() as u32, height.round() as u32));
+    let outer = pad.outer;
+    let field = |ui: &mut Ui, center, label: &'static str, value: &mut f64| {
+        widgets::box_field(ui, center, 64.0, "", label, value, 0.0..=45., 0.5, "%")
     };
-    painter.rect_filled(inner, corners, p.inspector);
-    if strength > 0.001 {
-        painter.rect_stroke(inner, corners, Stroke::new(1.0, accent(96)), egui::StrokeKind::Inside);
-    }
-    let dimensions = format!("{} × {}", (recording.x * crop.w).round() as u32, (recording.y * crop.h).round() as u32);
-    painter.text(
-        outer.center(),
-        egui::Align2::CENTER_CENTER,
-        dimensions,
-        theme::semibold(if outer.width() < 255. { 11. } else { theme::BODY }),
-        p.text,
-    );
-
-    let left = crop_value(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
-    let right = crop_value(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
-    let top = crop_value(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
-    let bottom = crop_value(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
+    let left = field(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
+    let right = field(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
+    let top = field(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
+    let bottom = field(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
     if left || right {
         crop.x = l / 100.;
         crop.w = (1. - crop.x - r / 100.).max(0.1);
@@ -457,12 +419,6 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         crop.h = (1. - crop.y - b / 100.).max(0.1);
     }
     left || right || top || bottom
-}
-
-fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut f64) -> bool {
-    let rect = egui::Rect::from_center_size(center, vec2(64.0, theme::CONTROL_H));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(label));
-    panel::number_field(&mut child, rect, ("", label), value, 0.0..=45., 0.5, "%")
 }
 
 fn spring_controls(ui: &mut Ui, c: &mut SpringConfig) {
