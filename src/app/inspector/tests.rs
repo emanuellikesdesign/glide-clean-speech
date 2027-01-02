@@ -695,6 +695,44 @@ fn transcription_controls_are_quiet_and_keep_the_action() {
 }
 
 #[test]
+fn return_commits_a_caption_and_seeks_the_next_line() {
+    use crate::project::recording::Word;
+    let dir = std::env::temp_dir().join(format!("glide-return-{}", std::process::id()));
+    let path = dir.join("Test.glide");
+    crate::synth::write_package(&path, 2., 640, 400).unwrap();
+    let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+    ed.editing_captions = true;
+    ed.tab = Tab::Transcript;
+    ed.rec.transcript = vec![
+        Word { start: 100., end: 450., text: "One".into() },
+        Word { start: 1300., end: 1600., text: "Two".into() },
+    ];
+    let ctx = Context::default();
+    theme::apply(&ctx);
+    let id = |i: usize| egui::Id::new(("caption-row", &path, i));
+    let frame = |ed: &mut Editor, events| {
+        crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 540.))),
+            events, ..Default::default()
+        }, |panel| ui(panel, ed));
+    };
+    frame(&mut ed, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id(0)));
+    frame(&mut ed, vec![Event::Text("!".into())]);
+    frame(&mut ed, vec![Event::Key {
+        key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false,
+        modifiers: Default::default(),
+    }]);
+    frame(&mut ed, vec![]);
+    assert!(ctx.memory(|m| m.has_focus(id(1))));
+    assert_eq!(ed.playhead, 1300.);
+    assert!(ed.rec.transcript[0].text.contains('!'));
+    assert_eq!(ed.rec.transcript[1].text, "Two");
+    drop(ed);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn transcript_tab_contains_the_caption_panel() {
     let dir = std::env::temp_dir().join(format!("glide-merged-captions-{}", std::process::id()));
     let path = dir.join("Transcript.glide");
@@ -734,7 +772,7 @@ fn transcript_tab_contains_the_caption_panel() {
     assert!(!on.contains_key("Example"));
     let editing = click(on["Edit captions"]);
     assert!(editing.contains_key("Example"));
-    let closed = click(editing["Edit captions"]);
+    let closed = click(editing["Done"]);
     assert!(!closed.contains_key("Example"));
     let confirm = click(closed["Transcribe again"]);
     assert!(confirm.contains_key("Transcribe microphone"));

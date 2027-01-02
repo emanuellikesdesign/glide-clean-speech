@@ -15,7 +15,7 @@ use super::spring::SpringConfig;
 use super::timemap::TimeMap;
 use super::zoom;
 use crate::project::model::{CameraShape, ClickEffect, Color, LayoutKind, MaskKind, Project, Shadow};
-use crate::project::recording::{Recording, Word};
+use crate::project::recording::Recording;
 
 /// Directional or radial blur for a moving layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -176,7 +176,7 @@ enum CaptionLines {
     /// Legacy caption files use source-recording time.
     Source(Vec<Line>),
     /// Voxtral tracks are already projected onto the edited playback timeline.
-    Playback(Vec<Line>),
+    Playback(Vec<captions::PlaybackLine>),
 }
 
 pub struct Scene {
@@ -194,6 +194,13 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn playback_captions(&self) -> Option<&[captions::PlaybackLine]> {
+        match &self.lines {
+            CaptionLines::Playback(lines) => Some(lines),
+            CaptionLines::Source(_) => None,
+        }
+    }
+
     /// Inspector coordinates are relative to the cropped screen, as in manual zooms.
     pub fn zoom_target(&self, zoom: &crate::project::model::Zoom, source_ms: f64) -> Vec2 {
         use crate::project::model::ZoomMode;
@@ -213,17 +220,7 @@ impl Scene {
         let lines = if project.timeline.speech_tracks.is_empty() {
             CaptionLines::Source(captions::lines(&rec.transcript))
         } else {
-            let mut words = Vec::new();
-            for track in &project.timeline.speech_tracks {
-                words.extend(
-                    super::cleanup::transcript::visible(&project.timeline, track, &map)
-                        .into_iter()
-                        .filter(|word| word.removed.is_none())
-                        .map(|word| Word { text: word.text.to_owned(), start: word.start, end: word.end }),
-                );
-            }
-            words.sort_by(|a, b| a.start.total_cmp(&b.start));
-            CaptionLines::Playback(captions::lines(&words))
+            CaptionLines::Playback(captions::playback_lines(&project.timeline, &map))
         };
         Scene {
             sizes,
@@ -532,10 +529,11 @@ impl Scene {
         let base_font = (size.y * 0.05).min(size.x * 0.07);
         let caption = match &self.lines {
             CaptionLines::Source(lines) => captions::line_at(lines, src),
-            CaptionLines::Playback(lines) => captions::line_at(lines, pb),
+            CaptionLines::Playback(lines) => lines.iter().map(|row| &row.line).find(|l| pb >= l.start && pb <= l.end),
         };
         if style.captions.show
             && let Some(line) = caption
+            && line.words.iter().any(|w| !w.text.is_empty())
         {
             let text = line.text();
             texts.push(TextLayer {

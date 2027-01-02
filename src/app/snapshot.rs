@@ -84,6 +84,12 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         if let Some(t) = shot.tab {
             ed.tab = t;
         }
+        if shot.menu.as_deref() == Some("edit-captions") {
+            ed.tab = Tab::Transcript;
+            ed.project.style.captions.show = true;
+            ed.editing_captions = true;
+            ed.preview.set_project(&ed.project, &ed.rec);
+        }
         let tl = &ed.project.timeline;
         ed.selection = match shot.select.as_deref() {
             Some("zoom") => tl.zooms.first().map_or(Selection::None, |z| Selection::Zoom(z.id)),

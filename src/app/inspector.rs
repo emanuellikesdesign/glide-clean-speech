@@ -22,6 +22,11 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
     widgets::panel_spacing(ui);
     widgets::inspector_scroll_style(ui);
     if ed.selection == Selection::None && ed.tab == Tab::Transcript {
+        if ed.editing_captions {
+            widgets::inspector_content(ui);
+            caption_lines(ui, ed);
+            return;
+        }
         // Give unused caption space back to the playback-following transcript.
         let height_id = ui.id().with("caption-height");
         let available = ui.available_height();
@@ -639,18 +644,17 @@ fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     panel::switch(ui, "Captions", &mut s.show, true);
     super::motion::settings(ui, ui.id().with("caption-settings"), s.show.then_some(s), 0., |ui, s| {
         slider(ui, "Text size", &mut s.size, 0.5..=2.0, "×");
-        if ed.rec.transcript.is_empty() {
+        if ed.rec.transcript.is_empty() && d.timeline.speech_tracks.is_empty() {
             if ed.rec.meta.mic.is_some() {
                 transcribe_controls(ui, ed);
             } else {
                 widgets::description(ui, "Record with the microphone to generate captions.");
             }
         } else {
-            let edit_id = ui.id().with("edit-captions");
-            let mut edit = ui.data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
-            if panel::toggle_row(ui, "Edit captions", &mut edit) {
-                ui.data_mut(|d| d.insert_temp(edit_id, edit));
+            if ui.add_enabled_ui(ed.voice.is_none() && ed.transcribing.is_none(), |ui| panel::action(ui, "Edit captions")).inner.clicked() {
+                ed.editing_captions = true;
             }
+            if !d.timeline.speech_tracks.is_empty() { return; }
             let confirm_id = ui.id().with("replace-captions");
             let confirm = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
             if ed.transcribing.is_some() {
@@ -664,52 +668,91 @@ fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             } else if panel::action(ui, "Transcribe again").clicked() {
                 ui.data_mut(|d| d.insert_temp(confirm_id, true));
             }
-            super::motion::collapse(ui, edit_id, edit, |ui| caption_lines(ui, ed));
         }
     });
 }
 
 fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
-    widgets::description(ui, &format!("{} words · Click a line to edit", ed.rec.transcript.len()));
-    let lines = crate::engine::captions::lines(&ed.rec.transcript);
-    let mut edited = None;
-    for (i, line) in lines.iter().enumerate() {
-        let id = ui.id().with(("caption-line", i, line.start.to_bits()));
-        let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line.text());
-        ui.horizontal(|ui| {
-            widgets::small_label(ui, &widgets::fmt_time(line.start));
-            let r = widgets::with_role_leading(ui, theme::TypeRole::Body, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut buf)
-                    .desired_rows(1)
-                    .margin(egui::Margin::symmetric(theme::ROW_GAP as i8, theme::DETAIL_GAP as i8))
-                    .min_size(vec2(0., theme::CONTROL_H))
-                    .vertical_align(egui::Align::Center)
-                    .desired_width(f32::INFINITY)
-                    .font(theme::TypeRole::Body.font()))
-            });
-            if r.changed() {
-                ui.data_mut(|d| d.insert_temp(id, buf.clone()));
-            }
-            if r.lost_focus() {
-                ui.data_mut(|d| d.remove::<String>(id));
-                let buf = buf.replace(['\r', '\n'], " ");
-                if buf != line.text() {
-                    edited = Some((line.clone(), buf));
-                }
-            }
+    use crate::engine::captions;
+    ui.horizontal(|ui| {
+        widgets::heading_text(ui, "Captions");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::primary_tool_button(ui, "Done").clicked() { ed.editing_captions = false; }
         });
-    }
-    if let Some((line, text)) = edited {
-        let mut words = ed.rec.transcript.clone();
-        crate::engine::captions::edit_line(&mut words, &line, &text);
-        match crate::project::write_json(&crate::transcribe::transcript_path(&ed.package), &words) {
-            Ok(()) => {
-                ed.rec.transcript = words;
-                ed.preview.set_project(&ed.project, &ed.rec);
+    });
+    let scene = &ed.preview.scene;
+    let playback = scene.playback_captions();
+    let mut legacy = Vec::new();
+    if playback.is_none() {
+        for line in captions::lines(&ed.rec.transcript) {
+            let start = scene.map.to_playback_nearest(line.start);
+            let end = scene.map.to_playback_nearest(line.end);
+            if end > start {
+                legacy.push((line, start, end));
             }
-            Err(e) => ed.status = Some(format!("Couldn't save captions: {e:#}")),
         }
     }
+    let count = playback.map_or(legacy.len(), |rows| rows.len());
+    widgets::description(ui, &format!("{count} captions · Press Return for the next line"));
+    panel::divider(ui);
+    let mut seek = None;
+    let mut edited = None;
+    let row_id = |i| egui::Id::new(("caption-row", &ed.package.root, i));
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for i in 0..count {
+            let (line, time, end) = if let Some(rows) = playback {
+                let line = &rows[i].line;
+                (line, line.start, line.end)
+            } else {
+                (&legacy[i].0, legacy[i].1, legacy[i].2)
+            };
+            let id = row_id(i);
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line.text());
+            ui.horizontal(|ui| {
+                if widgets::flat_button_quiet(ui, &widgets::fmt_time(time), None, false).clicked() { seek = Some(time); }
+                let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                let response = ui.add(egui::TextEdit::multiline(&mut text).id(id).desired_rows(1)
+                    .margin(egui::Margin::same(8)).desired_width((ui.available_width() - 30.).max(1.)).font(egui::FontId::proportional(15.)));
+                if text.split_whitespace().count() as f64 * 300. > end - time {
+                    let (rect, warning) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
+                    widgets::Icon::TriangleExclamation.paint(ui, rect.center(), 16., pal(ui).accent_text);
+                    warning.on_hover_text("Fast reading pace: over 200 words per minute");
+                }
+                if response.gained_focus() {
+                    seek = Some(time);
+                    response.scroll_to_me(None);
+                }
+                if response.changed() { ui.data_mut(|d| d.insert_temp(id, text.clone())); }
+                if enter || response.lost_focus() || !ed.editing_captions {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if clean != line.text() { edited = Some((i, clean)); }
+                }
+                if enter {
+                    if i + 1 < count { ui.memory_mut(|m| m.request_focus(row_id(i + 1))); }
+                    else { response.surrender_focus(); }
+                }
+            });
+        }
+    });
+    if let Some((i, text)) = edited {
+        if let Some(rows) = playback {
+            let mut draft = ed.project.clone();
+            rows[i].replace(&mut draft.timeline, &text);
+            ed.commit(draft);
+        } else {
+            let mut words = ed.rec.transcript.clone();
+            captions::edit_line(&mut words, &legacy[i].0, &text);
+            match crate::project::write_json(&crate::transcribe::transcript_path(&ed.package), &words) {
+                Ok(()) => {
+                    ed.rec.transcript = words;
+                    ed.preview.set_project(&ed.project, &ed.rec);
+                }
+                Err(e) => ed.status = Some(format!("Couldn't save captions: {e:#}")),
+            }
+        }
+    }
+    if let Some(time) = seek && ed.voice.is_none() { ed.seek(time); }
 }
 
 /// Quiet status and the Transcribe button (or progress while running).

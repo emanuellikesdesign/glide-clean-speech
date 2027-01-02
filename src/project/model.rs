@@ -801,6 +801,10 @@ pub struct Timeline {
     pub speech: Vec<SpeechMark>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub speech_tracks: Vec<std::sync::Arc<SpeechTrack>>,
+    /// Caption corrections keyed by recording, source time and original word.
+    /// Keep the words and phrase indices used for speech cuts intact.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub caption_edits: std::collections::BTreeMap<String, String>,
     next_id: u64,
 }
 

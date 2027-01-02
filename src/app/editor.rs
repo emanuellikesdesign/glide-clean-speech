@@ -126,6 +126,7 @@ pub struct Editor {
     pub selection: Selection,
     pub tab: Tab,
     inspector_hidden: bool,
+    pub(super) editing_captions: bool,
     pub(super) split_pair: Option<(u64, u64)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
@@ -202,6 +203,7 @@ impl Editor {
             selection: Selection::None,
             tab,
             inspector_hidden: false,
+            editing_captions: false,
             split_pair: None,
             undo: vec![],
             redo: vec![],
@@ -939,12 +941,16 @@ impl Editor {
         if self.selection != Selection::None && !ui.input(|i| i.pointer.primary_down()) {
             self.inspector_hidden = false;
         }
-        if !self.inspector_hidden {
+        {
+            let mut visible = !self.inspector_hidden;
+            let wide = self.editing_captions && self.tab == Tab::Transcript && self.selection == Selection::None;
+            let width = if wide { (ui.available_width() * 0.45).clamp(theme::PANEL_W, 620.) } else { theme::PANEL_W };
             egui::Panel::right("inspector")
-                .exact_size(theme::PANEL_W)
+                .exact_size(width)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(p.inspector).inner_margin(widgets::inspector_margin(theme::PANEL_INSET)))
-                .show(ui, |ui| {
+                .show_collapsible(ui, &mut visible, |ui| {
+                    super::motion::sliding_panel(ui, width);
                     widgets::set_slider_background(ui, p.inspector);
                     widgets::inspector_scroll_style(ui);
                     let tab = (self.selection == Selection::None).then_some(self.tab);
