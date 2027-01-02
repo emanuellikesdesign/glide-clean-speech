@@ -195,11 +195,14 @@ impl Editor {
             std::thread::spawn(move || {
                 let system = crate::media::Peaks::track(&rd, &meta.system_audio);
                 let mic = crate::media::Peaks::track(&rd, &meta.mic);
-                *waveform.lock().unwrap_or_else(|e| e.into_inner()) = crate::media::Peaks::union(system.as_ref(), mic.as_ref()).map(Arc::new);
-                *peaks.lock().unwrap_or_else(|e| e.into_inner()) = Some(TrackPeaks {
-                    system: system.map(|p| p.peak()),
-                    mic: mic.map(|p| p.peak()),
-                });
+                let levels = TrackPeaks {
+                    system: system.as_ref().map(|p| p.peak()),
+                    mic: mic.as_ref().map(|p| p.peak()),
+                };
+                let combined = crate::media::Peaks::union(system, mic);
+                *waveform.lock().unwrap_or_else(|e| e.into_inner()) = combined.map(Arc::new);
+                *peaks.lock().unwrap_or_else(|e| e.into_inner()) = Some(levels);
+                super::wake();
             });
         }
         Ok(Editor {
