@@ -143,7 +143,8 @@ fn camera_custom_edits_both_dimensions_and_paints_one_selected_tab() {
     };
     render(vec![]);
     let mut out = None;
-    click(pos2(230., 112.), |events| out = Some(render(events)));
+    let mode_row = theme::CONTROL_H + theme::ROW_GAP;
+    click(pos2(230., 112. + mode_row), |events| out = Some(render(events)));
     let out = out.unwrap();
     let selected = out
         .shapes
@@ -157,7 +158,7 @@ fn camera_custom_edits_both_dimensions_and_paints_one_selected_tab() {
     for _ in 0..12 { render(vec![]); }
     for (x, raw) in [(40., "140"), (135., "91"), (230., "80")] {
         render(vec![]);
-        click(pos2(x, 175.), |events| {
+        click(pos2(x, 175. + mode_row), |events| {
             render(events);
         });
         render(vec![]);

@@ -389,6 +389,10 @@ impl LivePreview {
     /// The newest frame since the last call, copied out as RGBA.
     pub fn take_frame(&self) -> Option<Frame> {
         let pb = self.take_buffer()?;
+        Self::rgba(&pb, false)
+    }
+
+    pub fn rgba(pb: &CVPixelBuffer, alpha: bool) -> Option<Frame> {
         // SAFETY: the buffer is locked read-only while copied.
         unsafe {
             CVPixelBufferLockBaseAddress(&pb, CVPixelBufferLockFlags::ReadOnly);
@@ -400,7 +404,7 @@ impl LivePreview {
                 let mut rgba = Vec::with_capacity(w * h * 4);
                 for row in src.chunks(stride).take(h) {
                     for px in row[..w * 4].chunks_exact(4) {
-                        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                        rgba.extend_from_slice(&[px[2], px[1], px[0], if alpha { px[3] } else { 255 }]);
                     }
                 }
                 Frame { width: w as u32, height: h as u32, rgba }

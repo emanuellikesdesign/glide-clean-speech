@@ -200,3 +200,15 @@ fn big_exports_switch_to_hevc() {
     assert_eq!(e.codec_for(2160, 3840), Codec::H264);
     assert_eq!(ExportSettings { codec: Codec::Hevc, ..e }.codec_for(1280, 720), Codec::Hevc);
 }
+
+#[test]
+fn weatherman_is_opt_in_and_round_trips_with_the_bubble() {
+    let mut camera: CameraStyle = serde_json::from_str(r#"{"shape":"circle","border":3.5}"#).unwrap();
+    assert!(!camera.weatherman);
+    camera.weatherman = true;
+    let json = serde_json::to_string(&camera).unwrap();
+    let restored: CameraStyle = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, camera);
+    assert_eq!(restored.shape, CameraShape::Circle);
+    assert_eq!(restored.border, 3.5);
+}

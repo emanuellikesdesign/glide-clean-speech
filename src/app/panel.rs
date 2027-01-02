@@ -665,8 +665,31 @@ fn shape_fields(ui: &mut Ui, row: Rect, c: &mut crate::project::model::CameraSty
 }
 
 pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
-    use crate::project::model::{CameraAspect as A, CameraShape as S};
     toggle_row(ui, "Mirrored", &mut c.mirror);
+    toggle_row(ui, "Weatherman", &mut c.weatherman);
+    if c.weatherman {
+        widgets::description(ui, "Remove the camera background on this Mac. The original video stays intact.");
+    } else {
+        camera_shape(ui, c);
+    }
+    divider(ui);
+    heading(ui, "Size");
+    let [normal, zoom] = pair(ui);
+    percent(ui, normal, "Normal", &mut c.size, 10. ..=80., 1.);
+    percent(ui, zoom, "In zoom", &mut c.zoom_scale, 30. ..=100., 1.);
+    divider(ui);
+    position(ui, &mut c.position.x, &mut c.position.y, false);
+    if c.weatherman { return; }
+    divider(ui);
+    heading(ui, "Border");
+    let [width, color] = pair(ui);
+    number(ui, width, "W", &mut c.border, 0. ..=20., 1., "px");
+    color_field(ui, color, "Border", &mut c.border_color);
+    divider(ui);
+}
+
+fn camera_shape(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
+    use crate::project::model::{CameraAspect as A, CameraShape as S};
     divider(ui);
     let heading_rect = block(ui, 15.);
     label(ui, heading_rect, "Shape", true);
@@ -714,19 +737,6 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
             flip.project(ui, row, fraction, dimensions);
         }
     });
-    divider(ui);
-    heading(ui, "Size");
-    let [normal, zoom] = pair(ui);
-    percent(ui, normal, "Normal", &mut c.size, 10. ..=80., 1.);
-    percent(ui, zoom, "In zoom", &mut c.zoom_scale, 30. ..=100., 1.);
-    divider(ui);
-    position(ui, &mut c.position.x, &mut c.position.y, false);
-    divider(ui);
-    heading(ui, "Border");
-    let [width, color] = pair(ui);
-    number(ui, width, "W", &mut c.border, 0. ..=20., 1., "px");
-    color_field(ui, color, "Border", &mut c.border_color);
-    divider(ui);
 }
 
 pub fn color_field(ui: &mut Ui, rect: Rect, name: &str, color: &mut crate::project::model::Color) {
@@ -775,6 +785,7 @@ pub fn camera_shadow(
     ui: &mut Ui,
     camera: &mut crate::project::model::CameraStyle,
 ) {
+    if camera.weatherman { return; }
     switch(ui, "Shadow", &mut camera.shadow, true);
     let visible = camera.shadow;
     super::motion::collapse(ui, ui.id().with("camera-shadow-options"), visible, |ui| {

@@ -272,6 +272,7 @@ impl CameraShape {
 #[serde(default)]
 pub struct CameraStyle {
     pub hide: bool,
+    pub weatherman: bool,
     pub mirror: bool,
     pub shape: CameraShape,
     /// Border width in pixels at 1080p (scaled with the output height).
@@ -316,6 +317,21 @@ impl CameraStyle {
         serde_json::from_value(value).map_err(serde::de::Error::custom)
     }
 
+    /// Keep the saved bubble settings intact while displaying the cutout.
+    pub fn presentation(mut self) -> Self {
+        if self.weatherman {
+            self.shape = CameraShape::Rounded;
+            self.aspect = CameraAspect::Original;
+            self.width = 1.;
+            self.height = 1.;
+            self.legacy_dimensions = false;
+            self.roundness = 0.;
+            self.shadow = false;
+            self.border = 0.;
+        }
+        self
+    }
+
     /// Corner radius in pixels for a `w`x`h` bubble.
     pub fn radius(&self, w: f64, h: f64) -> f64 {
         let short = w.min(h);
@@ -346,6 +362,7 @@ impl Default for CameraStyle {
     fn default() -> Self {
         CameraStyle {
             hide: false,
+            weatherman: false,
             mirror: false,
             shape: CameraShape::Rounded,
             border: 0.0,

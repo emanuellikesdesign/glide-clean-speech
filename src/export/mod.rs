@@ -113,7 +113,7 @@ impl Inputs {
     }
 
     /// Upload the media for output frame `i` (prefetched) or a source time.
-    fn feed_index(&mut self, r: &mut Renderer, i: usize, source_ms: f64, cache: Option<&TextureCache>) {
+    fn feed_index(&mut self, r: &mut Renderer, i: usize, source_ms: f64, cache: Option<&TextureCache>) -> Result<()> {
         if self.pre_screen.is_none() && self.pre_camera.is_none() {
             return self.feed(r, source_ms, cache);
         }
@@ -124,16 +124,14 @@ impl Inputs {
             }
         }
         if let Some(f) = self.pre_camera.as_ref().and_then(|p| p.get(i)) {
-            match cache.and_then(|c| c.wrap(&f.pb.0, wgpu::TextureUsages::TEXTURE_BINDING)) {
-                Some(w) => r.set_camera_wrapped(w),
-                None => f.with_bgra(|v| r.set_camera(v)),
-            }
+            r.camera_frame(&f, cache)?;
         }
+        Ok(())
     }
 
     /// Upload the media for a source time into the renderer. With a
     /// texture cache, decoded frames are used in place (zero copy).
-    fn feed(&mut self, r: &mut Renderer, source_ms: f64, cache: Option<&TextureCache>) {
+    fn feed(&mut self, r: &mut Renderer, source_ms: f64, cache: Option<&TextureCache>) -> Result<()> {
         if let Some((w, h)) = self.synthetic {
             let px = crate::synth::screen_bgra(w, h, source_ms);
             r.set_screen(&VideoFrame { width: w, height: h, stride: (w * 4) as usize, bgra: &px });
@@ -149,11 +147,9 @@ impl Inputs {
         if let Some(c) = &mut self.camera
             && let Some(f) = c.frame_at(source_ms - self.camera_offset)
         {
-            match cache.and_then(|tc| tc.wrap(&f.pb.0, wgpu::TextureUsages::TEXTURE_BINDING)) {
-                Some(w) => r.set_camera_wrapped(w),
-                None => f.with_bgra(|v| r.set_camera(v)),
-            }
+            r.camera_frame(&f, cache)?;
         }
+        Ok(())
     }
 }
 
@@ -397,7 +393,7 @@ fn mp4_zero_copy(
         let frame = scene.frame(i as f64 * 1000.0 / s.fps as f64, h as f64);
         prof[0] += t.elapsed().as_secs_f64();
         let t = Instant::now();
-        inputs.feed_index(&mut pump.renderer, i as usize, frame.source_ms, Some(cache));
+        inputs.feed_index(&mut pump.renderer, i as usize, frame.source_ms, Some(cache))?;
         prof[1] += t.elapsed().as_secs_f64();
         let t = Instant::now();
         let pb = writer.buffer()?;
@@ -456,7 +452,7 @@ fn mp4_readback(
             bail!("export cancelled");
         }
         let frame = scene.frame(i as f64 * 1000.0 / s.fps as f64, h as f64);
-        inputs.feed_index(&mut pump.renderer, i as usize, frame.source_ms, None);
+        inputs.feed_index(&mut pump.renderer, i as usize, frame.source_ms, None)?;
         pump.submit(&frame, &job.project.style);
         if pump.full() {
             encode(pump, writer, &mut done)?;

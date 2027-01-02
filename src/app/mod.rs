@@ -256,6 +256,7 @@ struct Live {
     /// The registered native texture, reused across sources.
     tex_id: Option<egui::TextureId>,
     cam_tex: Option<egui::TextureHandle>,
+    person: Option<crate::render::person::PersonMask>,
     /// Displayed levels (peak hold with decay).
     levels: [f32; 2],
     /// When `levels` last decayed.
@@ -1153,6 +1154,7 @@ impl App {
         }
         if live.camera.update(camera, "camera preview", |src| livecap::LivePreview::start(src, 720, 30, false, wake).map_err(|e| format!("{e:#}"))) {
             live.cam_tex = None;
+            live.person = None;
         }
         live.mic.update(mic, "mic meter", |name| crate::capture::meter::MicMeter::start(name.as_deref()).map_err(|e| format!("{e:#}")));
     }
@@ -1191,17 +1193,27 @@ impl App {
                 cache.flush();
             }
         }
-        let upload = |slot: &mut Option<egui::TextureHandle>, p: &livecap::LivePreview, name: &str| {
-            if let Some(f) = p.take_frame() {
-                let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
-                match slot {
-                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                    None => *slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
+        if let Some((_, p)) = &live.camera.running {
+            let cutout = self.settings.camera_style.weatherman;
+            if cutout != live.person.is_some() {
+                live.person = cutout.then(Default::default);
+                live.cam_tex = None;
+            }
+            if let Some(pb) = p.take_buffer() {
+                let image = match &mut live.person {
+                    Some(person) => person.apply(&pb, None).ok(),
+                    None => Some(pb),
+                };
+                if let Some(f) = image.and_then(|pb| livecap::LivePreview::rgba(&pb, cutout)) {
+                    let img = egui::ColorImage::from_rgba_premultiplied([f.width as usize, f.height as usize], &f.rgba);
+                    match &mut live.cam_tex {
+                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                        None => live.cam_tex = Some(ctx.load_texture("camera-preview", img, egui::TextureOptions::LINEAR)),
+                    }
+                } else {
+                    live.cam_tex = None;
                 }
             }
-        };
-        if let Some((_, p)) = &live.camera.running {
-            upload(&mut live.cam_tex, p, "camera-preview");
         }
         // Peak hold falling ~20 dB a second, however often this runs.
         let sys = live.screen.running.as_ref().map(|(_, p)| p.take_level());

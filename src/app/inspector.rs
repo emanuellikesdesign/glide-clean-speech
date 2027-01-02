@@ -82,7 +82,12 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
                 match ed.tab {
                     Tab::Background => background(ui, ed, &mut draft),
                     Tab::Cursor => cursor(ui, ed, &mut draft),
-                    Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
+                    Tab::Camera => {
+                        camera(ui, &mut draft, ed.rec.meta.camera.is_some());
+                        if draft.style.camera.weatherman && let Some(error) = &ed.preview.camera_error {
+                            caption(ui, &format!("Couldn’t remove the camera background: {error}"));
+                        }
+                    }
                     Tab::Audio => audio(ui, ed, &mut draft),
                     Tab::Fillers => super::speech::panel(ui, ed),
                     Tab::Transcript | Tab::Teleprompter => (),

@@ -385,7 +385,7 @@ fn thumbnail(path: &Path) -> Option<crate::render::Image> {
             && let Ok(mut c) = crate::media::FrameSource::open(&pkg.rec(&cam.file))
             && let Some(f) = c.frame_at(frame.source_ms - cam.offset_ms)
         {
-            f.with_bgra(|v| r.set_camera(v));
+            r.camera_frame(&f, None).ok()?;
         }
         let img = r.render_to_image(&frame, &p.style);
         let _ = image::save_buffer(&thumb, &img.rgba, img.width, img.height, image::ExtendedColorType::Rgba8);
@@ -1471,7 +1471,7 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
     let mut action = Action::None;
     let bubble = bubble_rect(style, frame, cam);
     let resp = ui.interact(bubble, ui.id().with("camera-drag"), Sense::drag());
-    let m = frame.width().min(frame.height()) * camera::SAFE_MARGIN as f32;
+    let m = if style.weatherman { 0. } else { frame.width().min(frame.height()) * camera::SAFE_MARGIN as f32 };
     let room = frame.size() - vec2(2.0 * m, 2.0 * m) - bubble.size();
     if resp.dragged() {
         let delta = resp.drag_delta();
@@ -1493,6 +1493,7 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
         action = Action::SaveSettings;
     }
     let bubble = bubble_rect(style, frame, cam);
+    let style = &style.presentation();
     let radius = style.radius(bubble.width() as f64, bubble.height() as f64) as f32;
     let n = style.squircle_exponent() as f32;
     let painter = ui.painter_at(frame);

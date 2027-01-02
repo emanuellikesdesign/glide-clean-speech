@@ -82,6 +82,11 @@ pub fn bubble_rect(output: Vec2, aspect: f64, size: f64, position: Vec2) -> Rect
 /// The position remains relative to the safe frame after either dimension
 /// changes, and oversized bubbles are kept inside that frame.
 pub fn bubble_rect_for_style(output: Vec2, style: &CameraStyle, video: Vec2, size: f64, position: Vec2) -> Rect {
+    if style.weatherman {
+        let fit = output.shrink_to_aspect(video.aspect()) * size.clamp(0.02, 1.);
+        let p = position.clamp(0., 1.);
+        return Rect::from_min_size((output - fit).mul(p), fit);
+    }
     if style.legacy_dimensions {
         let frame = safe_frame(output);
         let fit = frame.size().shrink_to_aspect(base_aspect(style, video)).mul(legacy_scale(style)) * size.clamp(0.02, 1.0);
@@ -119,6 +124,26 @@ pub const CORNERS: [(&str, Vec2); 4] =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weatherman_reaches_the_edge_and_keeps_the_original_camera_aspect() {
+        let mut style = CameraStyle {
+            shape: CameraShape::Circle, border: 8., shadow: true,
+            position: v2(1., 1.), size: 0.5, ..Default::default()
+        };
+        let original = style;
+        style.weatherman = true;
+        let visible = style.presentation();
+        let video = v2(640., 480.);
+        let r = bubble_at(&visible, &[], v2(1920., 1080.), video, 0., false);
+        assert_eq!(r, Rect::new(1200., 540., 720., 540.));
+        assert_eq!(aspect(&visible, video), video.aspect());
+        assert_eq!(visible.radius(r.w, r.h), 0.);
+        assert_eq!(visible.border, 0.);
+        assert!(!visible.shadow);
+        style.weatherman = false;
+        assert_eq!(style.presentation(), original);
+    }
 
     #[test]
     fn bottom_right_bubble_respects_margin() {

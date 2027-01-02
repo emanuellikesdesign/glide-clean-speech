@@ -459,7 +459,7 @@ impl Scene {
         })[0];
         let (mut cam, mut cam_full) = (None, None);
         if let Some(video) = self.camera_video.filter(|_| !style.camera.hide) {
-            let cs = style.camera;
+            let cs = style.camera.presentation();
             let zooms = self.project.timeline.zooms.clone();
             let out = self.sizes.output;
             let b = self.anim.bubble.values_at(f, |pb| {

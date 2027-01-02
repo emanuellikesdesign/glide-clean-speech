@@ -7,6 +7,7 @@ pub mod bgcheck;
 pub mod gpu;
 pub mod icon;
 pub mod interop;
+pub mod person;
 pub mod text;
 
 use std::collections::HashMap;
@@ -160,6 +161,7 @@ pub struct Renderer {
     text_used: Vec<u64>,
     has_screen: bool,
     has_camera: bool,
+    person: Option<person::PersonMask>,
     /// Zero-copy frames still possibly in use by the GPU.
     keep: std::collections::VecDeque<interop::Wrapped>,
     /// Downscale the screen with a cheap 4-tap filter instead of the sharp
@@ -259,6 +261,7 @@ impl Renderer {
             text_used: vec![],
             has_screen: false,
             has_camera: false,
+            person: None,
             keep: std::collections::VecDeque::new(),
             fast_sampling: false,
         };
@@ -396,6 +399,23 @@ impl Renderer {
         self.has_screen = true;
     }
 
+    pub fn camera_frame(&mut self, frame: &crate::media::Frame, cache: Option<&interop::TextureCache>) -> anyhow::Result<()> {
+        self.has_camera = false;
+        let cutout;
+        let source = if let Some(person) = &mut self.person {
+            let pb = person.apply(&frame.pb.0, Some(frame.pts_ms))?;
+            cutout = crate::media::Frame { pts_ms: frame.pts_ms, pb: crate::util::SendBox(pb) };
+            &cutout
+        } else {
+            frame
+        };
+        match cache.and_then(|c| c.wrap(&source.pb.0, wgpu::TextureUsages::TEXTURE_BINDING)) {
+            Some(w) => self.set_camera_wrapped(w),
+            None => source.with_bgra(|v| self.set_camera(v)),
+        }
+        Ok(())
+    }
+
     pub fn set_camera(&mut self, f: &VideoFrame) {
         self.upload_video(TexId::Camera, f);
         self.has_camera = true;
@@ -403,6 +423,11 @@ impl Renderer {
 
     /// Load style-dependent assets (background, cursors). Cheap when unchanged.
     pub fn prepare(&mut self, style: &Style, rec: &Recording, package_dir: Option<&Path>) {
+        let cutout = style.camera.weatherman && !style.camera.hide;
+        if cutout != self.person.is_some() {
+            self.person = cutout.then(person::PersonMask::default);
+            self.has_camera = false;
+        }
         if self.background.as_ref() != Some(&style.background) {
             self.background = Some(style.background.clone());
             let img = match &style.background {
