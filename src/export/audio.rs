@@ -61,12 +61,18 @@ fn retime(src: &[Stereo], map: &TimeMap, slices: &[Slice], gain: impl Fn(usize) 
         // At another speed the slice's own playback is built once, then
         // placed and blended like a 1x slice.
         let stretched = ((l.speed - 1.0).abs() > 1e-6).then(|| {
-            let from = (l.src_start / 1000.0 * RATE).round() as usize;
-            let count = ((b - a) as f64 * l.speed).round() as usize;
-            let end = (from + count).min(src.len());
-            let mut piece = src[from.min(src.len())..end].to_vec();
-            piece.resize(count, [0.0; 2]);
-            super::stretch::stretch(&piece, b - a)
+            // Round the two cut boundaries independently so rounding the
+            // playback duration can't pull a sample in from a deleted word.
+            let from = (l.src_start / 1000.0 * RATE).ceil() as usize;
+            let end = (l.src_end / 1000.0 * RATE).ceil() as usize;
+            let piece = &src[from.min(src.len())..end.min(src.len())];
+            if end <= src.len() || piece.is_empty() {
+                super::stretch::stretch(piece, b - a)
+            } else {
+                let mut padded = piece.to_vec();
+                padded.resize(end - from, [0.0; 2]);
+                super::stretch::stretch(&padded, b - a)
+            }
         });
         for (j, o) in out.iter_mut().enumerate().take(b + after).skip(a.saturating_sub(before)) {
             let (k, weight) = if before > 0 && j < a + before {

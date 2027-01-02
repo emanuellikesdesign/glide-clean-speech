@@ -82,9 +82,9 @@ impl Peaks {
     }
 
     /// Both tracks at once: what the recording sounds like.
-    pub fn union(a: Option<&Self>, b: Option<&Self>) -> Option<Self> {
+    pub fn union(a: Option<Self>, b: Option<Self>) -> Option<Self> {
         let (a, b) = match (a, b) {
-            (Some(both), None) | (None, Some(both)) => return Some(both.clone()),
+            (Some(both), None) | (None, Some(both)) => return Some(both),
             (Some(a), Some(b)) => (a, b),
             (None, None) => return None,
         };
@@ -149,16 +149,16 @@ mod tests {
     fn union_covers_both_tracks() {
         let a = Peaks::build(&burst(1.0, 0.0, 500.0, 0.25));
         let b = Peaks::build(&burst(2.0, 1500.0, 2000.0, 0.5));
-        let both = Peaks::union(Some(&a), Some(&b)).unwrap();
+        let both = Peaks::union(Some(a.clone()), Some(b.clone())).unwrap();
         assert_eq!((both.len(), both.peak()), (96_000, 0.5));
         assert_eq!(both.range(0, 24_000), [-0.25, 0.25]);
         assert_eq!(both.range(36_864, 65_536), [0.0; 2]);
         assert_eq!(both.range(72_000, 96_000), [-0.5, 0.5]);
         for alone in [&a, &b] {
-            let same = Peaks::union(Some(alone), None).unwrap();
+            let same = Peaks::union(Some(alone.clone()), None).unwrap();
             assert_eq!((same.len(), same.peak()), (alone.len(), alone.peak()));
             assert_eq!(same.range(0, 24_000), alone.range(0, 24_000));
-            assert_eq!(Peaks::union(None, Some(alone)).unwrap().peak(), alone.peak());
+            assert_eq!(Peaks::union(None, Some(alone.clone())).unwrap().peak(), alone.peak());
         }
         assert!(Peaks::union(None, None).is_none());
         let silent = Peaks::build(&vec![[0.0; 2]; 4800]);

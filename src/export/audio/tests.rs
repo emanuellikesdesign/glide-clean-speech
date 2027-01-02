@@ -23,6 +23,17 @@ fn retime_follows_cuts_and_speed() {
 }
 
 #[test]
+fn stretched_audio_does_not_include_a_sample_before_the_cut() {
+    let mut src = vec![[0.; 2]; 48_000];
+    src[4800] = [1.; 2];
+    let slices = [Slice { start: 100.005, end: 900., speed: 1.5, ..Default::default() }];
+    let map = TimeMap::new(&slices, 1000.);
+    let mut out = vec![[0.; 2]; (map.duration() * RATE / 1000.) as usize];
+    retime(&src, &map, &slices, |_| 1., &mut out);
+    assert!(!out.is_empty() && out.iter().all(|s| *s == [0.; 2]));
+}
+
+#[test]
 fn retime_keeps_the_pitch_of_a_sped_up_slice() {
     let src: Vec<Stereo> = (0..96_000)
         .map(|i| {
