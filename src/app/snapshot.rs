@@ -204,6 +204,12 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
     let mut gesture_y = None;
     // Capture the closing panel at 40 ms intervals after preview warmup.
     let slide = shot.menu.as_deref().and_then(|m| m.strip_prefix("slide-")?.parse::<usize>().ok());
+    // `hover-X-Y-MS` samples an interaction after the editor has settled.
+    let hover = shot.menu.as_deref().and_then(|m| {
+        let mut parts = m.strip_prefix("hover-")?.split('-');
+        let pos = egui::pos2(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some((pos, parts.next()?.parse::<f64>().ok()? / 1000.))
+    });
     let mut last = None;
     for i in 0..if slide.is_some() { 10 } else { 8 } {
         if slide.is_some() && i == 5 && let Some(ed) = &mut editor {
@@ -216,6 +222,10 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             ..Default::default()
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        if let Some((pos, elapsed)) = hover && i >= 5 {
+            input.time = Some(0.5 + (i - 5) as f64 * elapsed / 2.);
+            input.events.push(egui::Event::PointerMoved(pos));
+        }
         if shot.menu.as_deref() == Some("hover-transcript") {
             let x = w - theme::PANEL_W - super::rail::WIDTH / 2.;
             let y = theme::TOOLBAR_H + super::rail::WIDTH / 2. + 4. * 38.;
