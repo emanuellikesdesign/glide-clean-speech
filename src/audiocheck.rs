@@ -60,6 +60,22 @@ pub fn analyze(samples: &[Stereo], hz: f64) -> Level {
     }
 }
 
+/// Pitch of a steady tone, from the positive-going zero crossings of the
+/// two channels' average (0 for silence).
+pub fn steady_tone_hz(samples: &[Stereo]) -> f64 {
+    let mut mono = samples.iter().map(|s| (s[0] + s[1]) * 0.5);
+    let mut crossings = 0usize;
+    if let Some(mut previous) = mono.next() {
+        for v in mono {
+            if previous <= 0.0 && v > 0.0 {
+                crossings += 1;
+            }
+            previous = v;
+        }
+    }
+    crossings as f64 / (samples.len() as f64 / RATE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +87,15 @@ mod tests {
                 [v, v]
             })
             .collect()
+    }
+
+    #[test]
+    fn steady_tone_pitch_counts_crossings() {
+        for hz in [110.0, 440.0, 1000.0] {
+            let measured = steady_tone_hz(&sine(hz, 0.1, 1.0));
+            assert!((measured - hz).abs() < hz * 0.01, "{measured} Hz for {hz} Hz");
+        }
+        assert_eq!(steady_tone_hz(&vec![[0.0; 2]; 4800]), 0.0);
     }
 
     #[test]

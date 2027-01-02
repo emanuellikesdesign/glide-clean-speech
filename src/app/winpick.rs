@@ -69,7 +69,7 @@ pub fn list(display: u32) -> Vec<PickWindow> {
                 return None;
             }
             let z = order.iter().position(|&id| id == w.id).unwrap_or(usize::MAX);
-            let label = if w.title.is_empty() { w.app.clone() } else { format!("{} — {}", w.app, w.title) };
+            let label = super::home::window_label(&w.app, &w.title);
             let entry = WindowEntry { id: w.id, label, size: w.size, display };
             Some((z, PickWindow { entry, app: w.app, title: w.title, rect, display: display_id }))
         })

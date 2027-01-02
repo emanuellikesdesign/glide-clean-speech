@@ -67,10 +67,7 @@ pub fn section(ui: &mut Ui, name: &str) {
 }
 
 pub fn action(ui: &mut Ui, name: &str) -> Response {
-    ui.add_sized(
-        [ui.available_width(), ROW],
-        egui::Button::new(egui::RichText::new(name).size(13.)).fill(pal(ui).control).stroke(Stroke::NONE).corner_radius(7),
-    )
+    widgets::centered_action(ui, name, vec2(ui.available_width(), ROW), false)
 }
 
 fn row_icon(ui: &mut Ui, row: Rect, name: &str, icon: widgets::Icon, size: egui::Vec2, icon_size: f32) -> Response {
@@ -121,14 +118,15 @@ pub fn switch(ui: &mut Ui, title: &str, value: &mut bool, bold: bool) -> Respons
     let center = row.right_center() - vec2(widgets::SWITCH_WIDTH / 2. + 1., 0.);
     let (pill, knob) = widgets::switch_rects(center, t);
     label(ui, row.with_max_x(pill.left() - 7.), title, bold);
-    let fill = widgets::lerp_color(Color32::from_rgb(74, 74, 77), theme::accent(), t);
-    let edge = widgets::lerp_color(Color32::from_rgb(89, 89, 92), Color32::from_rgb(255, 221, 68), t);
-    let thumb = widgets::lerp_color(Color32::WHITE, Color32::from_rgb(33, 28, 9), t);
+    let off = if ui.visuals().dark_mode { Color32::from_rgb(74, 74, 77) } else { Color32::from_rgb(217, 217, 220) };
+    let fill = widgets::lerp_color(off, theme::accent(), t);
+    let edge = widgets::lerp_color(pal(ui).control_border, pal(ui).accent_line, t);
+    let thumb = widgets::lerp_color(Color32::WHITE, theme::ON_YELLOW, t);
     ui.painter().rect(pill, 10, fill, Stroke::new(1., edge), StrokeKind::Inside);
     if response.hovered() {
         ui.painter().rect_filled(pill, 10, pal(ui).hover);
     }
-    ui.painter().rect_filled(knob, 8, thumb);
+    ui.painter().rect(knob, 8, thumb, Stroke::new(0.5, pal(ui).control_border), StrokeKind::Inside);
     focus(ui, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -253,6 +251,22 @@ pub(super) fn dropdown_icons<T: Clone + PartialEq, S: AsRef<str>>(
     icon: impl Fn(&egui::Context, &T) -> Option<egui::TextureHandle>,
 ) -> bool {
     let current = options.iter().find(|(v, _)| v == value).map_or("Unavailable", |(_, s)| s.as_ref());
+    dropdown_options(ui, title, value, options, current, review, icon)
+}
+
+/// Preserve custom project values even when they aren't among the presets.
+pub(super) fn value_dropdown<T: Copy + PartialEq, S: AsRef<str>, const N: usize>(
+    ui: &mut Ui, title: &str, review: &'static str, value: &mut T, choices: [T; N], format: impl Fn(T) -> S,
+) -> bool {
+    let current = format(*value);
+    let options = choices.map(|v| (v, format(v)));
+    dropdown_options(ui, title, value, &options, current.as_ref(), Some(review), |_, _| None)
+}
+
+fn dropdown_options<T: Clone + PartialEq, S: AsRef<str>>(
+    ui: &mut Ui, title: &str, value: &mut T, options: &[(T, S)], current: &str, review: Option<&'static str>,
+    icon: impl Fn(&egui::Context, &T) -> Option<egui::TextureHandle>,
+) -> bool {
     let rect = if title.is_empty() { block(ui, ROW) } else { trailing(ui, title, 172.) };
     let selected = icon(ui.ctx(), value);
     menu(ui, rect, title, current, selected, review, |ui| {
@@ -289,7 +303,7 @@ fn menu(
     let p = pal(ui);
     let response = ui.interact(rect, ui.next_auto_id(), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.skip_ahead_auto_ids(1);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{title} {current}")));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), format!("{title} {current}")));
     field_surface(ui, rect, true);
     if response.hovered() {
         ui.painter().rect_filled(rect, 7, p.hover);
@@ -421,7 +435,7 @@ pub fn number_field(
             text(ui, inner.with_max_x(inner.right() - width - 3.), Align2::LEFT_CENTER, title, FontId::proportional(13.), p.secondary);
         }
         if rolling.is_none() {
-            text(ui, bounds, align, &value, font, p.text);
+            text(ui, bounds, align, &value, font, theme::numeric(ui));
         }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
     };
@@ -668,8 +682,31 @@ fn shape_fields(ui: &mut Ui, row: Rect, c: &mut crate::project::model::CameraSty
 }
 
 pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
-    use crate::project::model::{CameraAspect as A, CameraShape as S};
     toggle_row(ui, "Mirrored", &mut c.mirror);
+    toggle_row(ui, "Weatherman", &mut c.weatherman);
+    if c.weatherman {
+        widgets::description(ui, "Remove the camera background on this Mac. The original video stays intact.");
+    } else {
+        camera_shape(ui, c);
+    }
+    divider(ui);
+    heading(ui, "Size");
+    let [normal, zoom] = pair(ui);
+    percent(ui, normal, "Normal", &mut c.size, 10. ..=80., 1.);
+    percent(ui, zoom, "In zoom", &mut c.zoom_scale, 30. ..=100., 1.);
+    divider(ui);
+    position(ui, &mut c.position.x, &mut c.position.y, false);
+    if c.weatherman { return; }
+    divider(ui);
+    heading(ui, "Border");
+    let [width, color] = pair(ui);
+    number(ui, width, "W", &mut c.border, 0. ..=20., 1., "px");
+    color_field(ui, color, "Border", &mut c.border_color);
+    divider(ui);
+}
+
+fn camera_shape(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
+    use crate::project::model::{CameraAspect as A, CameraShape as S};
     divider(ui);
     let heading_rect = block(ui, 15.);
     label(ui, heading_rect, "Shape", true);
@@ -717,19 +754,6 @@ pub fn camera_look(ui: &mut Ui, c: &mut crate::project::model::CameraStyle) {
             flip.project(ui, row, fraction, dimensions);
         }
     });
-    divider(ui);
-    heading(ui, "Size");
-    let [normal, zoom] = pair(ui);
-    percent(ui, normal, "Normal", &mut c.size, 10. ..=80., 1.);
-    percent(ui, zoom, "In zoom", &mut c.zoom_scale, 30. ..=100., 1.);
-    divider(ui);
-    position(ui, &mut c.position.x, &mut c.position.y, false);
-    divider(ui);
-    heading(ui, "Border");
-    let [width, color] = pair(ui);
-    number(ui, width, "W", &mut c.border, 0. ..=20., 1., "px");
-    color_field(ui, color, "Border", &mut c.border_color);
-    divider(ui);
 }
 
 pub fn color_field(ui: &mut Ui, rect: Rect, name: &str, color: &mut crate::project::model::Color) {
@@ -754,7 +778,7 @@ pub fn color_field(ui: &mut Ui, rect: Rect, name: &str, color: &mut crate::proje
         Align2::RIGHT_CENTER,
         &format!("{:.0}%", a as f32 / 2.55),
         FontId::new(13., egui::FontFamily::Name("medium".into())),
-        p.text,
+        theme::numeric(ui),
     );
     let response = ui.interact(rect, ui.id().with(("color", name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name} color and opacity")));
@@ -778,6 +802,7 @@ pub fn camera_shadow(
     ui: &mut Ui,
     camera: &mut crate::project::model::CameraStyle,
 ) {
+    if camera.weatherman { return; }
     switch(ui, "Shadow", &mut camera.shadow, true);
     let visible = camera.shadow;
     super::motion::collapse(ui, ui.id().with("camera-shadow-options"), visible, |ui| {

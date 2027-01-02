@@ -1,5 +1,8 @@
 use super::*;
 
+/// The modal's content width.
+const WIDTH: f32 = crate::app::widgets::modal::CONTENT_W;
+
 #[test]
 fn encoder_controls_are_only_shown_for_h264_and_hevc() {
     let mut settings = ExportSettings::default();
@@ -174,6 +177,8 @@ fn long_export_errors_scroll_without_moving_the_footer() {
             _ => None,
         }).unwrap_or_else(|| panic!("missing {label}"))
     };
+    // A new dialog takes one laid-out frame to settle at its final position.
+    frame(&mut ed, vec![]);
     frame(&mut ed, vec![]);
     let before = frame(&mut ed, vec![]);
     let error_before = position(&before, &error);
@@ -191,6 +196,61 @@ fn long_export_errors_scroll_without_moving_the_footer() {
     let after = frame(&mut ed, vec![]);
     assert!(position(&after, &error).y < error_before.y - 1.0, "error content did not scroll");
     assert!((position(&after, "Close").y - close_before.y).abs() < 0.01, "footer moved with the error content");
+    drop(ed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_runs_the_primary_action_of_each_export_state() {
+    let dir = std::env::temp_dir().join(format!("glide-export-enter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Enter.glide");
+    // Too large for H.264, so Export and Retry explain the codec instead of starting a job.
+    crate::synth::write_package(&path, 1.0, 5120, 2880).unwrap();
+    let gpu = crate::render::Gpu::headless().unwrap();
+    let mut ed = Editor::open(&path, gpu).unwrap();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let frame = |ed: &mut Editor, events| {
+        crate::app::test_frame(&ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1320.0, 840.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| show(ui.ctx(), ed),
+        )
+    };
+    let enter = || {
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+        };
+        vec![key(true), key(false)]
+    };
+    let settle = |ed: &mut Editor, state: &str| {
+        ed.preview_export(state);
+        frame(ed, vec![]);
+        frame(ed, vec![]);
+    };
+
+    settle(&mut ed, "settings");
+    frame(&mut ed, enter());
+    assert!(ed.export.open && ed.export.running.is_none(), "Enter can't start a job the codec refuses");
+
+    settle(&mut ed, "error");
+    frame(&mut ed, enter());
+    assert_eq!(ed.status.as_deref(), Some(CODEC_ERROR), "Enter should retry, which explains the codec");
+    assert!(ed.export.open && ed.export.running.is_none());
+
+    settle(&mut ed, "done");
+    frame(&mut ed, enter());
+    assert!(!ed.export.open && ed.export.result.is_none(), "Enter is Done once the export succeeded");
+
+    settle(&mut ed, "progress");
+    frame(&mut ed, enter());
+    let run = ed.export.running.as_ref().unwrap();
+    assert!(!run.cancel.load(Ordering::Relaxed) && ed.export.open, "a running export has no primary action for Enter");
     drop(ed);
     let _ = std::fs::remove_dir_all(&dir);
 }

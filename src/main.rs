@@ -578,7 +578,7 @@ fn render_frame(r: &mut Renderer, (proj, rec, dir): &Loaded, time: f64, height: 
                 && let Ok(mut c) = glide::media::FrameSource::open(&pkg.rec(&cam.file))
                 && let Some(vf) = c.frame_at(f.source_ms - cam.offset_ms)
             {
-                vf.with_bgra(|v| r.set_camera(v));
+                r.camera_frame(&vf, None)?;
             }
         }
     }

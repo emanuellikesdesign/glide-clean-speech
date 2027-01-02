@@ -11,6 +11,33 @@ fn input(time: f64) -> RawInput {
 }
 
 #[test]
+fn sliding_panel_reserves_partial_width_and_blocks_input_until_settled() {
+    let ctx = Context::default();
+    let draw = |time, mut open| {
+        let mut width = 0.;
+        let mut enabled = false;
+        crate::app::test_frame(&ctx, input(time), |ui| {
+            let before = ui.available_width();
+            egui::Panel::right("test-panel").exact_size(120.).resizable(false)
+                .show_collapsible(ui, &mut open, |ui| {
+                    sliding_panel(ui, 120.);
+                    enabled = ui.is_enabled();
+                });
+            width = before - ui.available_width();
+        });
+        (width, enabled)
+    };
+    let (full, enabled) = draw(0., true);
+    assert!(enabled && full >= 119.);
+    draw(0.1, false);
+    let (partial, enabled) = draw(0.14, false);
+    assert!(partial > 0. && partial < full && !enabled, "{partial} / {full}");
+    assert_eq!(draw(0.5, false), (0., false));
+    crate::app::disable_animations(&ctx);
+    assert_eq!(draw(0.51, true), (full, true));
+}
+
+#[test]
 fn rotating_controls_project_the_whole_face_and_settle_with_reduce_motion() {
     let ctx = Context::default();
     let render = |time, visible: bool, duration| {

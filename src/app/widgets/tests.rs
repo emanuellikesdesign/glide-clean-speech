@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn button_ink_is_centered_for_digits_and_descenders() {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let mut rows = Vec::new();
+    let out = crate::app::test_frame(&ctx, Default::default(), |ui| {
+        ui.set_max_width(200.);
+        rows.push(("Record", tool_button(ui, Icon::Play, "Record", None).rect));
+        rows.push(("Ag", primary(ui, "Ag").rect));
+        rows.push(("Cancel", panel::action(ui, "Cancel").rect));
+        rows.push(("123", menu_item(ui, "123", false).rect));
+    });
+    for (label, rect) in rows {
+        let center = out.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center().y),
+            _ => None,
+        }).unwrap();
+        assert!((center - rect.center().y).abs() <= 0.5, "{label}: {center} in {rect:?}");
+    }
+}
+
+#[test]
 fn percentage_edits_only_commit_when_the_control_changes() {
     let original = 1.0 / 7.0;
     let mut value = original;
@@ -49,6 +70,37 @@ fn scroll_fade_tracks_the_rendered_offset() {
     frame(false);
     frame(true);
     assert!(frame(false) > 0.);
+}
+
+#[test]
+fn sticky_footer_pins_actions_above_a_scrolling_body() {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let mut done = None;
+    let mut body_height = 0.;
+    let out = crate::app::test_frame(&ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(240., 180.))),
+        ..Default::default()
+    }, |ui| {
+        let (response, height) = sticky_footer(ui, "footer-test", |ui| {
+            primary_sized(ui, "Done", vec2(ui.available_width(), theme::CONTROL_H))
+        });
+        body_height = height;
+        done = Some(response.rect);
+        panel_scroll(ui, "body-test", height, true, pal(ui).inspector, |ui| {
+            for i in 0..30 {
+                ui.label(format!("Row {i}"));
+            }
+        });
+    });
+    let done = done.expect("footer");
+    assert!((done.bottom() - 180.0).abs() < 0.01, "footer moved: {done:?}");
+    assert!((done.height() - theme::CONTROL_H).abs() < 0.01, "footer height: {done:?}");
+    assert!((body_height - (180.0 - theme::CONTROL_H - theme::GROUP_GAP)).abs() < 0.01, "body height: {body_height}");
+    assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "Done" && done.contains(text.visual_bounding_rect().center())
+    )));
 }
 
 #[test]
@@ -1154,7 +1206,7 @@ fn menus_share_inset_row_height_gap_and_trailing_column() {
             _ => None,
         }).unwrap_or_else(|| panic!("missing {label}"));
         assert_eq!(text.pos.x, rows[i].left() + 8.0, "{label} horizontal inset");
-        assert_eq!(text.pos.y + text.galley.size().y / 2.0, rows[i].center().y, "{label} baseline");
+        assert!((text.visual_bounding_rect().center().y - rows[i].center().y).abs() <= 0.5, "{label} ink");
     }
 
     let tex = ctx.data(|data| data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", Icon::Checkmark.slug())))).expect("checkmark texture");
@@ -1387,7 +1439,9 @@ fn inputs_and_dropdowns_have_exactly_the_same_height() {
         },
         |ui| {
             ui.horizontal(|ui| {
-                let combo = combo_box(ui, "height-check", theme::PROPERTY_W, "Auto").show_ui(ui, |_| {}).response;
+                let combo = ui.allocate_ui_with_layout(vec2(theme::PROPERTY_W, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    panel::dropdown(ui, "", &mut 0, &[(0, "Auto")]);
+                }).response;
                 let mut number = 1.0;
                 let input = ui.add(egui::DragValue::new(&mut number));
                 let mut text = String::new();
@@ -1774,7 +1828,7 @@ fn focused_switch_responds_to_space() {
             });
         }
         let _ = crate::app::test_frame(&ctx, input, |ui| {
-            let response = switch(ui, "Camera", &mut on);
+            let response = panel::switch(ui, "Camera", &mut on, false);
             assert!(response.rect.height() >= theme::CONTROL_H);
             response.request_focus();
         });

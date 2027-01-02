@@ -7,6 +7,7 @@ pub mod bgcheck;
 pub mod gpu;
 pub mod icon;
 pub mod interop;
+pub mod person;
 pub mod text;
 
 use std::collections::HashMap;
@@ -160,6 +161,7 @@ pub struct Renderer {
     text_used: Vec<u64>,
     has_screen: bool,
     has_camera: bool,
+    person: Option<person::PersonMask>,
     /// Zero-copy frames still possibly in use by the GPU.
     keep: std::collections::VecDeque<interop::Wrapped>,
     /// Downscale the screen with a cheap 4-tap filter instead of the sharp
@@ -259,6 +261,7 @@ impl Renderer {
             text_used: vec![],
             has_screen: false,
             has_camera: false,
+            person: None,
             keep: std::collections::VecDeque::new(),
             fast_sampling: false,
         };
@@ -396,6 +399,23 @@ impl Renderer {
         self.has_screen = true;
     }
 
+    pub fn camera_frame(&mut self, frame: &crate::media::Frame, cache: Option<&interop::TextureCache>) -> anyhow::Result<()> {
+        self.has_camera = false;
+        let cutout;
+        let source = if let Some(person) = &mut self.person {
+            let pb = person.apply(&frame.pb.0, Some(frame.pts_ms))?;
+            cutout = crate::media::Frame { pts_ms: frame.pts_ms, pb: crate::util::SendBox(pb) };
+            &cutout
+        } else {
+            frame
+        };
+        match cache.and_then(|c| c.wrap(&source.pb.0, wgpu::TextureUsages::TEXTURE_BINDING)) {
+            Some(w) => self.set_camera_wrapped(w),
+            None => source.with_bgra(|v| self.set_camera(v)),
+        }
+        Ok(())
+    }
+
     pub fn set_camera(&mut self, f: &VideoFrame) {
         self.upload_video(TexId::Camera, f);
         self.has_camera = true;
@@ -403,6 +423,11 @@ impl Renderer {
 
     /// Load style-dependent assets (background, cursors). Cheap when unchanged.
     pub fn prepare(&mut self, style: &Style, rec: &Recording, package_dir: Option<&Path>) {
+        let cutout = style.camera.weatherman && !style.camera.hide;
+        if cutout != self.person.is_some() {
+            self.person = cutout.then(person::PersonMask::default);
+            self.has_camera = false;
+        }
         if self.background.as_ref() != Some(&style.background) {
             self.background = Some(style.background.clone());
             let img = match &style.background {
@@ -652,8 +677,17 @@ impl Renderer {
         for t in &frame.texts {
             if let Some((key, (tw, th))) = self.text_tex(t) {
                 let (tw, th) = (tw as f64, th as f64);
-                let rect = Rect::new(t.center.x - tw / 2.0, t.center.y - th / 2.0, tw, th);
-                let mut d = Draw::new(MODE_TEXTURE, rect, size);
+                let (rect, output) = if t.badge {
+                    (Rect::new(t.center.x - tw / 2., t.center.y - th / 2., tw, th), size)
+                } else {
+                    // Fractional placement makes the linear sampler blend adjacent glyph pixels.
+                    let pixels = target.texture().size();
+                    let output = v2(pixels.width as f64, pixels.height as f64);
+                    let x = t.center.x * output.x / size.x - tw / 2.;
+                    let y = t.center.y * output.y / size.y - th / 2.;
+                    (Rect::new(x.round(), y.round(), tw, th), output)
+                };
+                let mut d = Draw::new(MODE_TEXTURE, rect, output);
                 d.p0[3] = t.alpha as f32;
                 d.p2[0] = t.blur as f32;
                 d.xform[3] = (t.blur * 2.0) as f32;

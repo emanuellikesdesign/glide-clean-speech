@@ -272,6 +272,7 @@ impl CameraShape {
 #[serde(default)]
 pub struct CameraStyle {
     pub hide: bool,
+    pub weatherman: bool,
     pub mirror: bool,
     pub shape: CameraShape,
     /// Border width in pixels at 1080p (scaled with the output height).
@@ -316,6 +317,21 @@ impl CameraStyle {
         serde_json::from_value(value).map_err(serde::de::Error::custom)
     }
 
+    /// Keep the saved bubble settings intact while displaying the cutout.
+    pub fn presentation(mut self) -> Self {
+        if self.weatherman {
+            self.shape = CameraShape::Rounded;
+            self.aspect = CameraAspect::Original;
+            self.width = 1.;
+            self.height = 1.;
+            self.legacy_dimensions = false;
+            self.roundness = 0.;
+            self.shadow = false;
+            self.border = 0.;
+        }
+        self
+    }
+
     /// Corner radius in pixels for a `w`x`h` bubble.
     pub fn radius(&self, w: f64, h: f64) -> f64 {
         let short = w.min(h);
@@ -346,6 +362,7 @@ impl Default for CameraStyle {
     fn default() -> Self {
         CameraStyle {
             hide: false,
+            weatherman: false,
             mirror: false,
             shape: CameraShape::Rounded,
             border: 0.0,
@@ -552,22 +569,6 @@ impl Default for Style {
 impl Style {
     /// Padding used to bring a hidden background into view.
     pub const REVEAL_PADDING: f64 = 8.0;
-
-    /// With 0 % padding the background (and shadow) can't be seen. If an
-    /// edit since `before` changed the background, its blur or the shadow,
-    /// add padding (and soft corners) so the change shows. Returns whether
-    /// it did.
-    pub fn reveal_background(&mut self, before: &Style) -> bool {
-        let touched = self.background != before.background || self.background_blur != before.background_blur || self.shadow != before.shadow;
-        if !touched || self.padding > 0.0 || self.device != DeviceFrame::None {
-            return false;
-        }
-        self.padding = Style::REVEAL_PADDING;
-        if self.corner_radius == 0.0 {
-            self.corner_radius = 12.0;
-        }
-        true
-    }
 }
 
 /// A kept piece of the recording. Gaps between slices are cuts.
@@ -816,6 +817,10 @@ pub struct Timeline {
     pub speech: Vec<SpeechMark>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub speech_tracks: Vec<std::sync::Arc<SpeechTrack>>,
+    /// Caption corrections keyed by recording, source time and original word.
+    /// Keep the words and phrase indices used for speech cuts intact.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub caption_edits: std::collections::BTreeMap<String, String>,
     next_id: u64,
 }
 

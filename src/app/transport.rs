@@ -1,4 +1,4 @@
-//! Preview clock and timeline playback/editing toolbar.
+//! Timeline playback and editing toolbar.
 use egui::{Color32, FontId, Id, Pos2, Sense, Stroke, Ui, vec2, pos2};
 
 use super::editor::Editor;
@@ -25,11 +25,9 @@ const ADD: &[(Command, Icon, &str, &str)] = &[
     (Command::Camera, CAMERA_ICON, "Add camera", "Add a camera layout at the playhead"),
 ];
 
-pub(super) fn playback(ui: &mut Ui, ed: &mut Editor) {
-    let elapsed = fmt_time(ed.playhead);
-    let total = fmt_time(ed.duration());
-    let status = if ed.speech.busy() { Some("Analyzing speech…") } else { ed.status.as_deref() };
-    clock(ui, &elapsed, &total, status);
+pub(super) fn status(ui: &mut Ui, message: &str) {
+    let text = theme::text(theme::TypeRole::Caption, message, pal(ui).secondary);
+    ui.add(egui::Label::new(text).truncate()).on_hover_text(message);
 }
 
 pub(super) fn edits(ui: &mut Ui, ed: &mut Editor) {
@@ -38,7 +36,8 @@ pub(super) fn edits(ui: &mut Ui, ed: &mut Editor) {
     let before = scale;
     let limits = fit / 2.5..=(fit * 8.).max(400.);
     scale = scale.clamp(*limits.start(), *limits.end());
-    let command = tools(ui, ed.rec.meta.camera.is_some(), ed.is_playing(), ed.looping, &mut scale, limits);
+    let command = tools(ui, ed.rec.meta.camera.is_some(), ed.is_playing(), ed.looping, &mut scale, limits,
+        (&fmt_time(ed.playhead), &fmt_time(ed.duration())));
     if before != scale {
         ed.px_per_sec = if (scale / fit - 1.).abs() < 0.001 { 0. } else { scale };
         ed.speech.scroll_timeline = true;
@@ -64,9 +63,7 @@ fn dispatch(ed: &mut Editor, command: Option<Command>) {
 
 pub(super) fn empty(ui: &mut Ui) {
     ui.add_enabled_ui(false, |ui| {
-        clock(ui, "0:00.0", "0:00.0", None);
-        widgets::gap(ui, theme::GROUP_GAP);
-        tools(ui, false, false, false, &mut 20.0, 20.0..=400.0);
+        tools(ui, false, false, false, &mut 20.0, 20.0..=400.0, ("0:00.0", "0:00.0"));
     });
 }
 
@@ -162,12 +159,12 @@ fn paint_tabular(ui: &Ui, text: &str, right: Pos2, font: &FontId, color: Color32
     }
 }
 
-fn playback_button(ui: &mut Ui, playing: bool) -> egui::Response {
+fn playback_button(ui: &mut Ui, playing: bool, icon_only: bool) -> egui::Response {
     let (icon, label) = if playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
     let preview = state_override(ui);
     let enabled = ui.is_enabled() && preview != Some(Preview::Disabled);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(PLAY_W, theme::CONTROL_H),
+        vec2(if icon_only { theme::CONTROL_H } else { PLAY_W }, theme::CONTROL_H),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let response = widgets::hand(response, enabled);
@@ -191,6 +188,10 @@ fn playback_button(ui: &mut Ui, playing: bool) -> egui::Response {
         ui.painter().rect_stroke(rect.expand(2.0), 8, Stroke::new(1.5, p.accent_line), egui::StrokeKind::Outside);
     }
     let ink = if enabled { p.inspector } else { p.secondary };
+    if icon_only {
+        icon.paint(ui, rect.center(), 16., ink);
+        return response;
+    }
     let text = ui.painter().layout_no_wrap(label.into(), theme::TypeRole::PrimaryButton.font(), ink);
     let start = rect.center() - vec2((text.size().x + 20.0) / 2.0, 0.0);
     icon.paint(ui, start + vec2(8.0, 0.0), 16.0, ink);
@@ -246,48 +247,30 @@ fn loop_button(ui: &mut Ui, looping: bool) -> egui::Response {
     response
 }
 
-pub(super) fn clock(ui: &mut Ui, elapsed: &str, total: &str, status: Option<&str>) {
-    ui.scope(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CLOCK_H), Sense::hover());
-        let font = theme::TypeRole::Body.font();
-        let digit_w = digit_width(ui, &font);
-        let clock_w = tabular_width(ui, &format!("{total} / {total}"), &font, digit_w);
-        let right = rect.center().x + clock_w / 2.0;
-        let clock_rect = egui::Rect::from_center_size(rect.center(), vec2(clock_w + 24., CLOCK_H));
-        let p = pal(ui);
-        ui.painter().rect_filled(clock_rect, CLOCK_H / 2., p.popover);
-        ui.painter().rect_stroke(clock_rect, CLOCK_H / 2., Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
-        let response = ui.interact(clock_rect, ui.id().with("time"), Sense::hover());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Label,
-                ui.is_enabled(),
-                format!("Elapsed {elapsed}, total {total}"),
-            )
-        });
-        let suffix = format!(" / {total}");
-        let suffix_w = tabular_width(ui, &suffix, &font, digit_w);
-        paint_tabular(ui, elapsed, pos2(right - suffix_w, rect.center().y), &font, p.text, digit_w);
-        paint_tabular(ui, &suffix, pos2(right, rect.center().y), &font, p.secondary, digit_w);
-        if let Some(message) = status {
-            let mut bounds = rect.shrink2(vec2(theme::GROUP_GAP, 0.0));
-            bounds.max.x = clock_rect.left() - theme::GROUP_GAP;
-            if bounds.is_positive() {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                    let text = theme::text(theme::TypeRole::Caption, message, p.secondary);
-                    ui.add(egui::Label::new(text).truncate()).on_hover_text(message);
-                });
-            }
-        }
-        response.on_hover_text("Elapsed / total duration");
+fn clock(ui: &mut Ui, elapsed: &str, total: &str, width: f32, font: &FontId, digit_w: f32) {
+    let (clock_rect, response) = ui.allocate_exact_size(vec2(width, CLOCK_H), Sense::hover());
+    let right = clock_rect.right() - 12.;
+    let p = pal(ui);
+    ui.painter().rect_filled(clock_rect, CLOCK_H / 2., p.popover);
+    ui.painter().rect_stroke(clock_rect, CLOCK_H / 2., Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            ui.is_enabled(),
+            format!("Elapsed {elapsed}, total {total}"),
+        )
     });
+    let suffix = format!(" / {total}");
+    let suffix_w = tabular_width(ui, &suffix, font, digit_w);
+    paint_tabular(ui, elapsed, pos2(right - suffix_w, clock_rect.center().y), font, p.text, digit_w);
+    paint_tabular(ui, &suffix, pos2(right, clock_rect.center().y), font, p.secondary, digit_w);
+    response.on_hover_text("Elapsed / total duration");
 }
 
 const SCALE_WIDTH: f32 = 144.;
 const FROM_BEGINNING: &str = "From the beginning";
 
-pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, scale: &mut f32, range: std::ops::RangeInclusive<f32>) -> Option<Command> {
+pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, scale: &mut f32, range: std::ops::RangeInclusive<f32>, time: (&str, &str)) -> Option<Command> {
     let mut command = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
@@ -307,17 +290,18 @@ pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, sca
         let full = additions.iter().map(|(_, _, label, _)| width(ui, label) + theme::ROW_GAP).sum::<f32>();
         let base = 2.0 * theme::CONTROL_H + theme::DETAIL_GAP;
         let leading = PLAY_W + 3.0 * theme::ROW_GAP + 2.0 * theme::CONTROL_H;
-        let free = bar.width() - leading - split - base;
-        let spare = free - full - theme::GROUP_GAP;
-        let slider_width = if spare >= 72. + theme::DETAIL_GAP {
-            (spare - theme::DETAIL_GAP).min(SCALE_WIDTH)
-        } else if spare < 0. && bar.width() >= 480. {
-            (bar.width() - 440.).min(SCALE_WIDTH)
-        } else { 0. };
-        let zoom_width = base + if slider_width > 0. { slider_width + theme::DETAIL_GAP } else { 0. };
-        let room = free - (zoom_width-base);
-        let compact = room < full + theme::GROUP_GAP;
-        let play = playback_button(ui, playing);
+        let (elapsed, total) = time;
+        let font = theme::TypeRole::Body.font();
+        let digit_w = digit_width(ui, &font);
+        let clock_width = tabular_width(ui, &format!("{total} / {total}"), &font, digit_w) + 24.;
+        let trailing = clock_width + theme::DETAIL_GAP + base;
+        let free = bar.width() - leading - split - trailing - theme::GROUP_GAP;
+        let compact = free < full;
+        let actions = if compact { widgets::button_width(ui, "Add", true) + theme::ROW_GAP } else { full };
+        let spare = free - actions - theme::DETAIL_GAP;
+        let slider_width = if spare >= 48. { spare.min(SCALE_WIDTH) } else { 0. };
+        let right_width = trailing + if slider_width > 0. { slider_width + theme::DETAIL_GAP } else { 0. };
+        let play = playback_button(ui, playing, free < actions);
         widgets::toolbar_tooltip(
             ui,
             &play,
@@ -368,7 +352,8 @@ pub(super) fn tools(ui: &mut Ui, camera: bool, playing: bool, looping: bool, sca
         }
 
         ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
-        ui.add_space((ui.available_width() - zoom_width).max(0.0));
+        ui.add_space((ui.available_width() - right_width).max(0.0));
+        clock(ui, elapsed, total, clock_width, &font, digit_w);
         let size = vec2(theme::CONTROL_H, theme::CONTROL_H);
         let symbol = |ui: &mut Ui, name: &str, increase: bool, enabled: bool| {
             widgets::symbol_button(ui, name, enabled, size, true, |ui, center, color| {

@@ -1,6 +1,8 @@
 //! Reading recorded media with AVAssetReader (hardware decode).
 
+pub mod peaks;
 pub mod writer;
+pub use peaks::Peaks;
 
 use std::path::Path;
 

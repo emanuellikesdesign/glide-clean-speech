@@ -82,6 +82,10 @@ pub enum Cmd {
     PrompterToggleAutoScroll,
     PrompterStepWord(isize),
     PrompterReset,
+    /// Opacity (0.25..=0.95) chosen in the teleprompter's own options.
+    PrompterOpacity(f32),
+    /// Blur in points chosen in the teleprompter's own options.
+    PrompterBlur(f32),
     ShowWindow,
     OpenFolder,
     /// Close the open recording and show recording setup.
@@ -112,6 +116,96 @@ fn wake() {
 pub fn push(c: Cmd) {
     QUEUE.lock().unwrap().push(c);
     wake();
+}
+
+/// What the area picker's actions asked for.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AreaAction {
+    Confirm,
+    Cancel,
+}
+
+/// Room around the area picker's actions, the same on every side so that the
+/// strip's padding reads evenly around its two buttons.
+const AREA_BAR_INSET: i8 = 8;
+
+/// Where the area picker's actions go: a strip right-aligned under the
+/// selection, or over its bottom edge when the display ends first.
+fn area_bar_rect(full: egui::Rect, r: egui::Rect) -> egui::Rect {
+    // The inset on both sides, and the frame's hairline.
+    let room = 2.0 * (AREA_BAR_INSET as f32 + 1.0);
+    let size = vec2(2.0 * widgets::modal::MIN_ACTION_W + theme::ROW_GAP + room, theme::CONTROL_H + room);
+    let below = r.bottom() + 12.0 + size.y <= full.bottom();
+    let y = if below { r.bottom() + 12.0 } else { r.bottom() - 12.0 - size.y };
+    egui::Rect::from_min_size(egui::Pos2::new((r.right() - size.x).max(full.left()), y), size)
+}
+
+/// The area picker's actions: Cancel, then Record or Use area as the primary
+/// action, both drawn as buttons so each has the same padding around its label.
+pub(crate) fn area_bar(ui: &mut egui::Ui, bar: egui::Rect, record_after: bool) -> Option<AreaAction> {
+    let actions = [
+        widgets::modal::Action::secondary("Cancel"),
+        widgets::modal::Action::primary(if record_after { "Record" } else { "Use area" }),
+    ];
+    ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+        widgets::modal::surface(ui)
+            .inner_margin(egui::Margin::same(AREA_BAR_INSET))
+            .show(ui, |ui| {
+                widgets::modal::action_row(ui, egui::Id::new("area-picker-actions"), &actions, widgets::modal::ActionLook::Bordered)
+            })
+    })
+    .inner
+    .inner
+    .map(|index| if index == 0 { AreaAction::Cancel } else { AreaAction::Confirm })
+}
+
+/// What the window picker's card was asked to do.
+#[derive(Debug, PartialEq)]
+pub(crate) enum WindowAction {
+    Choose,
+    Adjust,
+}
+
+/// The card for a display with nothing to pick: record the whole display.
+/// Returns true when that action is taken.
+fn empty_display_card(ui: &mut egui::Ui, full: egui::Rect) -> bool {
+    let card = widgets::modal::Card::new(egui::Id::new("empty-display-card"), "No windows to select")
+        .actions([widgets::modal::Action::primary("Record entire display")]);
+    let rect = egui::Rect::from_center_size(full.center(), vec2(widgets::modal::CARD_W, card.height(ui, 0.0)));
+    card.show(ui, rect, |_| ()).is_some()
+}
+
+/// The window picker's card for `window`: its app, title, size controls and
+/// actions on the shared surface, centred on the window and kept on the
+/// display. `resized` runs when a size is picked in the Resize menu.
+pub(crate) fn window_card(
+    ui: &mut egui::Ui,
+    window: &winpick::PickWindow,
+    record_after: bool,
+    settings: &mut Settings,
+    bounds: egui::Rect,
+    resized: impl FnOnce(u32, u32),
+) -> Option<WindowAction> {
+    let mut card = widgets::modal::Card::new(egui::Id::new("window-picker-card"), &window.app).actions([
+        widgets::modal::Action::secondary("Adjust area").hint("Record a region starting from this window's frame"),
+        widgets::modal::Action::primary(if record_after { "Record window" } else { "Use window" }),
+    ]);
+    let title = home::window_title(&window.app, &window.title);
+    if !title.is_empty() {
+        card = card.description(title);
+    }
+    let size = vec2(widgets::modal::CARD_W, card.height(ui, theme::CONTROL_H));
+    let mut rect = egui::Rect::from_center_size(window.rect.intersect(bounds).center(), size);
+    rect = rect.translate(vec2(
+        (bounds.left() + 12.0 - rect.left()).max(0.0) + (bounds.right() - 12.0 - rect.right()).min(0.0),
+        (bounds.top() + 40.0 - rect.top()).max(0.0) + (bounds.bottom() - 12.0 - rect.bottom()).min(0.0),
+    ));
+    card.show(ui, rect, |ui| {
+        if let Some((w, h)) = home::window_size_row(ui, settings, &window.entry) {
+            resized(w, h);
+        }
+    })
+    .map(|index| if index == 0 { WindowAction::Adjust } else { WindowAction::Choose })
 }
 
 fn title_bar(ui: &egui::Ui, id: &'static str) -> egui::Panel {
@@ -256,6 +350,7 @@ struct Live {
     /// The registered native texture, reused across sources.
     tex_id: Option<egui::TextureId>,
     cam_tex: Option<egui::TextureHandle>,
+    person: Option<crate::render::person::PersonMask>,
     /// Displayed levels (peak hold with decay).
     levels: [f32; 2],
     /// When `levels` last decayed.
@@ -830,6 +925,26 @@ impl App {
                     p.reset_script();
                 }
             }
+            // Chosen in the teleprompter's own options, so they apply at once
+            // and are kept with the other teleprompter settings.
+            Cmd::PrompterOpacity(opacity) => {
+                self.settings.teleprompter.opacity = opacity;
+                if let Some(p) = &mut self.prompter {
+                    p.set_opacity(opacity);
+                }
+                if !self.scripted() {
+                    self.settings.save();
+                }
+            }
+            Cmd::PrompterBlur(blur) => {
+                self.settings.teleprompter.blur = blur;
+                if let Some(p) = &mut self.prompter {
+                    p.set_blur(blur);
+                }
+                if !self.scripted() {
+                    self.settings.save();
+                }
+            }
             Cmd::ToggleRecording => {
                 if self.recording.is_some() {
                     self.stop_recording();
@@ -1153,6 +1268,7 @@ impl App {
         }
         if live.camera.update(camera, "camera preview", |src| livecap::LivePreview::start(src, 720, 30, false, wake).map_err(|e| format!("{e:#}"))) {
             live.cam_tex = None;
+            live.person = None;
         }
         live.mic.update(mic, "mic meter", |name| crate::capture::meter::MicMeter::start(name.as_deref()).map_err(|e| format!("{e:#}")));
     }
@@ -1191,17 +1307,27 @@ impl App {
                 cache.flush();
             }
         }
-        let upload = |slot: &mut Option<egui::TextureHandle>, p: &livecap::LivePreview, name: &str| {
-            if let Some(f) = p.take_frame() {
-                let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
-                match slot {
-                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                    None => *slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
+        if let Some((_, p)) = &live.camera.running {
+            let cutout = self.settings.camera_style.weatherman;
+            if cutout != live.person.is_some() {
+                live.person = cutout.then(Default::default);
+                live.cam_tex = None;
+            }
+            if let Some(pb) = p.take_buffer() {
+                let image = match &mut live.person {
+                    Some(person) => person.apply(&pb, None).ok(),
+                    None => Some(pb),
+                };
+                if let Some(f) = image.and_then(|pb| livecap::LivePreview::rgba(&pb, cutout)) {
+                    let img = egui::ColorImage::from_rgba_premultiplied([f.width as usize, f.height as usize], &f.rgba);
+                    match &mut live.cam_tex {
+                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                        None => live.cam_tex = Some(ctx.load_texture("camera-preview", img, egui::TextureOptions::LINEAR)),
+                    }
+                } else {
+                    live.cam_tex = None;
                 }
             }
-        };
-        if let Some((_, p)) = &live.camera.running {
-            upload(&mut live.cam_tex, p, "camera-preview");
         }
         // Peak hold falling ~20 dB a second, however often this runs.
         let sys = live.screen.running.as_ref().map(|(_, p)| p.take_level());
@@ -1275,7 +1401,8 @@ impl App {
     /// Area picker: dim the display, drag a rect, confirm with Return.
     /// Picker overlay on `display`: the area picker, or the window picker.
     fn draw_overlay(&mut self, ui: &mut egui::Ui, display: u32) {
-        use egui::{Align2, FontId, Pos2, Rect, Stroke, pos2};
+        use egui::{Align2, FontId, Rect, pos2};
+        widgets::modal::picker_style(ui);
         if self.area.windows.is_some() {
             self.draw_window_picker(ui, display);
             return;
@@ -1294,11 +1421,7 @@ impl App {
         if self.area.display != display {
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(120));
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            let hint = "Drag to select an area  ·  Esc to cancel";
-            let galley = ui.painter().layout_no_wrap(hint.into(), FontId::proportional(theme::BODY), Color32::WHITE);
-            let bg = Rect::from_center_size(pos2(full.center().x, full.top() + 60.0), galley.size() + vec2(24.0, 16.0));
-            ui.painter().rect_filled(bg, egui::CornerRadius::same(10), Color32::from_black_alpha(170));
-            ui.painter().galley(bg.center() - galley.size() / 2.0, galley, Color32::WHITE);
+            widgets::modal::hint(ui, pos2(full.center().x, full.top() + 60.0), "Drag to select an area  ·  Esc to cancel");
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.finish_area(None);
             }
@@ -1350,10 +1473,7 @@ impl App {
                 painter.rect_filled(Rect::from_min_max(pos2(full.min.x, r.bottom()), full.max), 0.0, dim);
                 painter.rect_filled(Rect::from_min_max(pos2(full.min.x, r.top()), pos2(r.left(), r.bottom())), 0.0, dim);
                 painter.rect_filled(Rect::from_min_max(pos2(r.right(), r.top()), pos2(full.max.x, r.bottom())), 0.0, dim);
-                painter.rect_stroke(r, 0.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
-                for c in corners(r) {
-                    painter.circle(c, 5.0, Color32::WHITE, Stroke::new(1.0, theme::accent()));
-                }
+                area_corners(ui, ui.id().with("area-corners"), r, pointer);
                 let label = format!("{:.0} × {:.0}", r.width(), r.height());
                 let at = if r.top() > 30.0 { r.center_top() - vec2(0.0, 10.0) } else { r.center_top() + vec2(0.0, 18.0) };
                 painter.text(at, Align2::CENTER_BOTTOM, label, FontId::proportional(theme::BODY), Color32::WHITE);
@@ -1369,42 +1489,46 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
         }
-        let hint = "Drag to select an area  ·  Return to confirm  ·  Esc to cancel";
-        let hint_pos = pos2(full.center().x, full.top() + 60.0);
-        let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(theme::BODY), Color32::WHITE);
-        let bg = Rect::from_center_size(hint_pos, galley.size() + vec2(24.0, 16.0));
-        painter.rect_filled(bg, egui::CornerRadius::same(10), Color32::from_black_alpha(170));
-        painter.galley(bg.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        widgets::modal::hint(ui, pos2(full.center().x, full.top() + 60.0), "Drag to select an area  ·  Return to confirm  ·  Esc to cancel");
 
-        // Buttons under the selection.
+        // The actions sit on a strip under the selection. Return confirms and
+        // Esc cancels, as the hint says.
         let mut confirm = ui.input(|i| i.key_pressed(egui::Key::Enter)) && a.rect.is_some();
         let mut cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(r) = a.rect
             && a.drag.is_none()
+            && let Some(action) = area_bar(ui, area_bar_rect(full, r), a.record_after)
         {
-            let y = if r.bottom() + 52.0 < full.bottom() { r.bottom() + 12.0 } else { r.bottom() - 44.0 };
-            let bar = Rect::from_min_size(Pos2::new(r.right() - 220.0, y), vec2(220.0, 32.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                let primary = if a.record_after { "Record" } else { "Use area" };
-                if widgets::primary_tool_button(ui, primary).clicked() {
-                    confirm = true;
-                }
-                if widgets::flat_button(ui, "Cancel", None, false).clicked() {
-                    cancel = true;
-                }
-            });
+            match action {
+                AreaAction::Confirm => confirm = true,
+                AreaAction::Cancel => cancel = true,
+            }
         }
         let outcome = if confirm { a.rect.map(|r| r.translate(-full.min.to_vec2())) } else { None };
         if confirm || cancel {
             self.finish_area(outcome);
         }
     }
+}
 
+/// The area picker's outline and its corner handles. Each handle is filled
+/// with the outline's colour and eases toward the pointer as it nears.
+fn area_corners(ui: &egui::Ui, id: egui::Id, r: egui::Rect, pointer: Option<egui::Pos2>) {
+    let outline = Color32::WHITE;
+    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.5, outline), egui::StrokeKind::Outside);
+    for (index, c) in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()].into_iter().enumerate() {
+        let hot = pointer.is_some_and(|p| c.distance(p) < 12.0);
+        let grow = motion::value(ui, id.with(index), if hot { 1. } else { 0. });
+        ui.painter().circle(c, 5.0 + 1.5 * grow, outline, egui::Stroke::new(1.0 + 0.5 * grow, theme::accent()));
+    }
+}
+
+impl App {
     /// Window picker: the windows on this display are outlined; the one under
     /// the pointer (or the clicked one) is highlighted with its name, size,
     /// Resize menu and buttons to use it or adjust an area from it.
     fn draw_window_picker(&mut self, ui: &mut egui::Ui, display: u32) {
-        use egui::{Align2, FontId, Rect, Stroke, pos2};
+        use egui::{Rect, Stroke, pos2};
         let full = ui.max_rect();
         let resp = ui.interact(full, ui.id().with("windows"), Sense::click());
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -1450,42 +1574,20 @@ impl App {
         if let Some(f) = &focus {
             painter.rect_filled(f.rect, 8.0, theme::accent().gamma_multiply(0.12));
             painter.rect_stroke(f.rect, 8.0, Stroke::new(3.0, theme::accent()), egui::StrokeKind::Inside);
-            let size = vec2(340.0, 150.0);
-            let mut card = Rect::from_center_size(f.rect.intersect(full).center(), size);
-            card = card.translate(vec2(
-                (full.left() + 12.0 - card.left()).max(0.0) + (full.right() - 12.0 - card.right()).min(0.0),
-                (full.top() + 40.0 - card.top()).max(0.0) + (full.bottom() - 12.0 - card.bottom()).min(0.0),
-            ));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
-                *ui.visuals_mut() = egui::Visuals::dark();
-                egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(theme::GROUP_GAP as i8).show(ui, |ui| {
-                    ui.set_width(size.x - 2.0 * theme::GROUP_GAP);
-                    ui.label(RichText::new(&f.app).font(theme::semibold(theme::TITLE)).color(Color32::WHITE));
-                    if !f.title.is_empty() {
-                        let title: String = f.title.chars().take(48).collect();
-                        ui.label(RichText::new(title).size(theme::CAPTION).color(Color32::from_white_alpha(170)));
-                    }
-                    widgets::gap(ui, theme::ROW_GAP);
-                    if let Some((w, h)) = home::window_size_row(ui, &mut self.settings, &f.entry) {
-                        let note = match crate::capture::winsize::resize(f.entry.id, w as f64, h as f64) {
-                            Ok((gw, gh)) if (gw.round() as u32, gh.round() as u32) != (w, h) => Some(format!("The app limited the window to {gw:.0} × {gh:.0}")),
-                            Ok(_) => None,
-                            Err(e) => Some(format!("{e:#}")),
-                        };
-                        home::set_resize_note(note);
-                        refresh = true;
-                    }
-                    widgets::gap(ui, theme::ROW_GAP);
-                    ui.horizontal(|ui| {
-                        if widgets::primary_tool_button(ui, if record_after { "Record window" } else { "Use window" }).clicked() {
-                            choose = Some(f.entry.id);
-                        }
-                        if widgets::flat_button_sized(ui, "Adjust area", None, false, vec2(106., theme::TOOLBAR_BUTTON)).on_hover_text("Record a region starting from this window's frame").clicked() {
-                            adjust = Some(f.rect.intersect(full));
-                        }
-                    });
-                });
+            let action = window_card(ui, f, record_after, &mut self.settings, full, |w, h| {
+                let note = match crate::capture::winsize::resize(f.entry.id, w as f64, h as f64) {
+                    Ok((gw, gh)) if (gw.round() as u32, gh.round() as u32) != (w, h) => Some(format!("The app limited the window to {gw:.0} × {gh:.0}")),
+                    Ok(_) => None,
+                    Err(e) => Some(format!("{e:#}")),
+                };
+                home::set_resize_note(note);
+                refresh = true;
             });
+            match action {
+                Some(WindowAction::Choose) => choose = Some(f.entry.id),
+                Some(WindowAction::Adjust) => adjust = Some(f.rect.intersect(full)),
+                None => {}
+            }
         }
         widgets::context_menu_with_id(ui, &resp, egui::Id::new("window-picker-context-menu")).show(|ui| {
             widgets::menu_contents(ui, widgets::CONTEXT_MENU_W);
@@ -1513,24 +1615,9 @@ impl App {
             }
         });
         if visible.is_empty() {
-            let r = Rect::from_center_size(full.center(), vec2(320.0, 90.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                *ui.visuals_mut() = egui::Visuals::dark();
-                egui::Frame::new().fill(Color32::from_black_alpha(220)).corner_radius(12).inner_margin(theme::GROUP_GAP as i8).show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No windows to select").font(theme::semibold(theme::TITLE)).color(Color32::WHITE));
-                        if widgets::primary_tool_button(ui, "Record entire display").clicked() {
-                            whole_display = true;
-                        }
-                    });
-                });
-            });
+            whole_display = empty_display_card(ui, full);
         }
-        let hint = "Click a window to choose it  ·  Right-click for more  ·  Esc to cancel";
-        let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(theme::BODY), Color32::WHITE);
-        let bg = Rect::from_center_size(pos2(full.center().x, full.top() + 60.0), galley.size() + vec2(24.0, 16.0));
-        painter.rect_filled(bg, egui::CornerRadius::same(10), Color32::from_black_alpha(170));
-        painter.text(bg.center(), Align2::CENTER_CENTER, hint, FontId::proportional(theme::BODY), Color32::WHITE);
+        widgets::modal::hint(ui, egui::pos2(full.center().x, full.top() + 60.0), "Click a window to choose it  ·  Right-click for more  ·  Esc to cancel");
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             choose = choose.or(focus.as_ref().map(|f| f.entry.id));
         }
@@ -1903,4 +1990,242 @@ fn covered_note(s: &home::Settings) -> Option<String> {
     let target = if s.display == 0 { macos::main_display() } else { s.display };
     (fs != 0 && matches!(s.source, SourceKind::Display | SourceKind::Area) && fs == target)
         .then(|| "Glide is full screen on this display, so there's nothing else to show.\nExit full screen to see what you'll record.".into())
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    fn picker() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // The system is in light mode: a picker is still a dark surface.
+        ctx.set_theme(egui::Theme::Light);
+        disable_animations(&ctx);
+        ctx
+    }
+
+    /// One frame of a picker overlay.
+    fn overlay(ctx: &egui::Context, events: Vec<egui::Event>, mut draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+        let mut out = test_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1320.0, 840.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                widgets::modal::picker_style(ui);
+                draw(ui);
+            },
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    fn center(out: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        let text = out_text(out, label);
+        text.pos + text.galley.size() / 2.0
+    }
+
+    fn out_text<'a>(out: &'a egui::FullOutput, label: &str) -> &'a egui::epaint::TextShape {
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing text {label:?}"))
+    }
+
+    fn rects(out: &egui::FullOutput) -> Vec<egui::epaint::RectShape> {
+        fn collect(shape: &egui::Shape, rects: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Rect(rect) => rects.push(rect.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, rects)),
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        out.shapes.iter().for_each(|shape| collect(&shape.shape, &mut rects));
+        rects
+    }
+
+    /// The dark dialog surface a picker's card or strip is painted on.
+    fn surface(out: &egui::FullOutput) -> Option<egui::Rect> {
+        rects(out).into_iter().find(|rect| rect.fill == theme::palette(true).popover).map(|rect| rect.rect)
+    }
+
+    fn primary(out: &egui::FullOutput) -> egui::Rect {
+        rects(out).into_iter().find(|rect| rect.fill == theme::accent()).map(|rect| rect.rect).expect("primary action")
+    }
+
+    #[test]
+    fn area_actions_share_the_dialog_surface_and_report_what_was_pressed() {
+        let ctx = picker();
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0));
+        let selection = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(400.0, 300.0));
+        // Under the selection, lined up with its right edge.
+        let bar = area_bar_rect(full, selection);
+        assert_eq!((bar.right(), bar.top()), (selection.right(), selection.bottom() + 12.0));
+        // Over its bottom edge when the display ends first.
+        let low = egui::Rect::from_min_size(egui::pos2(100.0, 500.0), vec2(400.0, 290.0));
+        let over = area_bar_rect(full, low);
+        assert_eq!(over.bottom(), low.bottom() - 12.0);
+        assert_eq!(over.size(), bar.size());
+
+        let mut picked = None;
+        let idle = overlay(&ctx, vec![], |ui| picked = area_bar(ui, bar, true));
+        assert_eq!(picked, None);
+        assert_eq!(surface(&idle), Some(bar), "the actions should sit on the dark dialog surface");
+        let record = primary(&idle);
+        let dark = theme::palette(true);
+        let cancel = rects(&idle).into_iter().find(|rect| rect.fill == dark.control && rect.rect.height() == theme::CONTROL_H)
+            .map(|rect| rect.rect)
+            .expect("Cancel should be drawn as a button");
+        // Both are buttons of the same size, with the same room on the left,
+        // between them and on the right.
+        assert_eq!(cancel.size(), record.size());
+        assert_eq!(record.size(), egui::vec2(widgets::modal::MIN_ACTION_W, theme::CONTROL_H));
+        let room = f32::from(AREA_BAR_INSET) + 1.0;
+        assert!((cancel.left() - bar.left() - room).abs() < 0.5, "room on the left: {}", cancel.left() - bar.left());
+        assert!((cancel.right() + theme::ROW_GAP - record.left()).abs() < 0.5, "room between the buttons");
+        assert!((bar.right() - record.right() - room).abs() < 0.5, "room on the right: {}", bar.right() - record.right());
+        assert!((cancel.center().y - bar.center().y).abs() < 0.5 && (record.center().y - bar.center().y).abs() < 0.5);
+        for label in ["Cancel", "Record"] {
+            let ink = out_text(&idle, label).galley.mesh_bounds.translate(out_text(&idle, label).pos.to_vec2());
+            let button = if label == "Cancel" { cancel } else { record };
+            assert!((ink.center().x - button.center().x).abs() < 0.5, "{label} should sit centred in its button");
+        }
+        overlay(&ctx, click(center(&idle, "Cancel")), |ui| picked = area_bar(ui, bar, true));
+        assert_eq!(picked, Some(AreaAction::Cancel));
+        overlay(&ctx, click(center(&idle, "Record")), |ui| picked = area_bar(ui, bar, true));
+        assert_eq!(picked, Some(AreaAction::Confirm));
+        // Picking an area for later names the primary action after that.
+        let chosen = overlay(&ctx, vec![], |ui| picked = area_bar(ui, bar, false));
+        assert_eq!(picked, None);
+        assert_eq!(center(&chosen, "Use area").y, center(&idle, "Record").y);
+    }
+
+    fn window(title: &str, rect: egui::Rect) -> winpick::PickWindow {
+        winpick::PickWindow {
+            entry: home::WindowEntry {
+                id: 7,
+                label: format!("Safari — {title}"),
+                size: (1280.0, 800.0),
+                display: (1440.0, 900.0),
+            },
+            app: "Safari".into(),
+            title: title.into(),
+            rect,
+            display: 1,
+        }
+    }
+
+    #[test]
+    fn the_window_card_shares_the_dialog_title_description_and_actions() {
+        let ctx = picker();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1320.0, 840.0));
+        let safari = window("Glide — Product tour", egui::Rect::from_min_size(egui::pos2(200.0, 150.0), vec2(800.0, 550.0)));
+        let mut picked = None;
+        let resized = std::cell::Cell::new(None);
+        let card = |ui: &mut egui::Ui, window: &winpick::PickWindow| {
+            window_card(ui, window, true, &mut home::Settings::default(), bounds, |w, h| resized.set(Some((w, h))))
+        };
+
+        let idle = overlay(&ctx, vec![], |ui| picked = card(ui, &safari));
+        assert_eq!(picked, None);
+        assert_eq!(resized.get(), None, "opening the card must not resize the window");
+        let card_rect = surface(&idle).expect("card surface");
+        assert!((card_rect.center().x - 600.0).abs() < 0.5 && (card_rect.center().y - 425.0).abs() < 0.5, "{card_rect:?}");
+        assert!((card_rect.width() - widgets::modal::CARD_W).abs() < 0.5);
+        let inset = 21.0;
+        let title = out_text(&idle, "Safari");
+        assert!((title.pos.x - (card_rect.left() + inset)).abs() < 0.5, "the title should start at the card's inset");
+        let title = center(&idle, "Safari");
+        let description = center(&idle, "Glide — Product tour");
+        let size = center(&idle, "1280 × 800 pt");
+        let adjust = center(&idle, "Adjust area");
+        assert!(title.y < description.y && description.y < size.y && size.y < adjust.y, "title, description, content, actions");
+        assert!((adjust.y - (card_rect.bottom() - inset - 15.0)).abs() < 0.5, "the actions should be the last row");
+        let record = primary(&idle);
+        assert!((record.right() - (card_rect.right() - inset)).abs() < 0.5, "the primary action should sit on the right");
+
+        overlay(&ctx, click(center(&idle, "Record window")), |ui| picked = card(ui, &safari));
+        assert_eq!(picked, Some(WindowAction::Choose));
+        overlay(&ctx, click(center(&idle, "Adjust area")), |ui| picked = card(ui, &safari));
+        assert_eq!(picked, Some(WindowAction::Adjust));
+
+        // A redundant title takes no vertical space.
+        let bare = window("", safari.rect);
+        let without = overlay(&ctx, vec![], |ui| picked = card(ui, &bare));
+        assert!(surface(&without).unwrap().height() < card_rect.height());
+        assert_eq!(home::window_label("Safari", "Safari"), "Safari");
+        assert_eq!(home::window_title("Safari", "Safari — Product tour"), "Product tour");
+        assert_eq!(home::window_title("Safari", "Product tour - Safari"), "Product tour");
+        assert!(without.shapes.iter().all(|shape| !matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Glide — Product tour")));
+
+        // The card stays on the display.
+        let corner = window("Notes", egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0)));
+        let out = overlay(&ctx, vec![], |ui| picked = card(ui, &corner));
+        let rect = surface(&out).unwrap();
+        assert!(rect.left() >= 12.0 && rect.top() >= 40.0 && rect.right() <= 1320.0 && rect.bottom() <= 828.0, "{rect:?}");
+    }
+
+    #[test]
+    fn corner_handles_match_the_outline_and_grow_under_the_pointer() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let r = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(400.0, 300.0));
+        let corner = r.right_bottom();
+        let away = egui::pos2(300.0, 250.0);
+        let radius = |time: f64, pointer: egui::Pos2| {
+            let out = test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0))),
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            }, |ui| area_corners(ui, egui::Id::new("test-area"), r, Some(pointer)));
+            let circles: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) => Some((circle.center, circle.radius, circle.fill)),
+                _ => None,
+            }).collect();
+            assert_eq!(circles.len(), 4, "one handle per corner");
+            let (_, radius, fill) = circles.iter().find(|(center, _, _)| *center == corner).unwrap();
+            assert_eq!(*fill, Color32::WHITE, "handles take the outline's colour");
+            *radius
+        };
+        assert_eq!(radius(0., away), 5.0);
+        assert_eq!(radius(1., corner), 5.0, "the handle starts growing on the frame the pointer arrives");
+        let mid = radius(1.1, corner);
+        assert!(mid > 5.0 && mid < 6.5, "{mid}");
+        assert_eq!(radius(1.5, corner), 6.5);
+        assert_eq!(radius(1.6, away), 6.5);
+        assert!(radius(1.7, away) < 6.5 && radius(1.7, away) > 5.0);
+        assert_eq!(radius(2.1, away), 5.0);
+    }
+
+    #[test]
+    fn a_display_without_windows_offers_to_record_all_of_it() {
+        let ctx = picker();
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1320.0, 840.0));
+        let mut picked = false;
+        let idle = overlay(&ctx, vec![], |ui| picked = empty_display_card(ui, full));
+        assert!(!picked);
+        let card = surface(&idle).expect("card surface");
+        assert!((card.center().x - 660.0).abs() < 0.5 && (card.center().y - 420.0).abs() < 0.5, "{card:?}");
+        center(&idle, "No windows to select");
+        let record = primary(&idle);
+        assert!((record.right() - (card.right() - 21.0)).abs() < 0.5);
+        overlay(&ctx, click(center(&idle, "Record entire display")), |ui| picked = empty_display_card(ui, full));
+        assert!(picked);
+    }
 }

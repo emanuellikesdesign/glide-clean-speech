@@ -1,3 +1,4 @@
+use crate::project::recording::Word;
 use super::*;
 use crate::project::model::{Phrase, SpeechMark, SpeechTrack, Zoom};
 use crate::project::recording::{MouseEvent, MouseKind, RecordingMeta, VideoTrack};
@@ -30,6 +31,25 @@ fn recording() -> Recording {
 
 fn caption_word(start: f64, end: f64, text: &str) -> Word {
     Word { start, end, text: text.into() }
+}
+
+#[test]
+fn edited_voxtral_captions_keep_timing_and_original_speech() {
+    let rec = recording();
+    let mut project = captions_on();
+    project.timeline.speech_tracks.push(std::sync::Arc::new(SpeechTrack {
+        voice_id: None, file: "mic.wav".into(), phrases: vec![],
+        words: vec![caption_word(100., 600., "Original"), caption_word(600., 1200., "line")],
+    }));
+    let scene = Scene::new(project.clone(), &rec, 60.);
+    let first = &scene.playback_captions().unwrap()[0];
+    first.replace(&mut project.timeline, "Corrected caption text");
+    let json = serde_json::to_string(&project).unwrap();
+    let mut edited = Scene::new(serde_json::from_str(&json).unwrap(), &rec, 60.);
+    let line = &edited.playback_captions().unwrap()[0].line;
+    assert_eq!((line.start, line.end), (100., 1200.));
+    assert_eq!(edited.project.timeline.speech_tracks[0].words[0].text, "Original");
+    assert!(edited.frame(300., 1080.).texts.iter().any(|t| t.text == "Corrected caption text"));
 }
 
 #[test]

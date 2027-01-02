@@ -31,6 +31,7 @@ pub fn reapply(tl: &mut Timeline, duration: f64) -> usize {
 }
 
 pub struct DisplayWord<'a> {
+    pub source_start: f64,
     pub text: &'a str,
     pub start: f64,
     pub end: f64,
@@ -81,6 +82,7 @@ pub fn visible<'a>(tl: &Timeline, track: &'a SpeechTrack, map: &TimeMap) -> Vec<
         };
         if start < map.duration() || (removed.is_some() && start == map.duration()) {
             result.push(DisplayWord {
+                source_start: w.start,
                 text: &w.text,
                 start,
                 end: end.min(map.duration()),

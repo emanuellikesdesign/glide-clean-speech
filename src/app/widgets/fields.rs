@@ -98,7 +98,7 @@ pub(super) fn field_border(ui: &Ui, rect: egui::Rect, active: bool) {
 
 fn field_value(ui: &Ui, rect: egui::Rect, text: String) -> egui::Rect {
     ui.painter().text(rect.right_center() - vec2(FIELD_PAD, 0.), egui::Align2::RIGHT_CENTER,
-        text, theme::TypeRole::Value.font(), pal(ui).text)
+        text, theme::TypeRole::Value.font(), theme::numeric(ui))
 }
 
 fn rolling_field(ui: &Ui, id: egui::Id, rect: egui::Rect, value: f64, unit: &str, text: String) -> egui::Rect {

@@ -23,6 +23,7 @@ pub struct Preview {
     last: Option<(i64, u32, u64)>,
     revision: u64,
     pub last_frame: Option<Frame>,
+    pub camera_error: Option<String>,
     package: PathBuf,
 }
 
@@ -49,6 +50,7 @@ impl Preview {
             last: None,
             revision: 0,
             last_frame: None,
+            camera_error: None,
             package,
         }
     }
@@ -116,10 +118,7 @@ impl Preview {
         if let Some(c) = &mut self.camera
             && let Some(vf) = c.frame_at(src - self.camera_offset)
         {
-            match self.cache.as_ref().and_then(|tc| tc.wrap(&vf.pb.0, wgpu::TextureUsages::TEXTURE_BINDING)) {
-                Some(wr) => self.renderer.set_camera_wrapped(wr),
-                None => vf.with_bgra(|v| self.renderer.set_camera(v)),
-            }
+            self.camera_error = self.renderer.camera_frame(&vf, self.cache.as_ref()).err().map(|e| e.to_string());
         }
         let style = self.scene.project.style.clone();
         let mut enc = gpu.device.create_command_encoder(&Default::default());

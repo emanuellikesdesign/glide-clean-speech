@@ -84,6 +84,12 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         if let Some(t) = shot.tab {
             ed.tab = t;
         }
+        if shot.menu.as_deref() == Some("edit-captions") {
+            ed.tab = Tab::Transcript;
+            ed.project.style.captions.show = true;
+            ed.editing_captions = true;
+            ed.preview.set_project(&ed.project, &ed.rec);
+        }
         let tl = &ed.project.timeline;
         ed.selection = match shot.select.as_deref() {
             Some("zoom") => tl.zooms.first().map_or(Selection::None, |z| Selection::Zoom(z.id)),
@@ -196,15 +202,38 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         Some((parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?))
     });
     let mut gesture_y = None;
+    // Capture the closing panel at 40 ms intervals after preview warmup.
+    let slide = shot.menu.as_deref().and_then(|m| m.strip_prefix("slide-")?.parse::<usize>().ok());
+    let expand = shot.menu.as_deref().and_then(|m| m.strip_prefix("caption-expand-")?.parse::<f64>().ok());
+    // `hover-X-Y-MS` samples an interaction after the editor has settled.
+    let hover = shot.menu.as_deref().and_then(|m| {
+        let mut parts = m.strip_prefix("hover-")?.split('-');
+        let pos = egui::pos2(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some((pos, parts.next()?.parse::<f64>().ok()? / 1000.))
+    });
     let mut last = None;
-    for i in 0..8 {
+    for i in 0..if slide.is_some() { 10 } else { 8 } {
+        if slide.is_some() && i == 5 && let Some(ed) = &mut editor {
+            ed.inspector_hidden = true;
+        }
+        if expand.is_some() && i == 5 && let Some(ed) = &mut editor {
+            ed.tab = Tab::Transcript;
+            ed.editing_captions = true;
+        }
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
-            time: Some(i as f64 * 0.1),
+            time: Some(i as f64 * if slide.is_some() { 0.04 } else { 0.1 }),
             system_theme: Some(if shot.dark { egui::Theme::Dark } else { egui::Theme::Light }),
             ..Default::default()
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        if let Some(ms) = expand && i >= 5 {
+            input.time = Some(0.5 + (i - 5) as f64 * ms / 2000.);
+        }
+        if let Some((pos, elapsed)) = hover && i >= 5 {
+            input.time = Some(0.5 + (i - 5) as f64 * elapsed / 2.);
+            input.events.push(egui::Event::PointerMoved(pos));
+        }
         if shot.menu.as_deref() == Some("hover-transcript") {
             let x = w - theme::PANEL_W - super::rail::WIDTH / 2.;
             let y = theme::TOOLBAR_H + super::rail::WIDTH / 2. + 4. * 38.;
@@ -328,10 +357,37 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                     .frame(egui::Frame::new().fill(background).inner_margin(egui::Margin::same(32)))
                     .show(ui, |ui| {
                         super::transport::set_preview(ui, state);
-                        super::transport::clock(ui, "0:00.0", "0:48.7", None);
-                        super::widgets::gap(ui, theme::GROUP_GAP);
-                        super::transport::tools(ui, compact_add, state == "playing", state == "selected", &mut 20.0, 20.0..=400.0);
+                        super::transport::tools(ui, compact_add, state == "playing", state == "selected", &mut 20.0, 20.0..=400.0, ("0:00.0", "0:48.7"));
                     });
+            } else if shot.menu.as_deref() == Some("picker") {
+                // The recording pickers as a display shows them: the window
+                // card and the area actions on a dimmed display.
+                super::widgets::modal::picker_style(ui);
+                let full = ui.max_rect();
+                ui.painter().rect_filled(full, 0.0, egui::Color32::from_black_alpha(120));
+                let window = super::winpick::PickWindow {
+                    entry: home::WindowEntry {
+                        id: 1,
+                        label: "Safari — Product tour".into(),
+                        size: (1280.0, 800.0),
+                        display: (1320.0, 840.0),
+                    },
+                    app: "Safari".into(),
+                    title: "Product tour — Glide".into(),
+                    rect: egui::Rect::from_min_size(egui::pos2(180.0, 170.0), egui::vec2(960.0, 500.0)),
+                    display: 0,
+                };
+                ui.painter().rect_filled(window.rect, 8.0, theme::accent().gamma_multiply(0.12));
+                ui.painter().rect_stroke(window.rect, 8.0, egui::Stroke::new(3.0, theme::accent()), egui::StrokeKind::Inside);
+                super::window_card(ui, &window, true, &mut settings, full, |_, _| {});
+                super::widgets::modal::hint(
+                    ui,
+                    egui::pos2(full.center().x, full.top() + 60.0),
+                    "Click a window to choose it  ·  Right-click for more  ·  Esc to cancel",
+                );
+                let selection = egui::Rect::from_min_size(egui::pos2(740.0, 500.0), egui::vec2(440.0, 200.0));
+                ui.painter().rect_stroke(selection, 0.0, egui::Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Outside);
+                super::area_bar(ui, super::area_bar_rect(full, selection), true);
             } else {
                 if shot.recents {
                     egui::Popup::open_id(ui.ctx(), home::recordings_menu_id());
@@ -341,6 +397,15 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                 }
                 match &mut editor {
                     Some(ed) => {
+                        if shot.menu.as_deref() == Some("focus-script") || ed.tab == Tab::Teleprompter && shot.select.is_none() {
+                            ed.tab = Tab::Teleprompter;
+                            if settings.teleprompter.script.trim().is_empty() {
+                                settings.teleprompter.script = "It's one payment. [pause 2] No subscription.\n[slow]And every update is included.[/slow]\n*Thank you* for watching.".into();
+                            }
+                            if shot.menu.as_deref() == Some("focus-script") {
+                                home::script::open_focus(ui);
+                            }
+                        }
                         let mut chrome = home::Chrome { settings: &mut settings, devices: &mut devices, projects: &projects, thumbs: &mut thumbs, action: home::Action::None };
                         ed.ui(ui, &mut renderer, &mut chrome);
                     }
@@ -374,7 +439,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             }
         }
         out.textures_delta.clear();
-        if gesture.is_some_and(|(_, frame)| frame != i) {
+        if gesture.is_some_and(|(_, frame)| frame != i) || slide.is_some_and(|frame| frame.min(5) + 4 != i) {
             continue;
         }
         last = Some(out);
@@ -383,7 +448,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
     save_frame(&gpu, &mut renderer, &ctx, out, (w, h), shot.dark, out_file)
 }
 
-fn save_frame(gpu: &Gpu, renderer: &mut egui_wgpu::Renderer, ctx: &egui::Context, out: egui::FullOutput,
+pub(super) fn save_frame(gpu: &Gpu, renderer: &mut egui_wgpu::Renderer, ctx: &egui::Context, out: egui::FullOutput,
               (w, h): (f32, f32), dark: bool, out_file: &Path) -> Result<()> {
     let ppp = out.pixels_per_point;
     let format = wgpu::TextureFormat::Rgba8Unorm;

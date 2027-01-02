@@ -10,37 +10,6 @@ pub(in crate::app) fn switch_rects(center: egui::Pos2, t: f32) -> (egui::Rect, e
     (track, thumb)
 }
 
-/// Give the switch a full-height target.
-pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
-    let (target, mut resp) = ui.allocate_exact_size(vec2(SWITCH_WIDTH + 2., theme::CONTROL_H), Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label));
-    let t = motion::toggle(ui, resp.id, *on);
-    let (rect, thumb) = switch_rects(target.center(), t);
-    let p = pal(ui);
-    let off = if ui.visuals().dark_mode { Color32::from_rgb(0x4a, 0x4a, 0x4d) } else { Color32::from_rgb(0xd9, 0xd9, 0xdc) };
-    let bg = lerp_color(off, theme::accent(), t);
-    ui.painter().rect_filled(rect, 10, bg);
-    let edge = if *on && !ui.visuals().dark_mode { p.accent_line } else { p.control_border };
-    ui.painter().rect_stroke(rect, 10, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-    if resp.has_focus() {
-        ui.painter().rect_stroke(rect.expand(2.0), 12, Stroke::new(1.5, p.text), egui::StrokeKind::Outside);
-    }
-    ui.painter().rect(thumb, 8, lerp_color(Color32::WHITE, theme::ON_YELLOW, t),
-        Stroke::new(0.5, p.control_border), egui::StrokeKind::Inside);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Label + switch on one row.
-pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
-    let mut changed = false;
-    control_row(ui, label, theme::CONTROL_H, |ui| changed = switch(ui, label, on).changed());
-    changed
-}
-
 /// Segmented control. Returns true when the selection changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     segments(ui, value, options, false)

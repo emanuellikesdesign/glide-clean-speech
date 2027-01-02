@@ -124,24 +124,6 @@ pub(in crate::app) fn chevron(ui: &Ui, center: egui::Pos2, size: f32, color: Col
     Icon::AngleDown.paint_rotated(ui, center, size, color, openness * std::f32::consts::PI);
 }
 
-/// Combo boxes use the same Chunk chevron as every other disclosure.
-pub fn combo_box(
-    ui: &Ui,
-    id: &'static str,
-    width: f32,
-    selected: impl Into<egui::WidgetText>,
-) -> egui::ComboBox {
-    if snapshot_claim(ui, &format!("combo:{id}")) {
-        let button_id = ui.make_persistent_id(egui::IdSalt::new(id));
-        egui::Popup::open_id(ui.ctx(), button_id.with("popup"));
-    }
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .selected_text(selected)
-        .popup_style(menu_popup_style())
-        .icon(|ui, rect, visuals, open| chevron(ui, rect.center(), 12.0, visuals.fg_stroke.color, open))
-}
-
 fn menu_size(ui: &Ui) -> egui::Vec2 {
     let available = ui.available_width();
     let width = if available.is_finite() { available.max(140.0) } else { 140.0 };
@@ -151,6 +133,28 @@ fn menu_size(ui: &Ui) -> egui::Vec2 {
 /// A full-width menu row with a stable hover frame and a Chunk checkmark.
 pub fn menu_item(ui: &mut Ui, label: &str, selected: bool) -> Response {
     menu_item_enabled(ui, label, selected, true)
+}
+
+pub fn preset_item(ui: &mut Ui, name: &str, description: &str) -> Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) = buttons::allocate_button(ui, vec2(menu_size(ui).x, 46.), enabled);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    let p = pal(ui);
+    ui.painter().rect_filled(rect, 6., buttons::toolbar_fill(ui, &response, enabled, false));
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 6., Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    for (label, role, color, offset) in [
+        (name, theme::TypeRole::Button, p.text, -8.),
+        (description, theme::TypeRole::Caption, p.secondary, 9.),
+    ] {
+        let mut job = theme::singleline_job(role, label, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.);
+        let galley = ui.painter().layout_job(job);
+        let at = egui::pos2(rect.left() + 8., buttons::label_top(rect.center().y + offset, &galley));
+        ui.painter().galley(at, galley, color);
+    }
+    response
 }
 
 pub fn menu_item_enabled(ui: &mut Ui, label: &str, selected: bool, enabled: bool) -> Response {
@@ -192,17 +196,6 @@ pub fn menu_button_sized(ui: &mut Ui, label: &str, outer_width: f32, add: impl F
             menu_contents(ui, outer_width);
             add(ui);
         });
-    response
-}
-
-/// Select a menu value without egui's state-dependent selectable-label frame.
-pub fn selectable_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &str) -> Response {
-    let selected = *current == value;
-    let mut response = menu_item(ui, label, selected);
-    if response.clicked() {
-        *current = value;
-        response.mark_changed();
-    }
     response
 }
 

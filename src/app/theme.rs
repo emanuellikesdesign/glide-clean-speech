@@ -145,6 +145,10 @@ pub fn toolbar_left() -> i8 {
     if FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed) { TOOLBAR_INSET } else { TRAFFIC_LIGHTS_W as i8 }
 }
 
+pub fn numeric(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::WHITE } else { pal(ui).text }
+}
+
 pub fn accent() -> Color32 {
     YELLOW
 }
@@ -164,6 +168,8 @@ pub struct Palette {
     pub secondary: Color32,
     pub tertiary: Color32,
     pub separator: Color32,
+    /// Text and icons for a destructive action or a failure.
+    pub warning: Color32,
     pub hover: Color32,
     pub pressed: Color32,
     pub popover: Color32,
@@ -184,6 +190,7 @@ pub fn palette(dark: bool) -> Palette {
             secondary: Color32::from_rgb(0xae, 0xae, 0xb4),
             tertiary: Color32::from_rgb(0x63, 0x63, 0x66),
             separator: Color32::from_rgb(0x3a, 0x3a, 0x3c),
+            warning: Color32::from_rgb(0xff, 0x70, 0x69),
             hover: Color32::from_white_alpha(16),
             pressed: Color32::from_white_alpha(30),
             popover: Color32::from_rgb(0x32, 0x32, 0x34),
@@ -202,6 +209,7 @@ pub fn palette(dark: bool) -> Palette {
             secondary: Color32::from_rgb(0x60, 0x60, 0x67),
             tertiary: Color32::from_rgb(0xb8, 0xb8, 0xbc),
             separator: Color32::from_rgb(0xdc, 0xdc, 0xde),
+            warning: Color32::from_rgb(0xb9, 0x24, 0x20),
             hover: Color32::from_black_alpha(12),
             pressed: Color32::from_black_alpha(24),
             popover: Color32::from_rgb(0xfc, 0xfc, 0xfc),

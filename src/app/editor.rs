@@ -125,7 +125,8 @@ pub struct Editor {
     playing: Option<(Instant, f64)>,
     pub selection: Selection,
     pub tab: Tab,
-    inspector_hidden: bool,
+    pub(super) inspector_hidden: bool,
+    pub(super) editing_captions: bool,
     pub(super) split_pair: Option<(u64, u64)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
@@ -153,6 +154,10 @@ pub struct Editor {
     /// Where content under blur/pixelate masks moves ("data may be visible").
     pub mask_watch: super::maskwatch::MaskWatch,
     pub peaks: Arc<Mutex<Option<TrackPeaks>>>,
+    /// The recording's waveform for the clip track (both tracks at once),
+    /// measured in the background when the project opens. Frames share it
+    /// without copying it.
+    pub waveform: Arc<Mutex<Option<Arc<crate::media::Peaks>>>>,
     /// The "no sound" note has been shown.
     silence_noted: bool,
 }
@@ -184,11 +189,20 @@ impl Editor {
         let mut audio = AudioPreview::new();
         audio.rebuild_now(&project, &rec, path);
         let peaks = Arc::new(Mutex::new(None));
+        let waveform = Arc::new(Mutex::new(None));
         {
-            let (peaks, meta, rd) = (peaks.clone(), rec.meta.clone(), package.recording_dir());
+            let (peaks, waveform, meta, rd) = (peaks.clone(), waveform.clone(), rec.meta.clone(), package.recording_dir());
             std::thread::spawn(move || {
-                let p = TrackPeaks { system: crate::export::audio::track_peak(&rd, &meta.system_audio), mic: crate::export::audio::track_peak(&rd, &meta.mic) };
-                *peaks.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+                let system = crate::media::Peaks::track(&rd, &meta.system_audio);
+                let mic = crate::media::Peaks::track(&rd, &meta.mic);
+                let levels = TrackPeaks {
+                    system: system.as_ref().map(|p| p.peak()),
+                    mic: mic.as_ref().map(|p| p.peak()),
+                };
+                let combined = crate::media::Peaks::union(system, mic);
+                *waveform.lock().unwrap_or_else(|e| e.into_inner()) = combined.map(Arc::new);
+                *peaks.lock().unwrap_or_else(|e| e.into_inner()) = Some(levels);
+                super::wake();
             });
         }
         Ok(Editor {
@@ -202,6 +216,7 @@ impl Editor {
             selection: Selection::None,
             tab,
             inspector_hidden: false,
+            editing_captions: false,
             split_pair: None,
             undo: vec![],
             redo: vec![],
@@ -222,6 +237,7 @@ impl Editor {
             copy_when_exported: false,
             mask_watch,
             peaks,
+            waveform,
             silence_noted: false,
         })
     }
@@ -370,16 +386,23 @@ impl Editor {
     pub fn split(&mut self) {
         let src = self.source_at_playhead();
         let map = self.preview.scene.map.clone();
+        let frame = 1000. / self.rec.meta.screen.fps.max(1.);
         let mut pair = None;
         self.edit(|p| {
             if p.timeline.slices.is_empty() {
+                if src < frame || map.source_end() - src < frame { return; }
                 let id = p.timeline.new_id();
                 p.timeline.slices.push(Slice { id, start: 0.0, end: map.source_end(), ..Default::default() });
             }
-            if crate::engine::typing::split_at(&mut p.timeline, src) {
+            if crate::engine::typing::split_at_playhead(&mut p.timeline, src, frame) {
                 pair = p.timeline.slices.windows(2).find(|s| s[0].end == src && s[1].start == src)
                     .map(|s| (s[0].id, s[1].id));
             }
+        });
+        self.status = Some(if pair.is_some() {
+            format!("Split at {}", widgets::fmt_time(self.playhead))
+        } else {
+            "Move the playhead at least one frame inside a clip to split it.".into()
         });
         self.split_pair = pair;
     }
@@ -810,13 +833,27 @@ impl Editor {
             let list = presets::list();
             let default = presets::default_name();
             widgets::menu_heading(ui, "Presets");
-            widgets::menu_section(ui, "Apply");
-            if list.is_empty() {
-                widgets::menu_item_enabled(ui, "No presets yet", false, false);
+            widgets::menu_section(ui, "Built-in");
+            for (name, style) in presets::builtins(&self.project.style) {
+                let description = presets::description(&style, &self.project.style);
+                if widgets::preset_item(ui, name, &description).clicked() {
+                    self.edit(|d| presets::apply(&mut d.style, &style));
+                    ui.close();
+                }
             }
+            if !list.is_empty() { widgets::menu_section(ui, "My presets"); }
             for p in &list {
                 let label = if default.as_deref() == Some(p.name.as_str()) { format!("{}  (default)", p.name) } else { p.name.clone() };
-                if widgets::menu_item(ui, &label, false).on_hover_text("Apply this style").clicked() {
+                let modified = p.path.metadata().and_then(|m| m.modified()).ok();
+                let id = ui.id().with((&p.path, modified, self.project.style.camera.position.x.to_bits(),
+                    self.project.style.camera.position.y.to_bits()));
+                let description = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
+                    let text = presets::load(p).map(|s| presets::description(&s, &self.project.style))
+                        .unwrap_or_else(|_| "Unavailable".into());
+                    ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
+                    text
+                });
+                if widgets::preset_item(ui, &label, &description).clicked() {
                     match presets::load(p) {
                         Ok(style) => {
                             self.edit(|d| presets::apply(&mut d.style, &style));
@@ -838,10 +875,9 @@ impl Editor {
                         .desired_width(field_w),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let save = ui.add_enabled(
-                    !self.preset_name.trim().is_empty(),
-                    egui::Button::new("Save").min_size(vec2(save_w, theme::CONTROL_H)),
-                );
+                let save = ui.add_enabled_ui(!self.preset_name.trim().is_empty(), |ui| {
+                    widgets::centered_action(ui, "Save", vec2(save_w, theme::CONTROL_H), false)
+                }).inner;
                 if (save.clicked() || enter) && !self.preset_name.trim().is_empty() {
                     match presets::save(&self.preset_name, &self.project.style, Some(&self.package.root)) {
                         Ok(p) => self.status = Some(format!("Saved preset “{}”", p.name)),
@@ -935,21 +971,25 @@ impl Editor {
         if self.selection != Selection::None && !ui.input(|i| i.pointer.primary_down()) {
             self.inspector_hidden = false;
         }
-        if !self.inspector_hidden {
+        {
+            let mut visible = !self.inspector_hidden;
+            let wide = self.editing_captions && self.tab == Tab::Transcript && self.selection == Selection::None;
+            let expanded = (ui.available_width() * 0.3375).clamp(theme::PANEL_W, 465.);
+            let amount = super::motion::unfold(ui, ("caption-width", &self.package.root), wide);
+            let width = egui::lerp(theme::PANEL_W..=expanded, amount);
             egui::Panel::right("inspector")
-                .exact_size(theme::PANEL_W)
+                .exact_size(width)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(p.inspector).inner_margin(widgets::inspector_margin(theme::PANEL_INSET)))
-                .show(ui, |ui| {
+                .show_collapsible(ui, &mut visible, |ui| {
+                    super::motion::sliding_panel(ui, width);
                     widgets::set_slider_background(ui, p.inspector);
                     widgets::inspector_scroll_style(ui);
                     let tab = (self.selection == Selection::None).then_some(self.tab);
                     super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
                     if tab == Some(Tab::Teleprompter) {
-                        let area = egui::ScrollArea::vertical().id_salt("editor-script")
-                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
                         let surface = pal(ui).inspector;
-                        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+                        widgets::panel_scroll(ui, "editor-script", f32::INFINITY, true, surface, |ui| {
                             widgets::inspector_content(ui);
                             chrome.script_panel(ui);
                         });
@@ -992,20 +1032,25 @@ impl Editor {
             .frame(egui::Frame::new().fill(canvas))
             .show(ui, |ui| {
                 let stage = ui.available_rect_before_wrap();
-                let mut clock = stage;
-                clock.max.y -= theme::ROW_GAP;
-                clock.min.y = clock.bottom() - super::transport::CLOCK_H;
-                let mut avail = stage.shrink(24.0);
-                avail.max.y = clock.top() - theme::GROUP_GAP;
-                ui.scope_builder(egui::UiBuilder::new().max_rect(clock), |ui| super::transport::playback(ui, self));
+                let avail = stage.shrink(24.0);
+                let status = if self.speech.busy() { Some("Analyzing speech…") } else { self.status.as_deref() };
+                if let Some(message) = status {
+                    let bounds = stage.shrink2(vec2(theme::GROUP_GAP, 0.)).with_min_y(avail.bottom());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                            super::transport::status(ui, message);
+                        });
+                }
                 let aspect = self.preview.output_aspect();
                 let mut size = vec2(avail.width(), avail.width() / aspect);
                 if size.y > avail.height() {
                     size = vec2(avail.height() * aspect, avail.height());
                 }
-                let rect = egui::Rect::from_center_size(avail.center(), size);
                 let ppp = ctx.pixels_per_point();
-                let mut px = ((size.x * ppp) as u32, (size.y * ppp) as u32);
+                let mut px = ((size.x * ppp).round() as u32, (size.y * ppp).round() as u32);
+                let size = vec2(px.0 as f32, px.1 as f32) / ppp;
+                let origin = ((avail.center().to_vec2() - size / 2.) * ppp).round() / ppp;
+                let rect = egui::Rect::from_min_size(origin.to_pos2(), size);
                 // Light mode: at most 1920 px wide, drawn scaled up (a full
                 // Retina-size preview is several times the GPU work).
                 if crate::hw::light() && px.0 > 1920 {
@@ -1033,16 +1078,11 @@ impl Editor {
                     let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() - 4.0), vec2(420.0, 40.0));
                     let bar = bar.translate(vec2(0.0, -bar.height() / 2.0 + 18.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-                        egui::Frame::new()
-                            .fill(p.popover)
-                            .stroke(Stroke::new(0.5, p.control_border))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(12, theme::DETAIL_GAP as i8))
-                            .show(ui, |ui| {
+                        widgets::modal::strip(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("Recorded {}", fmt_time(self.duration())));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if widgets::icon_button(ui, widgets::Icon::X, true).on_hover_text("Dismiss").clicked() {
+                                        if widgets::dismiss(ui, "Dismiss").clicked() {
                                             self.fresh = false;
                                         }
                                         if widgets::primary(ui, "Export & copy").on_hover_text("Export with the current settings and put the file on the clipboard").clicked() {

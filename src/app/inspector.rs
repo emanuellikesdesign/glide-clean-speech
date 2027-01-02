@@ -5,7 +5,7 @@ use egui::{Color32, CornerRadius, Sense, Stroke, Ui, vec2};
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::panel;
 use super::theme::{self, pal};
-use super::widgets::{self, caption, divided_section, percent, row, section, slider, toggle_row};
+use super::widgets::{self, caption, divided_section, percent, section, slider};
 use crate::engine::geom::v2;
 use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
@@ -22,6 +22,11 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
     widgets::panel_spacing(ui);
     widgets::inspector_scroll_style(ui);
     if ed.selection == Selection::None && ed.tab == Tab::Transcript {
+        if ed.editing_captions {
+            widgets::inspector_content(ui);
+            caption_lines(ui, ed);
+            return;
+        }
         // Give unused caption space back to the playback-following transcript.
         let height_id = ui.id().with("caption-height");
         let available = ui.available_height();
@@ -36,13 +41,8 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
             widgets::panel_divider(ui);
         });
         let mut draft = ed.project.clone();
-        let area = egui::ScrollArea::vertical()
-            .id_salt("caption-options")
-            .max_height(limit)
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let surface = pal(ui).inspector;
-        let measured = widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+        let measured = widgets::panel_scroll(ui, "caption-options", limit, true, surface, |ui| {
             widgets::inspector_content(ui);
             captions(ui, ed, &mut draft);
             ui.min_rect().height()
@@ -55,13 +55,9 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
         return;
     }
     let panel = (ed.selection == Selection::None).then_some(ed.tab);
-    let area = egui::ScrollArea::vertical()
-        .id_salt(("inspector", panel, std::mem::discriminant(&ed.selection)))
-        .auto_shrink(false)
-        // Long panels fade at their edges instead of showing a scrollbar handle.
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    // Long panels fade at their edges instead of showing a scrollbar handle.
     let surface = pal(ui).inspector;
-    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+    widgets::panel_scroll(ui, ("inspector", panel, std::mem::discriminant(&ed.selection)), f32::INFINITY, false, surface, |ui| {
         widgets::inspector_content(ui);
         let mut draft = ed.project.clone();
         if !matches!(ed.selection, Selection::Slice(_) | Selection::Mask(_)) {
@@ -77,7 +73,12 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
                 match ed.tab {
                     Tab::Background => background(ui, ed, &mut draft),
                     Tab::Cursor => cursor(ui, ed, &mut draft),
-                    Tab::Camera => camera(ui, &mut draft, ed.rec.meta.camera.is_some()),
+                    Tab::Camera => {
+                        camera(ui, &mut draft, ed.rec.meta.camera.is_some());
+                        if draft.style.camera.weatherman && let Some(error) = &ed.preview.camera_error {
+                            caption(ui, &format!("Couldn’t remove the camera background: {error}"));
+                        }
+                    }
                     Tab::Audio => audio(ui, ed, &mut draft),
                     Tab::Fillers => super::speech::panel(ui, ed),
                     Tab::Transcript | Tab::Teleprompter => (),
@@ -115,7 +116,7 @@ fn selection_actions(ui: &mut Ui, ed: &mut Editor) {
         return;
     }
     widgets::gap(ui, theme::GROUP_GAP);
-    if panel_action(ui, "Done") {
+    if panel::action(ui, "Done").clicked() {
         ed.selection = Selection::None;
         return;
     }
@@ -232,13 +233,15 @@ fn background_title(background: &Background) -> &'static str {
 }
 
 fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
-    let before = d.style.clone();
     let s = &mut d.style;
     let title = background_title(&s.background);
     panel::title(ui, title);
     {
         if s.padding <= 0.0 && s.device == DeviceFrame::None {
-            caption(ui, "Choose a background or increase padding to make it visible.");
+            caption(ui, "The recording covers the background at 0% padding.");
+            if panel::action(ui, "Show background with 8% padding").clicked() {
+                s.padding = Style::REVEAL_PADDING;
+            }
         }
         let mut k = match s.background {
             Background::Wallpaper { .. } => K::Wall,
@@ -293,13 +296,13 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
                 panel::color_field(ui, rect, "Background", color);
             }
             Background::Image { path } => {
-                ui.horizontal(|ui| {
-                    if ui.button("Choose image…").clicked()
+                ui.columns(2, |cols| {
+                    if panel::action(&mut cols[0], "Choose image…").clicked()
                         && let Some(rel) = choose_image(ed)
                     {
                         *path = rel;
                     }
-                    if ui.button("Desktop wallpaper").on_hover_text("Use your current macOS desktop picture").clicked() {
+                    if panel::action(&mut cols[1], "Desktop wallpaper").on_hover_text("Use your current macOS desktop picture").clicked() {
                         let tmp = std::env::temp_dir().join(format!("glide-wallpaper-{}.png", std::process::id()));
                         match super::macos::save_desktop_wallpaper(&tmp).and_then(|_| ed.package.import_asset(&tmp, "wallpaper")) {
                             Ok(rel) => *path = rel,
@@ -360,9 +363,6 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     super::motion::collapse(ui, ui.id().with("canvas-shadow-options"), enabled, |ui| {
         panel::shadow(ui, &mut s.shadow);
     });
-    if s.reveal_background(&before) {
-        ed.status = Some(format!("Padding was 0 %, which hides the background, so it's now {} %.", Style::REVEAL_PADDING));
-    }
     panel::divider(ui);
     let recording = v2(ed.rec.meta.screen.width as f64, ed.rec.meta.screen.height as f64);
     if panel::reset_heading(ui, "Crop") {
@@ -372,22 +372,13 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     caption(ui, &format!("Source resolution · {} × {}", recording.x, recording.y));
 }
 
-fn panel_action(ui: &mut Ui, label: &str) -> bool {
-    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label)).clicked()
-}
-
 pub(super) fn crop_box_header(ui: &mut Ui, recording: crate::engine::geom::Vec2) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Crop").font(theme::semibold(theme::BODY)).color(pal(ui).text));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            widgets::caption(ui, &format!("Source · {} × {}", recording.x.round() as u32, recording.y.round() as u32));
-        });
-    });
-    widgets::gap(ui, theme::HEADING_GAP);
+    widgets::box_header(ui, "Crop", "Source", (recording.x, recording.y));
 }
 
 /// A small, editable box model: the outer rectangle is the source and the
-/// quiet center is the portion that remains after cropping.
+/// quiet center is the portion that remains after cropping. Its four
+/// fields are how much each side crops, as a share of the source.
 pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, crop: &mut crate::engine::geom::Rect) -> bool {
     let (mut l, mut t, mut r, mut b) = (
         crop.x * 100.0,
@@ -395,50 +386,17 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         (1.0 - crop.x - crop.w) * 100.0,
         (1.0 - crop.y - crop.h) * 100.0,
     );
-    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::shadow::PAD_HEIGHT), Sense::hover());
-    // Nested radii stay concentric: 8 pt outside, 4 pt after this moat.
-    let canvas = outer.shrink(4.0);
-    // Preserve a readable center even when both opposing edges are at 45%.
-    let max_x = ((canvas.width() - 120.0) / 2.0).max(24.0);
-    let max_y = ((canvas.height() - 72.0) / 2.0).max(24.0);
-    let inset = |value: f64, max: f32| max * (value as f32 / 45.0).clamp(0.0, 1.0);
-    let inner = egui::Rect::from_min_max(
-        canvas.min + vec2(inset(l, max_x), inset(t, max_y)),
-        canvas.max - vec2(inset(r, max_x), inset(b, max_y)),
-    );
-    let p = pal(ui);
-    let painter = ui.painter();
-    painter.rect_filled(outer, CornerRadius::same(8), p.field);
-    let accent = |alpha| Color32::from_rgba_unmultiplied(p.accent_line.r(), p.accent_line.g(), p.accent_line.b(), alpha);
-    let strength = l.max(r).max(t).max(b);
-    if strength > 0.001 {
-        painter.rect_filled(canvas, CornerRadius::same(4), accent(14 + (strength as f32 * 0.2) as u8));
-    }
-    // Uncropped edges inherit the outer radius; cropped inner corners use 6 pt.
-    let radius = |value: f64| if value > 0.001 { 6 } else { 4 };
-    let corners = CornerRadius {
-        nw: radius(l).max(radius(t)),
-        ne: radius(r).max(radius(t)),
-        sw: radius(l).max(radius(b)),
-        se: radius(r).max(radius(b)),
+    let model = widgets::BoxModel { source: (recording.x, recording.y), kept: *crop };
+    let (width, height) = model.kept_size();
+    let pad = widgets::box_pad(ui, &model, &format!("{} × {}", width.round() as u32, height.round() as u32));
+    let outer = pad.outer;
+    let field = |ui: &mut Ui, center, label: &'static str, value: &mut f64| {
+        widgets::box_field(ui, center, 64.0, "", label, value, 0.0..=45., 0.5, "%")
     };
-    painter.rect_filled(inner, corners, p.inspector);
-    if strength > 0.001 {
-        painter.rect_stroke(inner, corners, Stroke::new(1.0, accent(96)), egui::StrokeKind::Inside);
-    }
-    let dimensions = format!("{} × {}", (recording.x * crop.w).round() as u32, (recording.y * crop.h).round() as u32);
-    painter.text(
-        outer.center(),
-        egui::Align2::CENTER_CENTER,
-        dimensions,
-        theme::semibold(if outer.width() < 255. { 11. } else { theme::BODY }),
-        p.text,
-    );
-
-    let left = crop_value(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
-    let right = crop_value(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
-    let top = crop_value(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
-    let bottom = crop_value(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
+    let left = field(ui, egui::pos2(outer.left() + 40.0, outer.center().y), "left", &mut l);
+    let right = field(ui, egui::pos2(outer.right() - 40.0, outer.center().y), "right", &mut r);
+    let top = field(ui, egui::pos2(outer.center().x, outer.top() + 23.0), "top", &mut t);
+    let bottom = field(ui, egui::pos2(outer.center().x, outer.bottom() - 23.0), "bottom", &mut b);
     if left || right {
         crop.x = l / 100.;
         crop.w = (1. - crop.x - r / 100.).max(0.1);
@@ -448,12 +406,6 @@ pub(super) fn crop_box_model(ui: &mut Ui, recording: crate::engine::geom::Vec2, 
         crop.h = (1. - crop.y - b / 100.).max(0.1);
     }
     left || right || top || bottom
-}
-
-fn crop_value(ui: &mut Ui, center: egui::Pos2, label: &'static str, value: &mut f64) -> bool {
-    let rect = egui::Rect::from_center_size(center, vec2(64.0, theme::CONTROL_H));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(label));
-    panel::number_field(&mut child, rect, ("", label), value, 0.0..=45., 0.5, "%")
 }
 
 fn spring_controls(ui: &mut Ui, c: &mut SpringConfig) {
@@ -478,6 +430,29 @@ fn cursor_preview_id(ed: &Editor, skin: CursorSkin, image_id: u32) -> egui::Id {
     egui::Id::new(("cursor-style-preview", &ed.package.root, std::mem::discriminant(&skin), image_id))
 }
 
+// Recorded pointers can occupy only a small corner of their transparent bitmap.
+// Trim the picker thumbnail only; the recording needs the original hotspot.
+fn pointer_thumbnail(image: &crate::render::Image) -> egui::ColorImage {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (i, pixel) in image.rgba.chunks_exact(4).enumerate() {
+        if pixel[3] < 32 { continue; }
+        left = left.min(i % w);
+        top = top.min(i / w);
+        right = right.max(i % w + 1);
+        bottom = bottom.max(i / w + 1);
+    }
+    if right <= left {
+        let (arrow, _, _) = crate::render::cursor_artwork(CursorSkin::Vector, None, None);
+        return egui::ColorImage::from_rgba_premultiplied([arrow.width as usize, arrow.height as usize], &arrow.rgba);
+    }
+    let mut cropped = Vec::with_capacity((right - left) * (bottom - top) * 4);
+    for y in top..bottom {
+        cropped.extend_from_slice(&image.rgba[(y*w + left)*4..(y*w + right)*4]);
+    }
+    egui::ColorImage::from_rgba_premultiplied([right - left, bottom - top], &cropped)
+}
+
 fn cursor_preview_texture(ui: &Ui, ed: &Editor, skin: CursorSkin) -> egui::TextureHandle {
     let image_id = ed.preview.scene.cursor_image_at(ed.source_at_playhead());
     let id = cursor_preview_id(ed, skin, image_id);
@@ -486,10 +461,11 @@ fn cursor_preview_texture(ui: &Ui, ed: &Editor, skin: CursorSkin) -> egui::Textu
     }
     let recorded = ed.rec.cursors.iter().find(|c| c.id == image_id);
     let image = crate::render::cursor_artwork(skin, recorded, Some(&ed.package.root)).0;
-    let pixels = egui::ColorImage::from_rgba_premultiplied(
-        [image.width as usize, image.height as usize],
-        &image.rgba,
-    );
+    let pixels = if skin == CursorSkin::System {
+        pointer_thumbnail(&image)
+    } else {
+        egui::ColorImage::from_rgba_premultiplied([image.width as usize, image.height as usize], &image.rgba)
+    };
     let texture = ui.ctx().load_texture(format!("cursor-preview-{skin:?}-{image_id}"), pixels, egui::TextureOptions::LINEAR);
     ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
     texture
@@ -505,7 +481,7 @@ fn cursor_style_picker(ui: &mut Ui, ed: &Editor, selected: &mut CursorSkin) {
             return;
         }
         let texture = cursor_preview_texture(ui, ed, skin);
-        let size = if skin == CursorSkin::Touch { 21. } else { 16. };
+        let size = if skin == CursorSkin::Touch { 21. } else { 18. };
         let [width, height] = texture.size();
         let scale = size / width.max(height).max(1) as f32;
         let rect = egui::Rect::from_center_size(center, vec2(width as f32 * scale, height as f32 * scale));
@@ -640,18 +616,17 @@ fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     panel::switch(ui, "Captions", &mut s.show, true);
     super::motion::settings(ui, ui.id().with("caption-settings"), s.show.then_some(s), 0., |ui, s| {
         slider(ui, "Text size", &mut s.size, 0.5..=2.0, "×");
-        if ed.rec.transcript.is_empty() {
+        if ed.rec.transcript.is_empty() && d.timeline.speech_tracks.is_empty() {
             if ed.rec.meta.mic.is_some() {
                 transcribe_controls(ui, ed);
             } else {
                 widgets::description(ui, "Record with the microphone to generate captions.");
             }
         } else {
-            let edit_id = ui.id().with("edit-captions");
-            let mut edit = ui.data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
-            if panel::toggle_row(ui, "Edit captions", &mut edit) {
-                ui.data_mut(|d| d.insert_temp(edit_id, edit));
+            if ui.add_enabled_ui(ed.voice.is_none() && ed.transcribing.is_none(), |ui| panel::action(ui, "Edit captions")).inner.clicked() {
+                ed.editing_captions = true;
             }
+            if !d.timeline.speech_tracks.is_empty() { return; }
             let confirm_id = ui.id().with("replace-captions");
             let confirm = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
             if ed.transcribing.is_some() {
@@ -665,52 +640,97 @@ fn captions(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
             } else if panel::action(ui, "Transcribe again").clicked() {
                 ui.data_mut(|d| d.insert_temp(confirm_id, true));
             }
-            super::motion::collapse(ui, edit_id, edit, |ui| caption_lines(ui, ed));
         }
     });
 }
 
 fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
-    widgets::description(ui, &format!("{} words · Click a line to edit", ed.rec.transcript.len()));
-    let lines = crate::engine::captions::lines(&ed.rec.transcript);
-    let mut edited = None;
-    for (i, line) in lines.iter().enumerate() {
-        let id = ui.id().with(("caption-line", i, line.start.to_bits()));
-        let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line.text());
-        ui.horizontal(|ui| {
-            widgets::small_label(ui, &widgets::fmt_time(line.start));
-            let r = widgets::with_role_leading(ui, theme::TypeRole::Body, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut buf)
-                    .desired_rows(1)
-                    .margin(egui::Margin::symmetric(theme::ROW_GAP as i8, theme::DETAIL_GAP as i8))
-                    .min_size(vec2(0., theme::CONTROL_H))
-                    .vertical_align(egui::Align::Center)
-                    .desired_width(f32::INFINITY)
-                    .font(theme::TypeRole::Body.font()))
-            });
-            if r.changed() {
-                ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+    use crate::engine::captions;
+    widgets::heading_text(ui, "Captions");
+    let scene = &ed.preview.scene;
+    let playback = scene.playback_captions();
+    let mut legacy = Vec::new();
+    if playback.is_none() {
+        for line in captions::lines(&ed.rec.transcript) {
+            let start = scene.map.to_playback_nearest(line.start);
+            let end = scene.map.to_playback_nearest(line.end);
+            if end > start {
+                legacy.push((line, start, end));
             }
-            if r.lost_focus() {
-                ui.data_mut(|d| d.remove::<String>(id));
-                let buf = buf.replace(['\r', '\n'], " ");
-                if buf != line.text() {
-                    edited = Some((line.clone(), buf));
-                }
-            }
-        });
-    }
-    if let Some((line, text)) = edited {
-        let mut words = ed.rec.transcript.clone();
-        crate::engine::captions::edit_line(&mut words, &line, &text);
-        match crate::project::write_json(&crate::transcribe::transcript_path(&ed.package), &words) {
-            Ok(()) => {
-                ed.rec.transcript = words;
-                ed.preview.set_project(&ed.project, &ed.rec);
-            }
-            Err(e) => ed.status = Some(format!("Couldn't save captions: {e:#}")),
         }
     }
+    let count = playback.map_or(legacy.len(), |rows| rows.len());
+    let unit = if count == 1 { "caption" } else { "captions" };
+    widgets::description(ui, &format!("{count} {unit} · Press Return for the next line"));
+    panel::divider(ui);
+    // Process Done before the rows so the focused draft commits on this frame.
+    let (done, body_height) = widgets::sticky_footer(ui, "caption-footer", |ui| {
+        widgets::primary_sized(ui, "Done", vec2(ui.available_width(), theme::CONTROL_H))
+    });
+    if done.clicked() {
+        ed.editing_captions = false;
+    }
+    let mut seek = None;
+    let mut edited = None;
+    let row_id = |i| egui::Id::new(("caption-row", &ed.package.root, i));
+    widgets::panel_scroll(ui, "caption-editor", body_height, false, pal(ui).inspector, |ui| {
+        for i in 0..count {
+            let (line, time, end) = if let Some(rows) = playback {
+                let line = &rows[i].line;
+                (line, line.start, line.end)
+            } else {
+                (&legacy[i].0, legacy[i].1, legacy[i].2)
+            };
+            let id = row_id(i);
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line.text());
+            ui.horizontal(|ui| {
+                if widgets::flat_button_quiet(ui, &widgets::fmt_time(time), None, false).clicked() { seek = Some(time); }
+                let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                let fast = text.split_whitespace().count() as f64 * 300. > end - time;
+                let reserve = if fast { 18. + ui.spacing().item_spacing.x } else { 0. };
+                let width = (ui.available_width() - reserve).max(1.);
+                let response = ui.add(egui::TextEdit::multiline(&mut text).id(id).desired_rows(1)
+                    .margin(egui::Margin::same(8)).desired_width(width).font(egui::FontId::proportional(15.)));
+                if fast {
+                    let (rect, warning) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
+                    widgets::Icon::TriangleExclamation.paint(ui, rect.center(), 16., pal(ui).accent_text);
+                    warning.on_hover_text("Fast reading pace: over 200 words per minute");
+                }
+                if response.gained_focus() {
+                    seek = Some(time);
+                    response.scroll_to_me(None);
+                }
+                if response.changed() { ui.data_mut(|d| d.insert_temp(id, text.clone())); }
+                if enter || response.lost_focus() || !ed.editing_captions {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if clean != line.text() { edited = Some((i, clean)); }
+                }
+                if enter {
+                    if i + 1 < count { ui.memory_mut(|m| m.request_focus(row_id(i + 1))); }
+                    else { response.surrender_focus(); }
+                }
+            });
+        }
+    });
+    if let Some((i, text)) = edited {
+        if let Some(rows) = playback {
+            let mut draft = ed.project.clone();
+            rows[i].replace(&mut draft.timeline, &text);
+            ed.commit(draft);
+        } else {
+            let mut words = ed.rec.transcript.clone();
+            captions::edit_line(&mut words, &legacy[i].0, &text);
+            match crate::project::write_json(&crate::transcribe::transcript_path(&ed.package), &words) {
+                Ok(()) => {
+                    ed.rec.transcript = words;
+                    ed.preview.set_project(&ed.project, &ed.rec);
+                }
+                Err(e) => ed.status = Some(format!("Couldn't save captions: {e:#}")),
+            }
+        }
+    }
+    if let Some(time) = seek && ed.voice.is_none() { ed.seek(time); }
 }
 
 /// Quiet status and the Transcribe button (or progress while running).
@@ -732,11 +752,11 @@ fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
     }
     if ed.speech.key_missing() {
         widgets::description(ui, "New audio requires a Mistral API key. Cached results work offline.");
-        if panel_action(ui, "Add API key") {
+        if panel::action(ui, "Add API key").clicked() {
             super::key_settings::request(ui.ctx());
         }
     }
-    if panel_action(ui, "Transcribe microphone") {
+    if panel::action(ui, "Transcribe microphone").clicked() {
         ed.start_transcription();
     }
 }
@@ -1002,21 +1022,16 @@ fn selection_timing(ui: &mut Ui, timing: &str) {
 fn slice_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     let Some(s) = d.timeline.slices.iter_mut().find(|s| s.id == id) else { return };
     section(ui, "Clip", |ui| {
-        row(ui, "Speed", |ui| {
-            widgets::combo_box(ui, "clip-speed", theme::PROPERTY_W, format!("{}×", s.speed)).show_ui(ui, |ui| {
-                for sp in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0] {
-                    widgets::selectable_value(ui, &mut s.speed, sp, &format!("{sp}×"));
-                }
-            });
-        });
+        panel::value_dropdown(ui, "Speed", "combo:clip-speed", &mut s.speed,
+            [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0], |speed| format!("{speed}×"));
     });
     divided_section(ui, "Volume", |ui| {
         volume(ui, "Microphone", &mut s.mic_volume, 2.);
         volume(ui, "System audio", &mut s.system_volume, 2.);
     });
     divided_section(ui, "Cursor", |ui| {
-        toggle_row(ui, "Hide cursor", &mut s.hide_cursor);
-        toggle_row(ui, "Raw cursor movement", &mut s.no_smoothing);
+        panel::toggle_row(ui, "Hide cursor", &mut s.hide_cursor);
+        panel::toggle_row(ui, "Raw cursor movement", &mut s.no_smoothing);
     });
     selection_timing(ui, &format!("Source {} – {}", widgets::fmt_time(s.start), widgets::fmt_time(s.end)));
 }

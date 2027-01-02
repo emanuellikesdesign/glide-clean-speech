@@ -9,15 +9,72 @@ pub(super) enum TextButtonKind {
     MenuIcon,
     IconText,
     Toggle,
+    /// A flat button in the warning color for an action that can't be undone.
+    Destructive,
 }
 
-fn allocate_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> (egui::Rect, Response) {
+pub fn dismiss(ui: &mut Ui, label: &str) -> Response {
+    let (rect, response, hot) = round_target(ui, label);
+    let ink = if hot { pal(ui).text } else { pal(ui).secondary };
+    for y in [-4., 4.] {
+        let delta = vec2(4., y);
+        ui.painter().line_segment([rect.center() - delta, rect.center() + delta], Stroke::new(1.5, ink));
+    }
+    response.on_hover_text(label)
+}
+
+/// Show or hide a secret. While it is hidden the button shows an eye; once it
+/// can be read, the same eye with a slash across it.
+pub fn reveal(ui: &mut Ui, shown: bool, label: &str) -> Response {
+    let (rect, response, hot) = round_target(ui, label);
+    let ink = if hot { pal(ui).text } else { pal(ui).secondary };
+    let c = rect.center();
+    // Two lids that meet at the corners.
+    for side in [-1., 1.] {
+        let lid = |x: f32, y: f32| pos2(c.x + x, c.y + side * y);
+        ui.painter().add(egui::Shape::CubicBezier(egui::epaint::CubicBezierShape {
+            points: [lid(-7., 0.), lid(-3.5, 6.5), lid(3.5, 6.5), lid(7., 0.)],
+            closed: false,
+            fill: Color32::TRANSPARENT,
+            stroke: egui::epaint::PathStroke::new(1.5, ink),
+        }));
+    }
+    if shown {
+        ui.painter().line_segment([c + vec2(-5.5, -5.), c + vec2(5.5, 5.)], Stroke::new(1.5, ink));
+    } else {
+        ui.painter().circle_filled(c, 2.25, ink);
+    }
+    response.on_hover_text(label)
+}
+
+/// A 20 pt round target: a quiet fill on hover, a ring on focus and a
+/// pointing-hand cursor.
+fn round_target(ui: &mut Ui, label: &str) -> (egui::Rect, Response, bool) {
+    let (rect, response) = allocate_button(ui, vec2(20., 20.), ui.is_enabled());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    let p = pal(ui);
+    let hot = response.hovered() || response.has_focus();
+    if hot {
+        ui.painter().circle_filled(rect.center(), 10., if response.is_pointer_button_down_on() { p.pressed } else { p.hover });
+    }
+    if response.has_focus() {
+        ui.painter().circle_stroke(rect.center(), 9., Stroke::new(1., p.accent_line));
+    }
+    (rect, response, hot)
+}
+
+// Font line boxes include space for descenders, even in all-caps labels.
+pub(super) fn label_top(center: f32, galley: &egui::Galley) -> f32 {
+    center - if galley.mesh_bounds.is_positive() { galley.mesh_bounds.center().y } else { galley.size().y / 2. }
+}
+
+pub(super) fn allocate_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> (egui::Rect, Response) {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     (rect, hand(response, enabled))
 }
 
-fn toolbar_fill(ui: &Ui, response: &Response, enabled: bool, selected: bool) -> Color32 {
+pub(super) fn toolbar_fill(ui: &Ui, response: &Response, enabled: bool, selected: bool) -> Color32 {
     let p = pal(ui);
     let selection = motion::toggle(ui, response.id.with("selection"), selected && enabled);
     let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
@@ -51,7 +108,7 @@ pub(super) fn text_button_leading(
     if kind != TextButtonKind::MenuControl {
         response.widget_info(|| match kind {
             TextButtonKind::Toggle => egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, selected, label),
-            TextButtonKind::IconText | TextButtonKind::Quiet | TextButtonKind::MenuIcon => {
+            TextButtonKind::IconText | TextButtonKind::Quiet | TextButtonKind::MenuIcon | TextButtonKind::Destructive => {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
             }
             TextButtonKind::MenuControl => unreachable!(),
@@ -61,13 +118,14 @@ pub(super) fn text_button_leading(
     let p = pal(ui);
     let menu = matches!(kind, TextButtonKind::Menu | TextButtonKind::MenuControl | TextButtonKind::MenuIcon);
     let leading_icon = matches!(kind, TextButtonKind::IconText | TextButtonKind::Toggle | TextButtonKind::MenuIcon);
+    let destructive = kind == TextButtonKind::Destructive;
     let selection = motion::toggle(ui, response.id.with("selection"), selected && enabled);
     let pressed = enabled && response.is_pointer_button_down_on();
     let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
     let resting_fill = if pressed {
-        p.pressed
+        if destructive { p.warning.gamma_multiply(0.26) } else { p.pressed }
     } else {
-        lerp_color(Color32::TRANSPARENT, p.hover, hover)
+        lerp_color(Color32::TRANSPARENT, if destructive { p.warning.gamma_multiply(0.14) } else { p.hover }, hover)
     };
     let selected_fill = if menu || kind == TextButtonKind::Toggle { p.pressed } else { theme::accent() };
     let fill = if enabled { lerp_color(resting_fill, selected_fill, selection) } else { Color32::TRANSPARENT };
@@ -81,6 +139,8 @@ pub(super) fn text_button_leading(
         p.secondary
     } else if !enabled {
         p.tertiary
+    } else if destructive {
+        p.warning
     } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
         lerp_color(p.secondary, p.text, hover)
     } else {
@@ -111,7 +171,7 @@ pub(super) fn text_button_leading(
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
-    let at = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
+    let at = egui::pos2(left, label_top(rect.center().y, &galley));
     ui.painter().galley(at, galley, color);
     let mut check = kind == TextButtonKind::Menu && selection > 0.0;
     if let Some(leading) = leading {
@@ -178,13 +238,9 @@ pub(in crate::app) fn tool_button_width(ui: &Ui, label: &str) -> f32 {
 /// Paint the shared icon-and-label content inside an existing button rect.
 pub(in crate::app) fn paint_tool_button(ui: &Ui, rect: egui::Rect, icon: Icon, label: &str, icon_tint: Option<Color32>, color: Color32) {
     icon.paint(ui, pos2(rect.left() + TOOL_ICON_SIZE, rect.center().y), TOOL_ICON_SIZE, icon_tint.unwrap_or(color));
-    ui.painter().text(
-        pos2(rect.left() + TOOL_LABEL_X, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        theme::TypeRole::Button.font(),
-        color,
-    );
+    let galley = ui.painter().layout_no_wrap(label.into(), theme::TypeRole::Button.font(), color);
+    let at = pos2(rect.left() + TOOL_LABEL_X, label_top(rect.center().y, &galley));
+    ui.painter().galley(at, galley, color);
 }
 
 /// The shared toolbar action: 30 pt high, 16 pt icon at 16 pt, label at 32 pt,
@@ -235,7 +291,7 @@ pub(in crate::app) fn tool_menu_button(ui: &mut Ui, label: &str, max_width: f32,
         ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
     }
     if let Some(galley) = galley && galley.size().x <= room + 0.01 {
-        ui.painter().galley(pos2(rect.left() + TOOL_MENU_LEFT, rect.center().y - galley.size().y / 2.0), galley, p.text);
+        ui.painter().galley(pos2(rect.left() + TOOL_MENU_LEFT, label_top(rect.center().y, &galley)), galley, p.text);
     }
     let chevron_size = TOOL_CHEVRON_SIZE.min(width);
     let chevron_pad = if width >= TOOL_MENU_MIN_WIDTH {
@@ -291,13 +347,34 @@ pub fn primary(ui: &mut Ui, text: &str) -> Response {
 }
 
 pub fn primary_sized(ui: &mut Ui, text: &str, size: egui::Vec2) -> Response {
-    ui.add(
-        egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, text, theme::ON_YELLOW))
-            .fill(theme::accent())
-            .stroke(Stroke::new(1., pal(ui).accent_line))
-            .corner_radius(CornerRadius::same(7))
-            .min_size(size),
-    )
+    centered_action(ui, text, size, true)
+}
+
+pub(in crate::app) fn centered_action(ui: &mut Ui, text: &str, size: egui::Vec2, primary: bool) -> Response {
+    let p = pal(ui);
+    let (role, ink, fill) = if primary {
+        (theme::TypeRole::PrimaryButton, theme::ON_YELLOW, theme::accent())
+    } else {
+        (theme::TypeRole::Button, p.text, p.control)
+    };
+    let mut job = theme::singleline_job(role, text, ink);
+    if size.x > 0. {
+        job.wrap = egui::text::TextWrapping::truncate_at_width((size.x - 12.).max(1.));
+    }
+    let galley = ui.painter().layout_job(job);
+    let width = if size.x > 0. { size.x } else { galley.size().x + 2. * theme::GROUP_GAP };
+    let (rect, response) = allocate_button(ui, vec2(width, size.y), ui.is_enabled());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    let border = if response.has_focus() { Stroke::new(2., p.text) }
+        else if primary { Stroke::new(1., p.accent_line) } else { Stroke::NONE };
+    ui.painter().rect(rect, 7, fill, border, egui::StrokeKind::Inside);
+    if response.hovered() {
+        let overlay = if response.is_pointer_button_down_on() { p.pressed } else { p.hover };
+        ui.painter().rect_filled(rect, 7, overlay);
+    }
+    let at = pos2(rect.center().x - galley.size().x / 2., label_top(rect.center().y, &galley));
+    ui.painter().galley(at, galley, ink);
+    response
 }
 
 pub(in crate::app) fn primary_tool_button_width(ui: &Ui, label: &str) -> f32 {
@@ -318,8 +395,9 @@ pub(in crate::app) fn primary_tool_button(ui: &mut Ui, label: &str) -> Response 
     };
     let border = if response.has_focus() { Stroke::new(2., pal(ui).text) } else { Stroke::new(1., pal(ui).accent_line) };
     ui.painter().rect(rect, 8, fill, border, egui::StrokeKind::Inside);
-    ui.painter().text(rect.left_center() + vec2(theme::GROUP_GAP, 0.), egui::Align2::LEFT_CENTER,
-        label, theme::TypeRole::PrimaryButton.font(), theme::ON_YELLOW);
+    let galley = ui.painter().layout_no_wrap(label.into(), theme::TypeRole::PrimaryButton.font(), theme::ON_YELLOW);
+    let at = pos2(rect.left() + theme::GROUP_GAP, label_top(rect.center().y, &galley));
+    ui.painter().galley(at, galley, theme::ON_YELLOW);
     hand(response, ui.is_enabled())
 }
 

@@ -18,8 +18,47 @@ pub struct Line {
 
 impl Line {
     pub fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")
+        self.words.iter().map(|w| w.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
     }
+}
+
+/// A line keeps its original boundaries while the editor changes the wording.
+pub struct PlaybackLine {
+    pub line: Line,
+    keys: Vec<String>,
+}
+
+impl PlaybackLine {
+    pub fn replace(&self, timeline: &mut crate::project::model::Timeline, text: &str) {
+        let words: Vec<_> = text.split_whitespace().collect();
+        let count = self.keys.len();
+        for (i, key) in self.keys.iter().enumerate() {
+            let from = (i * words.len()).div_ceil(count);
+            let to = ((i + 1) * words.len()).div_ceil(count);
+            timeline.caption_edits.insert(key.clone(), words[from..to].join(" "));
+        }
+    }
+}
+
+pub fn playback_lines(tl: &crate::project::model::Timeline, map: &super::timemap::TimeMap) -> Vec<PlaybackLine> {
+    let mut words = Vec::new();
+    for track in &tl.speech_tracks {
+        for word in super::cleanup::transcript::visible(tl, track, map) {
+            if word.removed.is_some() || word.text.trim().is_empty() { continue; }
+            let key = format!("{:?}:{}:{}:{}", track.voice_id, track.file, word.source_start, word.text);
+            words.push((Word { text: word.text.into(), start: word.start, end: word.end }, key));
+        }
+    }
+    words.sort_by(|a,b| a.0.start.total_cmp(&b.0.start));
+    let (words, keys): (Vec<_>, Vec<_>) = words.into_iter().unzip();
+    let mut keys = keys.into_iter();
+    lines(&words).into_iter().map(|mut line| {
+        let keys: Vec<_> = keys.by_ref().take(line.words.len()).collect();
+        for (word, key) in line.words.iter_mut().zip(&keys) {
+            if let Some(text) = tl.caption_edits.get(key) { word.text.clone_from(text); }
+        }
+        PlaybackLine { line, keys }
+    }).collect()
 }
 
 pub fn lines(words: &[Word]) -> Vec<Line> {

@@ -1,4 +1,5 @@
 use super::*;
+use super::script::{BADGE_TEXT, PACE_BADGE, PAUSE_BADGE};
 
 #[test]
 fn area_inputs_respect_the_display_and_recording_minimum() {
@@ -667,9 +668,13 @@ fn back_and_title_keep_their_actions() {
         "the open menu should not also show its tooltip");
     let (out, _) = render(vec![egui::Event::PointerMoved(egui::pos2(790.0, 590.0))]);
     let title = text_shapes(&out).into_iter().find(|t| t.0 == "Product tour").unwrap();
+    let center_y = out.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.galley.text() == "Product tour" => Some(t.visual_bounding_rect().center().y),
+        _ => None,
+    }).unwrap();
     let width = title.2.x + 40.0;
     let rect = egui::Rect::from_center_size(
-        egui::pos2(title.1.x - 12.0 + width / 2.0, title.1.y + title.2.y / 2.0),
+        egui::pos2(title.1.x - 12.0 + width / 2.0, center_y),
         vec2(width, theme::TOOLBAR_BUTTON),
     );
     let open = out.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1019,4 +1024,421 @@ fn window_is_found_again_after_its_id_changes() {
     dev.windows.clear();
     assert!(!s.resolve_window(&dev));
     assert_eq!(s.window, Some(7));
+}
+
+
+fn script_frame(ctx: &egui::Context, tp: &mut TeleprompterSettings, events: Vec<egui::Event>) -> (egui::FullOutput, Action) {
+    let mut action = Action::None;
+    let out = crate::app::test_frame(ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 1200.))),
+        events,
+        ..Default::default()
+    }, |ui| action = script_settings(ui, tp));
+    (out, action)
+}
+
+/// Pills drawn over markup: their fill and the label inside each.
+fn pills(output: &egui::FullOutput) -> Vec<(Color32, egui::Rect, String)> {
+    let labels = text_shapes(output);
+    output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == PAUSE_BADGE || r.fill == PACE_BADGE => {
+            let center = r.rect.center();
+            let label = labels.iter().find(|(_, pos, size, ..)| *pos + *size / 2.0 == center).map(|(t, ..)| t.clone());
+            Some((r.fill, r.rect, label?))
+        }
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn script_markup_shows_as_badges_over_hidden_text() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let script = "It's one payment. [pause 2] No subscription.\n[slow] And every update [fast] is included. [/fast] [/slow] [unknown]";
+    let mut tp = TeleprompterSettings { script: script.into(), ..Default::default() };
+    let before = tp.clone();
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    assert_eq!(tp, before, "drawing the field changed the script");
+
+    let pills = pills(&out);
+    let labels: Vec<&str> = pills.iter().map(|p| p.2.as_str()).collect();
+    assert_eq!(labels, ["PAUSE 2", "SLOW", "FAST", "END", "END"]);
+    for (pill, fill) in pills.iter().zip([PAUSE_BADGE, PACE_BADGE, PACE_BADGE, PACE_BADGE, PACE_BADGE]) {
+        assert_eq!(pill.0, fill, "{}", pill.2);
+    }
+    // The first line holds the pause; the passage's badges follow below it.
+    assert_eq!(pills[0].1.top(), pills[0].1.bottom() - pills[0].1.height());
+    assert!(pills[1].1.top() > pills[0].1.bottom(), "the field wraps after the first line");
+    assert!(pills[2].1.left() > pills[1].1.right() && pills[2].1.top() == pills[1].1.top());
+    assert_eq!(pills[3].1.top(), pills[4].1.top());
+    assert!(pills[3].1.left() < pills[4].1.left());
+    // Each badge is on a line of the script, never below the field.
+}
+
+#[test]
+fn a_badge_shows_its_markup_while_it_is_edited() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let mut tp = TeleprompterSettings { script: "Before [pause 2] after".into(), ..Default::default() };
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    let pill = pills(&out)[0].1;
+    let inside = egui::pos2(pill.left() + 6.0, pill.center().y);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: inside, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+    };
+    script_frame(&ctx, &mut tp, vec![egui::Event::PointerMoved(inside), button(true)]);
+    let (out, _) = script_frame(&ctx, &mut tp, vec![button(false)]);
+    assert!(pills(&out).is_empty(), "the badge stayed over its markup");
+    let raw = text_shapes(&out).into_iter().find(|(t, ..)| t == "Before [pause 2] after").expect("raw script");
+    assert!(raw.2.x > pill.width(), "the markup is drawn again");
+
+    // Moving the cursor out of the badge brings it back.
+    let (_, _) = script_frame(&ctx, &mut tp, vec![egui::Event::Key {
+        key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    // The badge follows the cursor a frame later.
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    assert_eq!(pills(&out).len(), 1, "the badge didn't come back");
+    assert_eq!(tp.script, "Before [pause 2] after");
+}
+
+#[test]
+fn badge_labels_stay_readable_on_their_fills() {
+    fn luminance(c: Color32) -> f32 {
+        let linear = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+    }
+    for fill in [PAUSE_BADGE, PACE_BADGE] {
+        let (a, b) = (luminance(BADGE_TEXT), luminance(fill));
+        let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(contrast >= 4.5, "{fill:?} contrast {contrast}");
+    }
+}
+
+#[test]
+fn estimate_follows_words_speed_and_pauses() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    // Four words take 1.6 s at 150 words a minute (0.8 s at 300), plus the pause.
+    for (wpm, expected) in [(150.0, "4 words · about 6s at 150 words a minute · 1 pause"), (300.0, "4 words · about 5s at 300 words a minute · 1 pause")] {
+        let mut tp = TeleprompterSettings { script: "one two three [pause 4] four".into(), wpm, ..Default::default() };
+        let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+        assert!(text_shapes(&out).iter().any(|(t, ..)| t.replace('\n', " ") == expected), "{expected}: {:?}", text_shapes(&out).iter().filter(|(t, ..)| t.contains("words")).map(|(t, ..)| t.clone()).collect::<Vec<_>>());
+    }
+    let mut tp = TeleprompterSettings { script: "one two".into(), ..Default::default() };
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    assert!(text_shapes(&out).iter().any(|(t, ..)| t.replace('\n', " ") == "2 words · about 1s at 150 words a minute"));
+    let (out, _) = script_frame(&ctx, &mut TeleprompterSettings::default(), vec![]);
+    assert!(!text_shapes(&out).iter().any(|(t, ..)| t.contains("words ·")));
+}
+
+#[test]
+fn scrolling_comes_right_after_the_script_and_position_last() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    let mut tp = TeleprompterSettings::default();
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    let y = |label: &str| text_shapes(&out).iter().find(|(t, ..)| t == label).unwrap_or_else(|| panic!("missing {label}")).1.y;
+    for (above, below) in [
+        ("Teleprompter", "Show teleprompter preview"),
+        ("Show teleprompter preview", "Floating window"),
+        ("Floating window", "Text size"),
+        ("Text size", "Opacity"),
+        ("Opacity", "Blur"),
+        ("Blur", "Script"),
+        ("Script", "Scrolling"),
+        ("Scrolling", "Trigger"),
+        ("Trigger", "Speed"),
+        ("Speed", "Position"),
+    ] {
+        assert!(y(above) < y(below), "{above} comes before {below}");
+    }
+}
+
+#[test]
+fn blur_is_saved_with_the_other_teleprompter_settings() {
+    let mut tp = TeleprompterSettings::default();
+    assert_eq!(tp.blur, 0.0, "blur is off until it is asked for");
+    let saved = serde_json::to_string(&tp).unwrap();
+    assert!(saved.contains("\"blur\":0.0"), "{saved}");
+    tp.blur = 24.0;
+    assert_eq!(serde_json::from_str::<TeleprompterSettings>(&serde_json::to_string(&tp).unwrap()).unwrap(), tp);
+    // Settings saved before blur existed still load.
+    let old = serde_json::to_string(&Settings::default()).unwrap().replace("\"blur\":0.0,", "");
+    let loaded: Settings = serde_json::from_str(&old).unwrap();
+    assert_eq!(loaded.teleprompter.blur, 0.0);
+    assert!(serde_json::from_str::<TeleprompterSettings>("{}").is_ok());
+}
+
+#[test]
+fn focus_editor_covers_the_canvas_and_keeps_the_script() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let modal = egui::Id::new("script-focus-editor");
+    let show_panel = std::cell::Cell::new(true);
+    let mut render = |tp: &mut TeleprompterSettings, events: Vec<egui::Event>| {
+        let mut action = Action::None;
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 760.))),
+            events,
+            ..Default::default()
+        }, |ui| {
+            if show_panel.get() {
+                action = script_settings(ui, tp);
+            } else {
+                ui.label("Something else");
+            }
+        });
+        (out, action)
+    };
+    let mut tp = TeleprompterSettings { script: "One [pause 2] two".into(), ..Default::default() };
+    let (out, _) = render(&mut tp, vec![]);
+    let center = |out: &egui::FullOutput, label: &str| {
+        text_shapes(out).iter().find(|(t, ..)| t == label).map_or_else(|| panic!("missing {label}"), |(_, pos, size, ..)| *pos + *size / 2.0)
+    };
+    let click = |tp: &mut TeleprompterSettings, pos: egui::Pos2, render: &mut dyn FnMut(&mut TeleprompterSettings, Vec<egui::Event>) -> (egui::FullOutput, Action)| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        render(tp, vec![egui::Event::PointerMoved(pos), button(true)]);
+        render(tp, vec![button(false)])
+    };
+    assert!(ctx.memory(|m| m.area_rect(modal)).is_none());
+    let (_, _) = click(&mut tp, center(&out, "Focus"), &mut render);
+    // It settles over the canvas in its second frame (areas place themselves by their last size).
+    let (out, _) = render(&mut tp, vec![]);
+    let rect = ctx.memory(|m| m.area_rect(modal)).expect("the focused editor didn't open");
+    // It covers the canvas, with nothing else to click.
+    let content = ctx.content_rect();
+    assert!(rect.width() >= content.width() - 200.0 && rect.height() >= content.height() - 60.0, "{rect:?} vs {content:?}");
+    // Centered, with its own margins.
+    assert!((rect.center().x - content.center().x).abs() < 1.0 && (rect.center().y - content.center().y).abs() < 1.0, "{rect:?} vs {content:?}");
+    let labels: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t.replace('\n', " ")).collect();
+    for label in ["Done", "Script", "2 words · about 3s at 150 words a minute · 1 pause", "Reading speed", "150 wpm"] {
+        assert!(labels.iter().any(|l| l == label), "missing {label}: {labels:?}");
+    }
+    assert!(labels.iter().any(|l| l.starts_with("Markup: [pause 2]")));
+    // One badge in the panel's field behind the editor, one in the large editor.
+    let mut widths: Vec<f32> = pills(&out).iter().map(|p| (p.2.as_str(), p.1.height())).filter(|(l, _)| *l == "PAUSE 2").map(|(_, h)| h).collect();
+    widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(widths.len(), 2);
+    assert!(widths[1] > widths[0] * 1.3, "{widths:?}");
+
+    // Typing goes straight into the large editor.
+    let (_, action) = render(&mut tp, vec![egui::Event::Text("a".into())]);
+    assert_eq!(tp.script, "One [pause 2] twoa", "typing went elsewhere: {}", tp.script);
+    assert!(matches!(action, Action::SaveSettings), "the changed script wasn't saved");
+
+    // Enter adds a line to the script instead of pressing Done.
+    let (out, _) = render(&mut tp, vec![egui::Event::Key {
+        key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    assert_eq!(tp.script, "One [pause 2] twoa\n", "Enter didn't stay in the editor: {}", tp.script);
+    assert!(text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "Enter closed the focused editor");
+
+    // Esc returns to the editor and keeps the script.
+    render(&mut tp, vec![egui::Event::Key {
+        key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    let (out, _) = render(&mut tp, vec![]);
+    assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "Esc didn't close the editor");
+    assert_eq!(tp.script, "One [pause 2] twoa\n");
+
+    // Done closes it too.
+    let (out, _) = render(&mut tp, vec![]);
+    click(&mut tp, center(&out, "Focus"), &mut render);
+    assert!(text_shapes(&render(&mut tp, vec![]).0).iter().any(|(t, ..)| t == "Done"));
+    let (out, _) = render(&mut tp, vec![]);
+    click(&mut tp, center(&out, "Done"), &mut render);
+    assert!(!text_shapes(&render(&mut tp, vec![]).0).iter().any(|(t, ..)| t == "Done"));
+
+    // An editor left open doesn't come back over a view that hid the panel.
+    let (out, _) = render(&mut tp, vec![]);
+    click(&mut tp, center(&out, "Focus"), &mut render);
+    assert!(text_shapes(&render(&mut tp, vec![]).0).iter().any(|(t, ..)| t == "Done"));
+    show_panel.set(false);
+    render(&mut tp, vec![]);
+    show_panel.set(true);
+    let (out, _) = render(&mut tp, vec![]);
+    assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "the editor reopened by itself");
+    assert_eq!(tp.script, "One [pause 2] twoa\n");
+}
+
+/// Recording setup with the Area source, on this Mac's main display.
+fn area_setup(ctx: &egui::Context, settings: &mut Settings, events: Vec<egui::Event>) -> egui::FullOutput {
+    crate::app::test_frame(ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 900.))),
+        events,
+        ..Default::default()
+    }, |ui| {
+        assert!(matches!(record_settings(ui, settings, &mut Devices::default(), None), Action::None));
+    })
+}
+
+fn area_settings(source: SourceKind, area: [f64; 4]) -> Settings {
+    Settings { source, area, ..Default::default() }
+}
+
+#[test]
+fn area_dimensions_are_a_box_model_of_the_display() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    let (_, _, _, width, height) = crate::app::macos::display_frame(0);
+    let header = format!("Display · {} × {}", width.round() as u64, height.round() as u64);
+
+    let out = area_setup(&ctx, &mut area_settings(SourceKind::Area, [200., 150., 1280., 720.]), vec![]);
+    let texts: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t).collect();
+    for label in ["Area", header.as_str(), "200 pt", "150 pt", "1280", "720", "×", "1280×720", "1920×1080", "1080×1080",
+        "Drag or type to set position and size in points."] {
+        assert!(texts.iter().any(|t| t == label), "missing {label}: {texts:?}");
+    }
+    assert!(!texts.iter().any(|t| t.starts_with("Dimensions")), "the old summary is still shown: {texts:?}");
+    // The display is the pad, and the area is the quieter rectangle inside it.
+    let p = theme::palette(false);
+    let pad = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == p.field && (r.rect.height() - crate::app::widgets::PAD_HEIGHT).abs() < 0.1 => Some(r.rect),
+        _ => None,
+    }).expect("the display pad");
+    let kept = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == p.inspector && pad.contains_rect(r.rect) => Some(r.rect),
+        _ => None,
+    }).expect("the area in the pad");
+    assert!(kept.width() >= 120.0 && kept.height() >= 72.0, "the area is too small to read: {kept:?}");
+    let center = |label: &str| text_shapes(&out).iter().find(|(t, ..)| t == label).map_or_else(|| panic!("missing {label}"), |(_, pos, size, ..)| *pos + *size / 2.0);
+    let (width_at, height_at) = (center("1280"), center("720"));
+    assert!(kept.contains(width_at) && kept.contains(height_at), "the size fields left the area");
+    assert!(width_at.x < height_at.x && (width_at.y - height_at.y).abs() < 0.01);
+
+    // Only the Area source has it.
+    let out = area_setup(&ctx, &mut area_settings(SourceKind::Display, [200., 150., 1280., 720.]), vec![]);
+    let texts: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t).collect();
+    assert!(!texts.iter().any(|t| t == &header || t == "200 pt" || t == "1280×720"), "the Area editor shows for another source: {texts:?}");
+}
+
+#[test]
+fn area_dimensions_move_and_resize_the_area_in_points() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let (_, _, _, width, height) = crate::app::macos::display_frame(0);
+    let mut s = area_settings(SourceKind::Area, [200., 150., 1280., 720.]);
+    let field = |out: &egui::FullOutput, label: &str| {
+        let texts = text_shapes(out);
+        texts.iter().find(|(t, ..)| t == label).map_or_else(|| panic!("missing {label}: {texts:?}"), |(_, pos, size, ..)| *pos + *size / 2.0)
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+    };
+    let drag = |s: &mut Settings, label: &str, by: egui::Vec2| {
+        let pos = field(&area_setup(&ctx, s, vec![]), label);
+        area_setup(&ctx, s, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        let to = pos + by;
+        area_setup(&ctx, s, vec![egui::Event::PointerMoved(to)]);
+        area_setup(&ctx, s, vec![button(to, false)]);
+    };
+    let type_into = |s: &mut Settings, label: &str, text: &str| {
+        let pos = field(&area_setup(&ctx, s, vec![]), label);
+        area_setup(&ctx, s, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        area_setup(&ctx, s, vec![button(pos, false)]);
+        area_setup(&ctx, s, vec![egui::Event::Text(text.into())]);
+        area_setup(&ctx, s, vec![egui::Event::Key {
+            key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+        }]);
+        area_setup(&ctx, s, vec![]);
+    };
+
+    // The corner numbers place the area. Dragging right adds, as does dragging up.
+    drag(&mut s, "200 pt", vec2(20., 0.));
+    assert_eq!(s.area, [220., 150., 1280., 720.]);
+    drag(&mut s, "150 pt", vec2(0., 30.));
+    assert_eq!(s.area, [220., 120., 1280., 720.]);
+
+    // The middle numbers set its size, in points.
+    type_into(&mut s, "1280", "640");
+    assert_eq!(s.area, [220., 120., 640., 720.]);
+    type_into(&mut s, "720", "400");
+    assert_eq!(s.area, [220., 120., 640., 400.]);
+
+    // The area stays on the display.
+    drag(&mut s, "220 pt", vec2(100_000., 0.));
+    assert_eq!(s.area[0], width - 640., "the left edge went past the display");
+    assert_eq!(s.area[1], 120.);
+    let too_wide = format!("{}", width + 500.0);
+    type_into(&mut s, "640", &too_wide);
+    assert_eq!(s.area[2], width, "the width is capped by the display");
+    type_into(&mut s, "400", "2");
+    assert_eq!(s.area[3], 8., "a recording needs 8 points");
+
+    // A preset sets the size and keeps the area on the display.
+    let preset = [(1280., 720.), (1920., 1080.), (1080., 1080.)].into_iter()
+        .find(|(w, h)| *w <= width && *h <= height).expect("no preset fits this display");
+    s.area = [width - 100., height - 100., 400., 300.];
+    let out = area_setup(&ctx, &mut s, vec![]);
+    let label = format!("{}×{}", preset.0 as u64, preset.1 as u64);
+    let pos = field(&out, &label);
+    area_setup(&ctx, &mut s, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+    area_setup(&ctx, &mut s, vec![button(pos, false)]);
+    assert_eq!(s.area, [width - preset.0, height - preset.1, preset.0, preset.1]);
+}
+
+#[test]
+#[ignore = "writes the Area box model images using Metal"]
+fn area_dimensions_crops() {
+    use crate::render::Gpu;
+    let gpu = Gpu::headless().unwrap();
+    std::fs::create_dir_all(".artifacts").unwrap();
+    let (_, _, _, width, height) = crate::app::macos::display_frame(0);
+    for dark in [false, true] {
+        for (state, area) in [
+            ("default", [(width * 0.1).round(), (height * 0.1).round(), 1280., 720.]),
+            ("small", [(width * 0.55).round(), (height * 0.5).round(), 400., 300.]),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            theme::apply(&ctx);
+            ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            crate::app::disable_animations(&ctx);
+            let mut s = area_settings(SourceKind::Area, area);
+            let (w, h) = (340., 640.);
+            let mut renderer = egui_wgpu::Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm, Default::default());
+            let mut last = None;
+            for i in 0..3 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                    time: Some(i as f64 * 0.1),
+                    system_theme: Some(if dark { egui::Theme::Dark } else { egui::Theme::Light }),
+                    ..Default::default()
+                };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+                let mut out = ctx.run_ui(input, |ui| {
+                    let p = theme::pal(ui);
+                    ui.painter().rect_filled(ui.max_rect(), 0, p.sidebar);
+                    egui::Frame::NONE.inner_margin(egui::Margin { left: 21, right: 20, top: 20, bottom: 0 }).show(ui, |ui| {
+                        let _ = record_settings(ui, &mut s, &mut Devices::default(), None);
+                    });
+                });
+                for (id, deltas) in &out.textures_delta.set {
+                    for d in deltas { renderer.update_texture(&gpu.device, &gpu.queue, *id, d); }
+                }
+                out.textures_delta.clear();
+                last = Some(out);
+            }
+            let path = format!(".artifacts/area-{state}-{}.png", if dark { "dark" } else { "light" });
+            crate::app::snapshot::save_frame(&gpu, &mut renderer, &ctx, last.unwrap(), (w, h), dark, path.as_ref()).unwrap();
+        }
+    }
 }

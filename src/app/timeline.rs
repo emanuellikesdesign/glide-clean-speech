@@ -1,5 +1,5 @@
 //! Timeline: ruler, clip track (slices), zoom track, mask track and camera
-//! layout track.
+//! layout track. The clip track shows the recording's waveform.
 //! Everything is drawn in playback time; edits are stored in source time.
 
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -10,6 +10,9 @@ use super::icons::Icon;
 use super::motion::{self, Flip};
 use super::rail;
 use super::theme::{self, pal};
+use crate::capture::mixer::RATE;
+use crate::engine::timemap::Link;
+use crate::media::Peaks;
 use crate::project::model::{LayoutKind, Mask, MaskKind, Zoom, ZoomMode};
 
 const LABEL_H: f32 = theme::CAPTION_LINE_H;
@@ -31,6 +34,15 @@ const RADIUS: u8 = 3;
 const WARN_H: f32 = 20.0;
 const SPEECH_H: f32 = TRACK_H;
 const HANDLE_HALF_W: f32 = 7.0;
+/// Clip blocks narrower than this show no waveform: a few bars say nothing.
+const WAVE_MIN_W: f32 = 32.0;
+/// A clip block that shows a waveform keeps its label to this band at the
+/// top; the waveform has the rest.
+const LABEL_BAND: f32 = 20.0;
+/// Room between a clip block's edges and its waveform.
+const WAVE_INSET: f32 = 3.0;
+/// Where a block's label starts, clear of the trim handles on its edges.
+const LABEL_INSET: f32 = 10.0;
 
 pub(super) const MASK_ICON: Icon = Icon::EyeSlash;
 pub(super) const CAMERA_ICON: Icon = rail::icon(Some(Tab::Camera));
@@ -135,7 +147,7 @@ impl Rows {
                 amount("layout", ed.rec.meta.camera.is_some() && !tl.layouts.is_empty()),
             ],
             warnings: if warnings(ed).is_empty() { 0. } else { WARN_H + GAP },
-            speech: amount("speech", !tl.speech.is_empty()),
+            speech: amount("speech", !tl.speech.is_empty() || tl.speech_tracks.iter().any(|t| !t.phrases.is_empty())),
             voice: amount("voice", !tl.voiceovers.is_empty()),
         }
     }
@@ -324,7 +336,8 @@ impl Blocks {
         Self { known: (previous_root == root).then_some(previous), root, list, origin, current: BTreeMap::new(), split: None, rows: None }
     }
 
-    fn paint(&mut self, ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&mut self, ui: &Ui, r: Rect, kind: Selection, selected: bool, disabled: bool, label: &str, wave: Option<Wave>) {
         let id = block_key(&self.root, kind);
         let mut r = r;
         if let (Some((left, right, gap)), Selection::Slice(slice)) = (self.split, kind) {
@@ -346,19 +359,19 @@ impl Blocks {
         let Some(colors) = colors(kind, ui.visuals().dark_mode) else { return };
         let r = fold(r, amount);
         if !r.is_positive() || (reveal == 1. && !ui.is_rect_visible(r)) { return; }
-        paint_block(ui, r, colors, selected, disabled, label, amount);
+        paint_block(ui, r, colors, selected, disabled, label, amount, wave);
     }
 
-    fn handles(&self, ui: &Ui, hovered: Option<Selection>) -> Option<(Rect, f32)> {
-        let key = self.list.with(("hovered-segment", &self.root));
+    /// The trim handles to paint, each with how far it has grown. A block
+    /// eases its own pair in and out, so moving from one block to another
+    /// folds one pair away while the next grows instead of jumping.
+    fn handles(&self, ui: &Ui, hovered: Option<Selection>) -> Vec<(Selection, Rect, f32)> {
         let hovered = hovered.filter(|s| !matches!(s, Selection::VoiceOver(_) | Selection::None));
-        let kind = ui.data_mut(|d| {
-            if let Some(s) = hovered { d.insert_temp(key, s); }
-            d.get_temp::<Selection>(key)
-        });
-        let amount = motion::value(ui, key, if hovered.is_some() { 1. } else { 0. });
-        let rect = self.current.get(&kind?)?.rect.translate(self.origin.to_vec2());
-        (amount > 0.).then_some((rect, amount))
+        self.current.iter().filter_map(|(kind, painted)| {
+            let target = hovered == Some(*kind);
+            let amount = motion::unfold(ui, block_key(&self.root, *kind).with("handles"), target);
+            (amount > 0.).then(|| (*kind, painted.rect.translate(self.origin.to_vec2()), amount))
+        }).collect()
     }
 
     /// Fold away the blocks that left the timeline since the previous frame.
@@ -376,11 +389,11 @@ impl Blocks {
                 {
                     if reveal < 1. {
                         let face = Flip::begin(ui);
-                        paint_block(ui, r, colors, false, old.disabled, &old.label, 1.);
+                        paint_block(ui, r, colors, false, old.disabled, &old.label, 1., None);
                         let row = Rect::from_min_size(pos2(ui.clip_rect().left(), self.origin.y + top), vec2(ui.clip_rect().width(), TRACK_H));
                         face.finish(ui, row, reveal);
                     } else {
-                        paint_block(ui, fold(r, amount), colors, false, old.disabled, &old.label, amount);
+                        paint_block(ui, fold(r, amount), colors, false, old.disabled, &old.label, amount, None);
                     }
                 }
                 self.current.insert(old.kind, old);
@@ -391,13 +404,73 @@ impl Blocks {
     }
 }
 
-fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected: bool, disabled: bool, label: &str, amount: f32) {
+/// A clip block's waveform: the recording's peaks under the block, read
+/// through the slice's own timing and speed.
+#[derive(Clone, Copy)]
+struct Wave<'a> {
+    peaks: &'a Peaks,
+    link: Link,
+    /// Timeline x of playback time zero and points per playback millisecond.
+    origin: f32,
+    px_per_ms: f32,
+}
+
+impl Wave<'_> {
+    /// The quietest and loudest sample heard in the point-wide column at `x`.
+    fn column(&self, x: f32) -> [f32; 2] {
+        wave_column(self.peaks, self.link, self.origin, self.px_per_ms, x)
+    }
+}
+
+/// What the recording sounds like at timeline column `x`: the range of
+/// samples played during that point, which the slice's speed makes longer
+/// or shorter than a point's worth of playback.
+fn wave_column(peaks: &Peaks, link: Link, origin: f32, px_per_ms: f32, x: f32) -> [f32; 2] {
+    let source_ms = |x: f32| link.src_start + ((x - origin) as f64 / px_per_ms as f64 - link.pb_start) * link.speed;
+    let per_ms = RATE / 1000.0;
+    let from = (source_ms(x) * per_ms).max(0.0) as usize;
+    let to = ((source_ms(x + 1.0) * per_ms).ceil() as usize).max(from + 1);
+    peaks.range(from, to)
+}
+
+/// One bar per point, from the loudest to the quietest sample heard there.
+/// The recording's loudest sample fills the block's height (a quiet
+/// recording is amplified at most 8x), so the shape is always readable.
+fn paint_wave(painter: &egui::Painter, r: Rect, wave: Wave, color: Color32, pixel: f32) {
+    let band = Rect::from_min_max(pos2(r.left(), r.top() + LABEL_BAND), pos2(r.right(), r.bottom() - WAVE_INSET));
+    let gain = 1. / wave.peaks.peak().clamp(0.125, 1.0);
+    let (middle, half) = (band.center().y, band.height() / 2. * gain);
+    let clip = painter.clip_rect();
+    let mut mesh = egui::Mesh::default();
+    let end = r.right().min(clip.right()) - 1.;
+    let mut x = (r.left().max(clip.left()) + 1.).ceil();
+    while x + 1.0 <= end {
+        let [low, high] = wave.column(x);
+        if high.abs().max(low.abs()) >= crate::export::audio::SILENT_PEAK {
+            let top = middle - high * half;
+            let bottom = (middle - low * half).max(top + pixel);
+            mesh.add_colored_rect(Rect::from_min_max(pos2(x, top), pos2(x + 1.0, bottom)), color);
+        }
+        x += 1.0;
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected: bool, disabled: bool, label: &str, amount: f32, wave: Option<Wave>) {
     let p = pal(ui);
     let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     let mut painter = ui.painter().clone();
     painter.multiply_opacity(amount);
     let background = if disabled { p.control } else { rgb(fill) };
     painter.rect_filled(r, RADIUS, background);
+    if let Some(wave) = wave {
+        // Keep the waveform quieter than the label.
+        let tint = theme::blend(background, rgb(stripe).gamma_multiply(0.55));
+        paint_wave(&painter, r, wave, tint, 1. / ui.ctx().pixels_per_point());
+    }
     if selected {
         painter.rect_stroke(r, RADIUS, Stroke::new(2., p.accent_line), egui::StrokeKind::Inside);
     }
@@ -406,14 +479,15 @@ fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected:
     let mut visible = r;
     visible.min.x = visible.left().max(ui.clip_rect().left());
     visible.max.x = visible.right().min(ui.clip_rect().right());
-    if visible.width() >= 18. {
-        let bar = Rect::from_center_size(visible.left_center() + vec2(10., 0.), vec2(3., (r.height()-4.).clamp(1.,16.)));
-        painter.rect_filled(bar, 1.5, if disabled { p.tertiary } else { rgb(stripe) });
-    }
+    // Over a waveform the label sits in the band at the top.
+    let label_y = if wave.is_some() { r.top() + LABEL_BAND / 2. } else { r.center().y };
     if visible.width() >= 44. && r.height() >= theme::CAPTION_LINE_H {
         let clip = visible.shrink2(vec2(5., 0.));
-        let text = painter.with_clip_rect(clip).text(visible.left_center() + vec2(24., 0.),
-            egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.), if disabled { p.secondary } else { rgb(ink) });
+        let ink = if disabled { p.secondary } else { rgb(ink) };
+        let galley = painter.layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.), ink);
+        let at = pos2(visible.left() + LABEL_INSET, label_y - galley.size().y / 2.);
+        let text = Rect::from_min_size(at, galley.size());
+        painter.with_clip_rect(clip).galley(at, galley, ink);
         if text.right() > clip.right() {
             let mut fade = clip.shrink2(vec2(0., 2.));
             fade.min.x = fade.right() - ((fade.right() - text.left()) * 0.6).min(16.);
@@ -544,6 +618,7 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             apply_drag(ed, d, pos.x, pb_of(pos.x), px_per_ms);
         }
         let mut map = ed.preview.scene.map.clone();
+        let waveform: Option<std::sync::Arc<Peaks>> = ed.waveform.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // Leave space for the trimmed head until release, across all tracks.
         // Extending into a gap instead pushes the later material to the right.
         if let Some(Drag::SliceEdge { id, left: true, edge, .. }) = drag {
@@ -560,11 +635,8 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         // Ruler.
         let ruler = Rect::from_min_size(rect.min, vec2(width, RULER_H));
         let tl = &ed.project.timeline;
-        let mut marks: Vec<_> = tl.speech.iter().enumerate().map(|(i,m)|
-            (i, m, x_of(m.playback(tl, &map)))
-        ).collect();
-        marks.sort_by(|a,b| a.2.total_cmp(&b.2));
-        let positions: Vec<_> = marks.iter().map(|m| m.2).collect();
+        let marks = super::speech::fillers(tl, &ed.speech, &map);
+        let positions: Vec<_> = marks.iter().map(|m| x_of(m.at)).collect();
         let mut speech_hint = None;
         let mut cuts = Vec::new();
         let mut restore = None;
@@ -572,8 +644,10 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         for pair in map.links.windows(2) {
             let x = x_of(pair[1].pb_start);
             // Speech cuts have their own restore action in the row below.
-            let near = positions.partition_point(|at| *at < x - 0.1);
-            if positions.get(near).is_some_and(|at| *at <= x + 0.1) { continue; }
+            let near = marks.partition_point(|m| m.at < pair[1].pb_start - 0.001);
+            if marks[near..].iter().take_while(|m| m.at <= pair[1].pb_start + 0.001)
+                .any(|m| matches!(m.command, super::speech::Action::Restore(_)) && m.mark.voice_id.is_none())
+            { continue; }
             if x >= rect.left() + 13. && x <= rect.right() - 13. && x - last_cut >= 28. {
                 // Off-screen cuts must not suppress a nearby visible marker.
                 if x + 13. >= painter.clip_rect().left() && x - 13. <= painter.clip_rect().right() {
@@ -644,39 +718,51 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             let face = Flip::begin(ui);
             let row = Rect::from_min_size(pos2(rect.left(), ruler.bottom()+2.), vec2(width, SPEECH_H));
             painter.rect_filled(row, RADIUS, track_bg);
-            for ((i, mark, x), cell) in marks.into_iter().zip(speech_cells(row, &positions)) {
+            for (i, (entry, cell)) in marks.into_iter().zip(speech_cells(row, &positions)).enumerate() {
+                let mark = entry.mark;
+                let x = positions[i];
+                let removed = matches!(entry.command, Action::Restore(_));
                 let r = cell.shrink2(vec2((cell.width() * 0.1).min(1.), 0.));
                 let target = if rows.speech == 1. { cell } else { Rect::NOTHING };
-                let resp = ui.interact(target,ui.id().with(("speech-cut",i)),Sense::click())
-                    .on_hover_text("Click to restore · Right-click to listen");
-                let active = ed.speech.focus == Some(i) || resp.hovered() || resp.has_focus();
+                let resp = ui.interact(target,ui.id().with(("speech-cut", mark.voice_id, mark.start.to_bits(), mark.end.to_bits(), i)),Sense::click())
+                    .on_hover_text(if removed { "Click to restore · Right-click to listen" } else { "Click to remove · Right-click to listen" });
+                let active = entry.selected || resp.hovered() || resp.has_focus();
                 let seconds = mark.saved_ms(tl) / 1000.;
-                let detail = || format!("Cut {}  ·  −{seconds:.2} s  ·  {}", i+1, mark.words);
+                let detail = || format!("{} {}  ·  {seconds:.2} s  ·  {}", if removed { "Cut" } else { "Suggestion" }, i+1, mark.words);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), detail()));
                 if active && (resp.hovered() || speech_hint.is_none()) && r.intersects(painter.clip_rect()) {
                     speech_hint = Some((r.center().x, detail()));
                 }
                 let color = theme::accent();
-                if rows.speech == 1. {
+                if removed && rows.speech == 1. {
                     painter.line_segment([pos2(x,row.bottom()), pos2(x,clip_row.bottom())], Stroke::new(2.,p.accent_line));
                 }
                 let chips = painter.with_clip_rect(r);
-                chips.rect_filled(r,RADIUS,if active {color} else {color.gamma_multiply(0.25)});
+                chips.rect_filled(r,RADIUS,if active {color} else if removed {color.gamma_multiply(0.25)} else {p.control});
+                if !removed && !active {
+                    chips.rect_stroke(r, RADIUS, Stroke::new(1., p.secondary), egui::StrokeKind::Inside);
+                }
                 let ink = if active {theme::ON_YELLOW} else {p.text};
                 let font = theme::TypeRole::Caption.font();
+                // Keep the word visible when only its duration needs to go.
                 let mut label = chips.layout_no_wrap((i+1).to_string(), font.clone(), ink);
+                if r.width() >= 16. {
+                    let word = chips.layout_no_wrap(mark.words.clone(), font.clone(), ink);
+                    if word.size().x + 6. <= r.width() { label = word; }
+                }
                 if r.width() >= 45. {
-                    let full = chips.layout_no_wrap(format!("{}  {}  −{seconds:.1}s", i+1, mark.words), font, ink);
+                    let sign = if removed { "−" } else { "" };
+                    let full = chips.layout_no_wrap(format!("{}  {}  {sign}{seconds:.1}s", i+1, mark.words), font, ink);
                     if full.size().x + 8. <= r.width() { label = full; }
                 }
                 if label.size().x + 6. <= r.width() {
                     chips.galley(r.center() - label.size() / 2., label, ink);
                 } else {
-                    chips.rect_filled(Rect::from_center_size(r.center(), vec2(2., 10.)), 1, if active { ink } else { p.accent_line });
+                    chips.rect_filled(Rect::from_center_size(r.center(), vec2(2., 10.)), 1, if active || !removed { ink } else { p.accent_line });
                 }
                 if resp.hovered() { hover_cursor = Some(egui::CursorIcon::PointingHand); }
-                if resp.clicked() { speech_action = Some(Action::Restore(i)); }
-                if resp.secondary_clicked() { speech_action = Some(Action::Listen(i)); }
+                if resp.clicked() { speech_action = Some(entry.command); }
+                if resp.secondary_clicked() { speech_action = Some(entry.preview); }
             }
             face.finish(ui, row, rows.speech);
         }
@@ -694,7 +780,11 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             if slice.is_some_and(|s| s.hide_cursor) {
                 label.push_str(" · cursor hidden");
             }
-            blocks.paint(ui, r, Selection::Slice(id), selected, false, &label);
+            let wave = waveform
+                .as_ref()
+                .filter(|_| r.width() >= WAVE_MIN_W)
+                .map(|peaks| Wave { peaks: &peaks, link: *l, origin: rect.left(), px_per_ms });
+            blocks.paint(ui, r, Selection::Slice(id), selected, false, &label, wave);
             if let Some(pos) = hit_pos
                 && let Some(slice) = slice
                 && hits(r, pos, 2.)
@@ -724,7 +814,7 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
                 let r = Rect::from_min_max(pos2(x_of(a) + 1., top), pos2(x_of(b) - 1., top + lane_h));
                 let selected = ed.selection == Selection::VoiceOver(vo.id);
                 let label = format!("Take {}  ·  {:.1} s", index + 1, (b - a) / 1000.);
-                blocks.paint(ui, r, Selection::VoiceOver(vo.id), selected, false, &label);
+                blocks.paint(ui, r, Selection::VoiceOver(vo.id), selected, false, &label, None);
                 if let Some(pos) = hit_pos
                     && rows.voice == 1.
                     && r.expand2(vec2(2., 0.5)).contains(pos)
@@ -764,7 +854,7 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             let scale = format!("{:.2}", z.scale);
             let scale = scale.trim_end_matches('0').trim_end_matches('.');
             let label = if r.width() < 150. { format!("{scale}× {mode}") } else { format!("{mode} zoom  ·  {scale}×") };
-            blocks.paint(ui, r, Selection::Zoom(z.id), selected, z.disabled, &label);
+            blocks.paint(ui, r, Selection::Zoom(z.id), selected, z.disabled, &label, None);
             if let Some(pos) = hit_pos
                 && rows.tracks[1] == 1.
                 && hits(r, pos, 2.)
@@ -817,7 +907,7 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
                 MaskKind::Pixelate => "Pixelate",
                 MaskKind::Highlight => "Highlight",
             };
-            blocks.paint(ui, r, Selection::Mask(m.id), selected, false, label);
+            blocks.paint(ui, r, Selection::Mask(m.id), selected, false, label, None);
             if let Some(pos) = hit_pos
                 && rows.tracks[2] == 1.
                 && hits(r, pos, 0.5)
@@ -896,7 +986,7 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
                     LayoutKind::ScreenOnly => "Screen only",
                     LayoutKind::CameraOnly => "Camera only",
                 };
-                blocks.paint(ui, r, Selection::Layout(l.id), selected, false, label);
+                blocks.paint(ui, r, Selection::Layout(l.id), selected, false, label, None);
                 if let Some(pos) = hit_pos
                     && rows.tracks[3] == 1.
                     && hits(r, pos, 0.5)
@@ -960,8 +1050,9 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         let target = drag.or_else(|| hit.and_then(|(_, target)| target).filter(|_| bg.hovered()));
         let hovered = target.and_then(Drag::grip).map(|(kind, _)| kind)
             .or_else(|| hit.map(|(kind, _)| kind).filter(|_| bg.hovered() && drag.is_none()));
+        let grip = target.and_then(Drag::grip);
         let handles = blocks.handles(ui, hovered);
-        let active_grip = blocks.finish(ui, target.and_then(Drag::grip));
+        let active_grip = blocks.finish(ui, grip);
         if !ongoing && bg.drag_started() && let (Some(d), Some(pos)) = (drag, pointer) {
             apply_drag(ed, d, pos.x, pb_of(pos.x), px_per_ms);
             if !matches!(d, Drag::Playhead) {
@@ -1063,26 +1154,32 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             paint_playhead(&head, rect, x, if active { 5. } else { 4. }, Stroke::new(1., p.accent_line));
         }
         // Use the playhead's inset so the first and last grips are fully visible.
-        let paint_handle = |r: Rect, left, amount: f32, active| {
+        // A handle takes its block's outline colour when the block is
+        // selected, and while it is dragged; the rest stay neutral.
+        let paint_handle = |r: Rect, left, amount: f32, accent: bool| {
             let center = if left { r.left_center() } else { r.right_center() };
             if viewport.x_range().contains(center.x) {
                 let height = (r.height() - 6.).clamp(3., 26.) * amount;
                 let grip = Rect::from_center_size(center, vec2(GRIP_WIDTH * amount, height));
-                let color = if active { p.accent_line } else { p.text.gamma_multiply(0.86 * amount) };
-                head.rect_filled(grip, 3, color);
+                let (fill, line) = if accent {
+                    (p.accent_line, theme::ON_YELLOW)
+                } else {
+                    (p.text.gamma_multiply(0.86 * amount), p.inspector)
+                };
+                head.rect_filled(grip, 3, fill);
                 if grip.height() > 6. {
-                    let line = if active { theme::ON_YELLOW } else { p.inspector };
                     head.vline(center.x, grip.top() + 3. ..=grip.bottom() - 3., Stroke::new(1., line));
                 }
             }
         };
-        if let Some((r, amount)) = handles {
+        for (kind, r, amount) in &handles {
             for left in [true, false] {
-                if active_grip.is_none_or(|(_, side)| side != left && r.width() > GRIP_WIDTH * 2.) {
-                    paint_handle(r, left, amount, false);
-                }
+                let held = grip.is_some_and(|(held, side)| held == *kind && side == left);
+                if held || (r.width() <= GRIP_WIDTH * 2. && grip.is_some_and(|(k, _)| k == *kind)) { continue; }
+                paint_handle(*r, left, *amount, ed.selection == *kind);
             }
         }
+        // Keep the grabbed edge full size and on top throughout a drag.
         if let Some((r, left)) = active_grip {
             paint_handle(r, left, 1., true);
         }
@@ -1104,9 +1201,13 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             }
         }
         if let Some(index) = restore {
-            ed.edit(|project| {
-                crate::engine::cleanup::review::restore_join(&mut project.timeline.slices, index);
+            let mut joined = false;
+            ed.edit(|draft| {
+                joined = crate::engine::cleanup::review::restore_join(&mut draft.timeline.slices, index);
             });
+            if !joined {
+                ed.status = Some("Match the clips’ speed, volume and cursor settings before joining them.".into());
+            }
         } else if let Some(action)=speech_action { super::speech::perform(ed,action); }
         if ed.is_playing() || ed.speech.scroll_timeline {
             ed.speech.scroll_timeline=false;

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Color32, CornerRadius, Sense, Stroke, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::hotkey::Combo;
@@ -14,6 +14,9 @@ use super::theme::{self, pal};
 use super::widgets::{self, caption, gap};
 use super::panel::{self, heading as heading_text, toggle_row};
 use crate::project::{self, Package};
+
+mod area;
+pub(crate) mod script;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -78,6 +81,8 @@ pub struct TeleprompterSettings {
     pub font_size: f32,
     /// Background opacity (0.25..=0.95) for seeing behind the prompter.
     pub opacity: f32,
+    /// Blur of what is behind the window, in pixels (0..=60; 0 is off).
+    pub blur: f32,
     /// Remembered bottom-left origin in screen points for Floating placement.
     pub custom_origin: Option<[f64; 2]>,
 }
@@ -92,6 +97,7 @@ impl Default for TeleprompterSettings {
             wpm: 150.0,
             font_size: 20.0,
             opacity: 0.72,
+            blur: 0.0,
             custom_origin: None,
         }
     }
@@ -261,7 +267,7 @@ impl Devices {
                             if let Some(pid) = unsafe { w.window.owningApplication().map(|app| app.processID()) } {
                                 window_pids.insert(w.id, pid);
                             }
-                            let label = if w.title.is_empty() { w.app.clone() } else { format!("{} — {}", w.app, w.title) };
+                            let label = window_label(&w.app, &w.title);
                             WindowEntry { id: w.id, label, size: w.size, display }
                         })
                         .collect()
@@ -385,7 +391,7 @@ fn thumbnail(path: &Path) -> Option<crate::render::Image> {
             && let Ok(mut c) = crate::media::FrameSource::open(&pkg.rec(&cam.file))
             && let Some(f) = c.frame_at(frame.source_ms - cam.offset_ms)
         {
-            f.with_bgra(|v| r.set_camera(v));
+            r.camera_frame(&f, None).ok()?;
         }
         let img = r.render_to_image(&frame, &p.style);
         let _ = image::save_buffer(&thumb, &img.rgba, img.width, img.height, image::ExtendedColorType::Rgba8);
@@ -484,8 +490,28 @@ fn size_label((w, h): (u32, u32)) -> String {
     format!("{w} × {h}")
 }
 
-/// The chosen window's size with a Resize menu (common sizes, saved sizes,
-/// custom). Returns the size picked this frame.
+/// Some apps include their name at either end of the document title.
+pub(super) fn window_title<'a>(app: &str, title: &'a str) -> &'a str {
+    let mut title = title.trim();
+    for separator in [" — ", " – ", " - ", " | "] {
+        if let Some((prefix, rest)) = title.split_once(separator) && prefix.trim().eq_ignore_ascii_case(app.trim()) {
+            title = rest.trim();
+        }
+        if let Some((rest, suffix)) = title.rsplit_once(separator) && suffix.trim().eq_ignore_ascii_case(app.trim()) {
+            title = rest.trim();
+        }
+    }
+    if title.eq_ignore_ascii_case(app.trim()) { "" } else { title }
+}
+
+pub(super) fn window_label(app: &str, title: &str) -> String {
+    match window_title(app, title) {
+        "" => app.to_owned(),
+        name => format!("{app} — {name}"),
+    }
+}
+
+/// Return the size chosen in the window's Resize menu.
 pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option<(u32, u32)> {
     use crate::capture::winsize::PRESETS;
     let current = (w.size.0.round() as u32, w.size.1.round() as u32);
@@ -495,9 +521,11 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
     let mut custom: Option<[u32; 2]> = ui.data(|d| d.get_temp(custom_id));
     let mut picked = None;
     ui.horizontal(|ui| {
-        caption(ui, &format!("{} pt", size_label(current)));
+        ui.label(theme::text(theme::TypeRole::Body, format!("{} pt", size_label(current)), theme::pal(ui).text));
         let id = egui::Id::new("resize-menu");
-        let resize = widgets::flat_button(ui, "Resize", Some(widgets::Icon::AngleDown), egui::Popup::is_id_open(ui.ctx(), id));
+        let resize = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::flat_button(ui, "Resize", Some(widgets::Icon::AngleDown), egui::Popup::is_id_open(ui.ctx(), id))
+        }).inner;
         widgets::menu_popup_sized(ui, &resize, widgets::MENU_W).id(id).show(|ui| {
             widgets::menu_contents(ui, widgets::MENU_W);
             widgets::menu_heading(ui, "Resize window");
@@ -543,7 +571,7 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
                 });
             }
             widgets::menu_divider(ui);
-            let custom_button = ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new("Custom…"));
+            let custom_button = widgets::menu_item(ui, "Custom…", false);
             if custom_button.clicked() {
                 custom = Some([current.0, current.1]);
             }
@@ -556,11 +584,11 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
             ui.label("×");
             widgets::integer_input(ui, &mut c[1], 200..=max.1, " pt", None);
             // Consume Return/Esc so a surrounding picker doesn't act on them too.
-            if ui.button("Resize").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            if widgets::flat_button(ui, "Resize", None, false).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 picked = Some((c[0], c[1]));
                 done = true;
             }
-            if ui.button("Cancel").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if widgets::flat_button(ui, "Cancel", None, false).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 done = true;
             }
         });
@@ -588,10 +616,6 @@ fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &'static str, value: &mut T, opt
 }
 
 const OPTION_W: f32 = 128.0;
-
-fn panel_button(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label))
-}
 
 fn fit_area(area: &mut [f64; 4], width: f64, height: f64) {
     area[2] = area[2].clamp(8., width);
@@ -637,7 +661,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.label(theme::text(theme::TypeRole::Caption, note, pal(ui).text));
-                if panel_button(ui, "Request access").clicked() {
+                if panel::action(ui, "Request access").clicked() {
                     action = Action::RequestPermissions;
                 }
             });
@@ -684,12 +708,12 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
                 let devices: Vec<_> = dev.ios.iter().map(|d| (Some(d.id.clone()), d.name.clone())).collect();
                 combo(ui, "ios", &mut s.ios_device, &devices);
             }
-            if panel_button(ui, "Refresh devices").clicked() {
+            if panel::action(ui, "Refresh devices").clicked() {
                 *dev = Devices::load();
             }
         }
         SourceKind::Area => {
-            if panel_button(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
+            if panel::action(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
                 action = Action::SelectArea;
             }
             let (_, _, _, width, height) = super::macos::display_frame(s.display);
@@ -703,36 +727,9 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             area[2] = area[2].min(width - area[0]);
             area[3] = area[3].min(height - area[1]);
             fit_area(&mut area, width, height);
-            let summary = format!("Dimensions  ·  {:.0} × {:.0} pt at {:.0}, {:.0}", area[2], area[3], area[0], area[1]);
-            widgets::disclosure(summary).id_salt("area-dimensions").show(ui, |ui| {
-                for (i, label) in ["Left", "Top", "Width", "Height"].iter().enumerate() {
-                    widgets::control_row(ui, label, theme::CONTROL_H, |ui| {
-                        let bounds = [0. ..=width - area[2], 0. ..=height - area[3], 8. ..=width, 8. ..=height];
-                        let input = egui::DragValue::new(&mut area[i]).speed(1.).suffix(" pt").range(bounds[i].clone())
-                            .custom_parser(|text| widgets::parse_field_number(text, "pt"));
-                        let response = ui.add_sized([OPTION_W, theme::CONTROL_H], input);
-                        widgets::scrub_hint(ui, &response, &bounds[i], " pt");
-                        if response.changed() {
-                            fit_area(&mut area, width, height);
-                            s.area = area;
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding.x = 2.0;
-                    let button_width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
-                    for (name, w, h) in [("1280×720", 1280.0, 720.0), ("1920×1080", 1920.0, 1080.0), ("1080×1080", 1080.0, 1080.0)] {
-                        let button = egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, pal(ui).text))
-                            .min_size(vec2(button_width, theme::CONTROL_H));
-                        if ui.add_enabled(w <= width && h <= height, button).on_disabled_hover_text("Larger than this display").clicked() {
-                            area[2] = w;
-                            area[3] = h;
-                            fit_area(&mut area, width, height);
-                            s.area = area;
-                        }
-                    }
-                });
-            });
+            if area::dimensions(ui, &mut area, (width, height)) {
+                s.area = area;
+            }
         }
     }
 
@@ -794,10 +791,21 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         tp.opacity = (opacity / 100.) as f32;
         changed = true;
     }
+    let mut blur = f64::from(tp.blur.clamp(0., 60.));
+    if panel::slider(ui, "Blur", &mut blur, 0.0..=60.0, 1., "px") {
+        tp.blur = blur as f32;
+        changed = true;
+    }
     panel::divider(ui);
+    let heading = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 15.));
     heading_text(ui, "Script");
+    // Focus sits at the end of the heading, before Clear when there is a script to clear.
+    let clear_w = if tp.script.is_empty() { 0. } else { 52. + theme::ROW_GAP };
+    if script::focus_button(ui, heading.right() - clear_w, heading) {
+        script::open_focus(ui);
+    }
     if !tp.script.is_empty() {
-        let rect = ui.min_rect();
+        let rect = heading;
         let clear = ui.interact(egui::Rect::from_min_size(rect.right_bottom()-vec2(52.,15.), vec2(52.,15.)),
             ui.id().with("clear-script"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().text(clear.rect.right_center(), egui::Align2::RIGHT_CENTER, "Clear…", egui::FontId::proportional(13.), pal(ui).secondary);
@@ -811,29 +819,11 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
             }
         });
     }
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 294.), Sense::hover());
-    panel::pad(ui, rect);
-    let surface = pal(ui).field;
-    let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.)));
-    let area = egui::ScrollArea::vertical().id_salt("script-text").auto_shrink(false);
-    let focused = widgets::scroll_with_fades_on(&mut editor, area, false, surface, |ui, _| {
-        let edit = egui::TextEdit::multiline(&mut tp.script)
-            .frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(17)
-            .hint_text(RichText::new("Type or paste your script…").color(pal(ui).secondary))
-            .font(egui::FontId::proportional(13.));
-        let response = ui.add(edit);
-        changed |= response.changed();
-        response.has_focus()
-    });
-    if focused {
-        ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, pal(ui).accent_line), egui::StrokeKind::Inside);
-    }
-    panel::divider(ui);
-    let anchor = Placement::GRID.iter().position(|&p| p == tp.placement_enum()).unwrap_or(1);
-    let (mut x, mut y) = ((anchor % 3) as f64 / 2., (anchor / 3) as f64 / 2.);
-    if panel::position(ui, &mut x, &mut y, true) {
-        tp.set_placement(Placement::GRID[(y * 2.) as usize * 3 + (x * 2.) as usize]);
-        changed = true;
+    let (edited, _) = script::field(ui, tp);
+    changed |= edited;
+    let estimate = script::estimate(&crate::engine::prompter::Script::parse(&tp.script), tp.wpm);
+    if !estimate.is_empty() {
+        caption(ui, &estimate);
     }
     panel::divider(ui);
     ui.add_space(1.5);
@@ -845,6 +835,15 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         tp.wpm = pace as f32;
         changed = true;
     }
+    panel::divider(ui);
+    let anchor = Placement::GRID.iter().position(|&p| p == tp.placement_enum()).unwrap_or(1);
+    let (mut x, mut y) = ((anchor % 3) as f64 / 2., (anchor / 3) as f64 / 2.);
+    if panel::position(ui, &mut x, &mut y, true) {
+        tp.set_placement(Placement::GRID[(y * 2.) as usize * 3 + (x * 2.) as usize]);
+        changed = true;
+    }
+    // The focused editor covers the canvas while it is open.
+    changed |= script::focus_editor(ui, tp);
     if clicked {
         if preview { Action::PreviewPrompter } else { Action::ClosePreview }
     } else if changed { Action::SaveSettings } else { Action::None }
@@ -1276,7 +1275,7 @@ impl Chrome<'_> {
                     a = Action::SaveSettings;
                 }
                 widgets::menu_divider(ui);
-                let setup = ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new("Recording setup…"));
+                let setup = panel::action(ui, "Recording setup…");
                 if setup.on_hover_text("Open all recording and teleprompter settings").clicked() {
                     a = Action::Back;
                     ui.close();
@@ -1471,7 +1470,7 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
     let mut action = Action::None;
     let bubble = bubble_rect(style, frame, cam);
     let resp = ui.interact(bubble, ui.id().with("camera-drag"), Sense::drag());
-    let m = frame.width().min(frame.height()) * camera::SAFE_MARGIN as f32;
+    let m = if style.weatherman { 0. } else { frame.width().min(frame.height()) * camera::SAFE_MARGIN as f32 };
     let room = frame.size() - vec2(2.0 * m, 2.0 * m) - bubble.size();
     if resp.dragged() {
         let delta = resp.drag_delta();
@@ -1493,6 +1492,7 @@ fn camera_bubble(ui: &mut Ui, style: &mut crate::project::model::CameraStyle, fr
         action = Action::SaveSettings;
     }
     let bubble = bubble_rect(style, frame, cam);
+    let style = &style.presentation();
     let radius = style.radius(bubble.width() as f64, bubble.height() as f64) as f32;
     let n = style.squircle_exponent() as f32;
     let painter = ui.painter_at(frame);
@@ -1563,12 +1563,14 @@ pub fn start_view(
             });
         });
 
-    if !super::rail::setup_hidden(ui) {
+    {
+        let mut visible = !super::rail::setup_hidden(ui);
         egui::Panel::right("start-sidebar")
             .exact_size(SIDEBAR_W)
             .resizable(false)
             .frame(egui::Frame::new().fill(p.sidebar).inner_margin(widgets::inspector_margin(0)))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut visible, |ui| {
+                super::motion::sliding_panel(ui, SIDEBAR_W);
                 widgets::set_slider_background(ui, p.sidebar);
                 widgets::inspector_scroll_style(ui);
                 super::motion::tab_content(ui, egui::Id::new(*show_script));

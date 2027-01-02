@@ -131,6 +131,7 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
         .into(),
     );
 
+    ed.preview.set_project(&ed.project, &ed.rec);
     let ctx = egui::Context::default();
     theme::apply(&ctx);
     let mut time = 0.0;
@@ -157,13 +158,6 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
         output
     };
 
-    render(vec![]);
-    let edit = text_pos(&render(vec![]), "Edit captions").unwrap();
-    for pressed in [true, false] {
-        render(vec![Event::PointerMoved(edit), Event::PointerButton {
-            pos: edit, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
-        }]);
-    }
     for _ in 0..5 { render(vec![]); }
     let initial = render(vec![]);
     let caption_top = text_pos(&initial, "Captions").unwrap().y;
@@ -229,7 +223,16 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
     );
     assert!(scrollbar_blocks(&wheeled, transcript_top, bottom).is_empty());
 
-    let caption_pointer = Pos2::new(160.0, caption_top);
+    let edit = text_pos(&wheeled, "Edit captions").unwrap();
+    for pressed in [true, false] {
+        render(vec![Event::PointerMoved(edit), Event::PointerButton {
+            pos: edit, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+        }]);
+    }
+    for _ in 0..5 { render(vec![]); }
+    let editing = render(vec![]);
+    assert!(text_pos(&editing, "Transcript").is_none());
+    let caption_pointer = Pos2::new(160.0, HEIGHT / 2.);
     let mut captions = render(vec![
         Event::PointerMoved(caption_pointer),
         wheel(MouseWheelUnit::Point, -120.0),
@@ -237,7 +240,7 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
     for _ in 0..8 {
         captions = render(vec![Event::PointerMoved(caption_pointer)]);
     }
-    let (text, before, after) = largest_movement(&wheeled, &captions, "caption")
+    let (text, before, after) = largest_movement(&editing, &captions, "word")
         .expect("visible caption lines before and after caption-options scrolling");
     println!("caption options moved {text} from {before} to {after}");
     assert!(
@@ -245,16 +248,17 @@ fn transcript_and_caption_options_scroll_under_scrims_without_scrollbar_blocks()
         "caption-options scrolling moved by {}",
         after - before
     );
-    let (text, before, after) = largest_movement(&wheeled, &captions, "word")
-        .expect("visible transcript words before and after caption-options scrolling");
-    assert_eq!(
-        before, after,
-        "caption-options scrolling also moved transcript word {text}"
-    );
     assert!(
-        edge_scrims(&captions, bottom, HEIGHT).len() >= 2,
+        edge_scrims(&captions, 0., HEIGHT).len() >= 2,
         "scrolled caption options need both edge scrims"
     );
-    assert!(scrollbar_blocks(&captions, bottom, HEIGHT).is_empty());
-    assert!(scrollbar_blocks(&captions, transcript_top, bottom).is_empty());
+    assert!(scrollbar_blocks(&captions, 0., HEIGHT).is_empty());
+    let done = text_pos(&captions, "Done").unwrap();
+    for pressed in [true, false] {
+        render(vec![Event::PointerMoved(done), Event::PointerButton {
+            pos: done, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+        }]);
+    }
+    for _ in 0..5 { render(vec![]); }
+    assert_eq!(first(&wheeled), first(&render(vec![])), "caption edits preserve transcript scroll");
 }
