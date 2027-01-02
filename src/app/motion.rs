@@ -4,6 +4,15 @@
 use egui::{Context, Id, Rect, Sense, Ui, pos2, vec2};
 use egui_animation::{animate_bool_eased, easing};
 
+/// The panel slides at full layout width. Its clip follows the visible edge.
+pub(super) fn sliding_panel(ui: &mut Ui, width: f32) {
+    let fraction = ui.clip_rect().width() / width;
+    if fraction < 0.999 {
+        ui.disable();
+        ui.set_opacity(fraction.clamp(0., 1.));
+    }
+}
+
 pub const DURATION: f32 = 0.16;
 
 // Rolling-counter settings, matching the reference component defaults.
@@ -237,7 +246,7 @@ pub fn rolling_number(
 
     let full = format!("{raw}{unit}");
     let painter = ui.painter().with_clip_rect(rect);
-    let color = super::theme::pal(ui).text;
+    let color = super::theme::numeric(ui);
     let run = painter.layout_no_wrap(full, font.clone(), color);
     let bounds = align.align_size_within_rect(run.size(), rect);
     let glyphs = &run.rows[0].row.glyphs;

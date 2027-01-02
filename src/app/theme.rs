@@ -145,6 +145,10 @@ pub fn toolbar_left() -> i8 {
     if FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed) { TOOLBAR_INSET } else { TRAFFIC_LIGHTS_W as i8 }
 }
 
+pub fn numeric(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::WHITE } else { pal(ui).text }
+}
+
 pub fn accent() -> Color32 {
     YELLOW
 }

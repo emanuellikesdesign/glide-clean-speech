@@ -227,7 +227,7 @@ impl RecordBar {
 
         let y = (H - 30.0) / 2.0;
         let cancel = icon_button(
-            Icon::X,
+            Icon::Trash,
             "Cancel — discard this recording",
             sel!(cancel:),
             &target,

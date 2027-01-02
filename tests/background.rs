@@ -67,7 +67,7 @@ fn every_background_setting_changes_the_canvas() {
 }
 
 #[test]
-fn background_edits_at_zero_padding_bring_it_into_view() {
+fn zero_padding_keeps_background_hidden_until_padding_changes() {
     let (dir, mut ed) = editor("reveal");
     // Edge to edge, nothing but the recording shows.
     let mut s = ed.project.style.clone();
@@ -78,19 +78,11 @@ fn background_edits_at_zero_padding_bring_it_into_view() {
     s.background = Background::Color { color: Color::rgb(220, 40, 40) };
     let hidden = show(&mut ed, &s);
     assert!(bgcheck::changed(&hidden, &flat, Region::Border, 30) < 0.01, "nothing to see at 0 % padding");
-    // …so the inspector adds padding along with it.
-    let before = s.clone();
-    s.background = Background::Color { color: Color::rgb(40, 200, 90) };
-    assert!(s.reveal_background(&before));
-    assert_eq!(s.padding, Style::REVEAL_PADDING);
+    // Only an explicit padding change reveals the background.
+    s.padding = Style::REVEAL_PADDING;
     let shown = show(&mut ed, &s);
     let c = bgcheck::changed(&shown, &hidden, Region::Border, 30);
     assert!(c > 0.9, "revealed background: {:.0}% changed", c * 100.0);
-    // Padding edits themselves are left alone.
-    let before = s.clone();
-    s.padding = 0.0;
-    assert!(!s.reveal_background(&before));
-
     drop(ed);
     let _ = std::fs::remove_dir_all(&dir);
 }

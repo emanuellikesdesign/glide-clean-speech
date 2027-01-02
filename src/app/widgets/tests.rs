@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn button_ink_is_centered_for_digits_and_descenders() {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    crate::app::test_frame(&ctx, Default::default(), |ui| {
+        for label in ["Record", "Ag", "Cancel", "123"] {
+            let galley = ui.painter().layout_no_wrap(label.into(), theme::TypeRole::Button.font(), Color32::WHITE);
+            let top = buttons::label_top(15., &galley);
+            assert!((top + galley.mesh_bounds.center().y - 15.).abs() <= 0.5);
+        }
+    });
+}
+
+#[test]
 fn percentage_edits_only_commit_when_the_control_changes() {
     let original = 1.0 / 7.0;
     let mut value = original;
@@ -1154,7 +1167,7 @@ fn menus_share_inset_row_height_gap_and_trailing_column() {
             _ => None,
         }).unwrap_or_else(|| panic!("missing {label}"));
         assert_eq!(text.pos.x, rows[i].left() + 8.0, "{label} horizontal inset");
-        assert_eq!(text.pos.y + text.galley.size().y / 2.0, rows[i].center().y, "{label} baseline");
+        assert!((text.visual_bounding_rect().center().y - rows[i].center().y).abs() <= 0.5, "{label} ink");
     }
 
     let tex = ctx.data(|data| data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", Icon::Checkmark.slug())))).expect("checkmark texture");

@@ -810,10 +810,14 @@ impl Editor {
             let list = presets::list();
             let default = presets::default_name();
             widgets::menu_heading(ui, "Presets");
-            widgets::menu_section(ui, "Apply");
-            if list.is_empty() {
-                widgets::menu_item_enabled(ui, "No presets yet", false, false);
+            widgets::menu_section(ui, "Built-in");
+            for (name, style) in presets::builtins(&self.project.style) {
+                if widgets::menu_item(ui, name, false).clicked() {
+                    self.edit(|d| presets::apply(&mut d.style, &style));
+                    ui.close();
+                }
             }
+            if !list.is_empty() { widgets::menu_section(ui, "My presets"); }
             for p in &list {
                 let label = if default.as_deref() == Some(p.name.as_str()) { format!("{}  (default)", p.name) } else { p.name.clone() };
                 if widgets::menu_item(ui, &label, false).on_hover_text("Apply this style").clicked() {
@@ -1042,7 +1046,7 @@ impl Editor {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("Recorded {}", fmt_time(self.duration())));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if widgets::icon_button(ui, widgets::Icon::X, true).on_hover_text("Dismiss").clicked() {
+                                        if widgets::dismiss(ui, "Dismiss").clicked() {
                                             self.fresh = false;
                                         }
                                         if widgets::primary(ui, "Export & copy").on_hover_text("Export with the current settings and put the file on the clipboard").clicked() {

@@ -67,10 +67,7 @@ pub fn section(ui: &mut Ui, name: &str) {
 }
 
 pub fn action(ui: &mut Ui, name: &str) -> Response {
-    ui.add_sized(
-        [ui.available_width(), ROW],
-        egui::Button::new(egui::RichText::new(name).size(13.)).fill(pal(ui).control).stroke(Stroke::NONE).corner_radius(7),
-    )
+    widgets::centered_action(ui, name, vec2(ui.available_width(), ROW), false)
 }
 
 fn row_icon(ui: &mut Ui, row: Rect, name: &str, icon: widgets::Icon, size: egui::Vec2, icon_size: f32) -> Response {
@@ -421,7 +418,7 @@ pub fn number_field(
             text(ui, inner.with_max_x(inner.right() - width - 3.), Align2::LEFT_CENTER, title, FontId::proportional(13.), p.secondary);
         }
         if rolling.is_none() {
-            text(ui, bounds, align, &value, font, p.text);
+            text(ui, bounds, align, &value, font, theme::numeric(ui));
         }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
     };
@@ -754,7 +751,7 @@ pub fn color_field(ui: &mut Ui, rect: Rect, name: &str, color: &mut crate::proje
         Align2::RIGHT_CENTER,
         &format!("{:.0}%", a as f32 / 2.55),
         FontId::new(13., egui::FontFamily::Name("medium".into())),
-        p.text,
+        theme::numeric(ui),
     );
     let response = ui.interact(rect, ui.id().with(("color", name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name} color and opacity")));

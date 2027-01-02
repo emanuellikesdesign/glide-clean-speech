@@ -1563,12 +1563,14 @@ pub fn start_view(
             });
         });
 
-    if !super::rail::setup_hidden(ui) {
+    {
+        let mut visible = !super::rail::setup_hidden(ui);
         egui::Panel::right("start-sidebar")
             .exact_size(SIDEBAR_W)
             .resizable(false)
             .frame(egui::Frame::new().fill(p.sidebar).inner_margin(widgets::inspector_margin(0)))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut visible, |ui| {
+                super::motion::sliding_panel(ui, SIDEBAR_W);
                 widgets::set_slider_background(ui, p.sidebar);
                 widgets::inspector_scroll_style(ui);
                 super::motion::tab_content(ui, egui::Id::new(*show_script));

@@ -794,6 +794,10 @@ fn gradient_presets_have_identical_rounded_geometry() {
     let path = dir.join("Swatches.glide");
     crate::synth::write_package(&path, 1.0, 1280, 800).unwrap();
     let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+    ed.project.style.padding = 0.;
+    ed.project.style.corner_radius = 0.;
+    ed.project.style.inset.padding = 7.;
+    let inset = ed.project.style.inset.clone();
     let ctx = Context::default();
     theme::apply(&ctx);
     let output = render_background(&ctx, &mut ed, vec![]);
@@ -824,6 +828,9 @@ fn gradient_presets_have_identical_rounded_geometry() {
         render_background(&ctx, &mut ed, vec![Event::PointerMoved(pos), button(true)]);
         render_background(&ctx, &mut ed, vec![button(false)]);
         assert_eq!(ed.project.style.background, Background::Gradient { angle: 90., stops: stops.to_vec() });
+        assert_eq!(ed.project.style.padding, 0.);
+        assert_eq!(ed.project.style.corner_radius, 0.);
+        assert_eq!(ed.project.style.inset, inset);
     }
     drop(ed);
     std::fs::remove_dir_all(dir).unwrap();

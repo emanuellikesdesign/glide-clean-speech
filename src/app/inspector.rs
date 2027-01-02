@@ -232,13 +232,15 @@ fn background_title(background: &Background) -> &'static str {
 }
 
 fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
-    let before = d.style.clone();
     let s = &mut d.style;
     let title = background_title(&s.background);
     panel::title(ui, title);
     {
         if s.padding <= 0.0 && s.device == DeviceFrame::None {
-            caption(ui, "Choose a background or increase padding to make it visible.");
+            caption(ui, "The recording covers the background at 0% padding.");
+            if panel::action(ui, "Show background with 8% padding").clicked() {
+                s.padding = Style::REVEAL_PADDING;
+            }
         }
         let mut k = match s.background {
             Background::Wallpaper { .. } => K::Wall,
@@ -360,9 +362,6 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     super::motion::collapse(ui, ui.id().with("canvas-shadow-options"), enabled, |ui| {
         panel::shadow(ui, &mut s.shadow);
     });
-    if s.reveal_background(&before) {
-        ed.status = Some(format!("Padding was 0 %, which hides the background, so it's now {} %.", Style::REVEAL_PADDING));
-    }
     panel::divider(ui);
     let recording = v2(ed.rec.meta.screen.width as f64, ed.rec.meta.screen.height as f64);
     if panel::reset_heading(ui, "Crop") {

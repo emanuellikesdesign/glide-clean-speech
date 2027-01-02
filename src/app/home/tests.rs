@@ -667,9 +667,13 @@ fn back_and_title_keep_their_actions() {
         "the open menu should not also show its tooltip");
     let (out, _) = render(vec![egui::Event::PointerMoved(egui::pos2(790.0, 590.0))]);
     let title = text_shapes(&out).into_iter().find(|t| t.0 == "Product tour").unwrap();
+    let center_y = out.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.galley.text() == "Product tour" => Some(t.visual_bounding_rect().center().y),
+        _ => None,
+    }).unwrap();
     let width = title.2.x + 40.0;
     let rect = egui::Rect::from_center_size(
-        egui::pos2(title.1.x - 12.0 + width / 2.0, title.1.y + title.2.y / 2.0),
+        egui::pos2(title.1.x - 12.0 + width / 2.0, center_y),
         vec2(width, theme::TOOLBAR_BUTTON),
     );
     let open = out.shapes.iter().find_map(|shape| match &shape.shape {
