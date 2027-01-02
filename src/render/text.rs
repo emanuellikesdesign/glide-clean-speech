@@ -29,14 +29,14 @@ impl TextCache {
     }
 
     /// Measure a single line at `px`.
-    pub fn width(&self, text: &str, px: f32) -> f32 {
+    fn width(&self, text: &str, px: f32, tracking: f32) -> f32 {
         let f = self.font.as_scaled(PxScale::from(px));
         let mut w = 0.0;
         let mut prev = None;
         for ch in text.chars() {
             let id = f.glyph_id(ch);
             if let Some(p) = prev {
-                w += f.kern(p, id);
+                w += f.kern(p, id) + tracking;
             }
             w += f.h_advance(id);
             prev = Some(id);
@@ -53,7 +53,8 @@ impl TextCache {
         let f = self.font.as_scaled(PxScale::from(px));
         let pad_x = if badge { px * 0.75 } else { px * 0.55 };
         let pad_y = if badge { px * 0.45 } else { px * 0.3 };
-        let tw = self.width(text, px);
+        let tracking = if badge { 0. } else { -0.025 * px };
+        let tw = self.width(text, px, tracking);
         let (w, h) = ((tw + 2.0 * pad_x).ceil() as u32 + 2, (f.ascent() - f.descent() + 2.0 * pad_y).ceil() as u32 + 2);
         let mut buf = vec![0f32; (w * h * 4) as usize];
         // Backdrop.
@@ -75,11 +76,12 @@ impl TextCache {
         // Glyphs (white, premultiplied over the backdrop).
         let mut x = pad_x + 1.0;
         let baseline = pad_y + 1.0 + f.ascent();
+        let baseline = if badge { baseline } else { baseline.round() };
         let mut prev = None;
         for ch in text.chars() {
             let id = f.glyph_id(ch);
             if let Some(p) = prev {
-                x += f.kern(p, id);
+                x += f.kern(p, id) + tracking;
             }
             let glyph = id.with_scale_and_position(PxScale::from(px), ab_glyph::point(x, baseline));
             if let Some(outlined) = self.font.outline_glyph(glyph) {
@@ -102,6 +104,17 @@ impl TextCache {
         let rgba = buf.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
         Some(Image { width: w, height: h, rgba })
     }
+}
+
+#[test]
+fn caption_tracking_is_tighter_than_keyboard_tracking() {
+    let cache = TextCache::new();
+    let text = "The quick brown fox";
+    let normal = cache.width(text, 40., 0.);
+    let caption = cache.render(text, 40., false).unwrap();
+    let badge = cache.render(text, 40., true).unwrap();
+    assert_eq!(caption.width, (normal - 18. + 44.).ceil() as u32 + 2);
+    assert_eq!(badge.width, (normal + 60.).ceil() as u32 + 2);
 }
 
 fn sd_round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {

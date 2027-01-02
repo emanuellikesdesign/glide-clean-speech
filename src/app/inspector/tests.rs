@@ -595,6 +595,20 @@ fn card_button(pos: egui::Pos2, pressed: bool) -> Event {
 }
 
 #[test]
+fn pointer_thumbnail_ignores_transparent_padding_and_faint_shadows() {
+    let mut image = crate::render::Image { width: 64, height: 64, rgba: vec![0; 64 * 64 * 4] };
+    image.rgba[3] = 5;
+    for y in 12..28 {
+        for x in 30..40 {
+            image.rgba[(y * 64 + x) * 4 + 3] = 255;
+        }
+    }
+    assert_eq!(pointer_thumbnail(&image).size, [10, 16]);
+    image.rgba.fill(0);
+    assert!(pointer_thumbnail(&image).pixels.iter().any(|p| p.a() > 0));
+}
+
+#[test]
 fn cursor_style_cards_show_undistorted_images_and_select_each_skin() {
     let dir = std::env::temp_dir().join(format!("glide-cursor-cards-{}", std::process::id()));
     let path = dir.join("Cursor.glide");

@@ -677,8 +677,17 @@ impl Renderer {
         for t in &frame.texts {
             if let Some((key, (tw, th))) = self.text_tex(t) {
                 let (tw, th) = (tw as f64, th as f64);
-                let rect = Rect::new(t.center.x - tw / 2.0, t.center.y - th / 2.0, tw, th);
-                let mut d = Draw::new(MODE_TEXTURE, rect, size);
+                let (rect, output) = if t.badge {
+                    (Rect::new(t.center.x - tw / 2., t.center.y - th / 2., tw, th), size)
+                } else {
+                    // Fractional placement makes the linear sampler blend adjacent glyph pixels.
+                    let pixels = target.texture().size();
+                    let output = v2(pixels.width as f64, pixels.height as f64);
+                    let x = t.center.x * output.x / size.x - tw / 2.;
+                    let y = t.center.y * output.y / size.y - th / 2.;
+                    (Rect::new(x.round(), y.round(), tw, th), output)
+                };
+                let mut d = Draw::new(MODE_TEXTURE, rect, output);
                 d.p0[3] = t.alpha as f32;
                 d.p2[0] = t.blur as f32;
                 d.xform[3] = (t.blur * 2.0) as f32;

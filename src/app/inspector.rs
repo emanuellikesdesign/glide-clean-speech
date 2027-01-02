@@ -487,6 +487,29 @@ fn cursor_preview_id(ed: &Editor, skin: CursorSkin, image_id: u32) -> egui::Id {
     egui::Id::new(("cursor-style-preview", &ed.package.root, std::mem::discriminant(&skin), image_id))
 }
 
+// Recorded pointers can occupy only a small corner of their transparent bitmap.
+// Trim the picker thumbnail only; the recording needs the original hotspot.
+fn pointer_thumbnail(image: &crate::render::Image) -> egui::ColorImage {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (i, pixel) in image.rgba.chunks_exact(4).enumerate() {
+        if pixel[3] < 32 { continue; }
+        left = left.min(i % w);
+        top = top.min(i / w);
+        right = right.max(i % w + 1);
+        bottom = bottom.max(i / w + 1);
+    }
+    if right <= left {
+        let (arrow, _, _) = crate::render::cursor_artwork(CursorSkin::Vector, None, None);
+        return egui::ColorImage::from_rgba_premultiplied([arrow.width as usize, arrow.height as usize], &arrow.rgba);
+    }
+    let mut cropped = Vec::with_capacity((right - left) * (bottom - top) * 4);
+    for y in top..bottom {
+        cropped.extend_from_slice(&image.rgba[(y*w + left)*4..(y*w + right)*4]);
+    }
+    egui::ColorImage::from_rgba_premultiplied([right - left, bottom - top], &cropped)
+}
+
 fn cursor_preview_texture(ui: &Ui, ed: &Editor, skin: CursorSkin) -> egui::TextureHandle {
     let image_id = ed.preview.scene.cursor_image_at(ed.source_at_playhead());
     let id = cursor_preview_id(ed, skin, image_id);
@@ -495,10 +518,11 @@ fn cursor_preview_texture(ui: &Ui, ed: &Editor, skin: CursorSkin) -> egui::Textu
     }
     let recorded = ed.rec.cursors.iter().find(|c| c.id == image_id);
     let image = crate::render::cursor_artwork(skin, recorded, Some(&ed.package.root)).0;
-    let pixels = egui::ColorImage::from_rgba_premultiplied(
-        [image.width as usize, image.height as usize],
-        &image.rgba,
-    );
+    let pixels = if skin == CursorSkin::System {
+        pointer_thumbnail(&image)
+    } else {
+        egui::ColorImage::from_rgba_premultiplied([image.width as usize, image.height as usize], &image.rgba)
+    };
     let texture = ui.ctx().load_texture(format!("cursor-preview-{skin:?}-{image_id}"), pixels, egui::TextureOptions::LINEAR);
     ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
     texture
@@ -514,7 +538,7 @@ fn cursor_style_picker(ui: &mut Ui, ed: &Editor, selected: &mut CursorSkin) {
             return;
         }
         let texture = cursor_preview_texture(ui, ed, skin);
-        let size = if skin == CursorSkin::Touch { 21. } else { 16. };
+        let size = if skin == CursorSkin::Touch { 21. } else { 18. };
         let [width, height] = texture.size();
         let scale = size / width.max(height).max(1) as f32;
         let rect = egui::Rect::from_center_size(center, vec2(width as f32 * scale, height as f32 * scale));
@@ -698,7 +722,8 @@ fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
         }
     }
     let count = playback.map_or(legacy.len(), |rows| rows.len());
-    widgets::description(ui, &format!("{count} captions · Press Return for the next line"));
+    let unit = if count == 1 { "caption" } else { "captions" };
+    widgets::description(ui, &format!("{count} {unit} · Press Return for the next line"));
     panel::divider(ui);
     let mut seek = None;
     let mut edited = None;
