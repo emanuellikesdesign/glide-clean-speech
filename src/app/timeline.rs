@@ -41,6 +41,8 @@ const WAVE_MIN_W: f32 = 32.0;
 const LABEL_BAND: f32 = 20.0;
 /// Room between a clip block's edges and its waveform.
 const WAVE_INSET: f32 = 3.0;
+/// Where a block's label starts, clear of the trim handles on its edges.
+const LABEL_INSET: f32 = 10.0;
 
 pub(super) const MASK_ICON: Icon = Icon::EyeSlash;
 pub(super) const CAMERA_ICON: Icon = rail::icon(Some(Tab::Camera));
@@ -360,16 +362,16 @@ impl Blocks {
         paint_block(ui, r, colors, selected, disabled, label, amount, wave);
     }
 
-    fn handles(&self, ui: &Ui, hovered: Option<Selection>) -> Option<(Rect, f32)> {
-        let key = self.list.with(("hovered-segment", &self.root));
+    /// The trim handles to paint, each with how far it has grown. A block
+    /// eases its own pair in and out, so moving from one block to another
+    /// folds one pair away while the next grows instead of jumping.
+    fn handles(&self, ui: &Ui, hovered: Option<Selection>) -> Vec<(Selection, Rect, f32)> {
         let hovered = hovered.filter(|s| !matches!(s, Selection::VoiceOver(_) | Selection::None));
-        let kind = ui.data_mut(|d| {
-            if let Some(s) = hovered { d.insert_temp(key, s); }
-            d.get_temp::<Selection>(key)
-        });
-        let amount = motion::value(ui, key, if hovered.is_some() { 1. } else { 0. });
-        let rect = self.current.get(&kind?)?.rect.translate(self.origin.to_vec2());
-        (amount > 0.).then_some((rect, amount))
+        self.current.iter().filter_map(|(kind, painted)| {
+            let target = hovered == Some(*kind);
+            let amount = motion::unfold(ui, block_key(&self.root, *kind).with("handles"), target);
+            (amount > 0.).then(|| (*kind, painted.rect.translate(self.origin.to_vec2()), amount))
+        }).collect()
     }
 
     /// Fold away the blocks that left the timeline since the previous frame.
@@ -465,7 +467,7 @@ fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected:
     let background = if disabled { p.control } else { rgb(fill) };
     painter.rect_filled(r, RADIUS, background);
     if let Some(wave) = wave {
-        // A tint of the stripe, so the bars stay quieter than the label.
+        // Keep the waveform quieter than the label.
         let tint = theme::blend(background, rgb(stripe).gamma_multiply(0.55));
         paint_wave(&painter, r, wave, tint, 1. / ui.ctx().pixels_per_point());
     }
@@ -477,17 +479,13 @@ fn paint_block(ui: &Ui, r: Rect, (fill, stripe, ink): (u32, u32, u32), selected:
     let mut visible = r;
     visible.min.x = visible.left().max(ui.clip_rect().left());
     visible.max.x = visible.right().min(ui.clip_rect().right());
-    // Over a waveform the stripe and label sit in the band at the top.
-    let center_y = |visible: Rect| if wave.is_some() { r.top() + LABEL_BAND / 2. } else { visible.center().y };
-    if visible.width() >= 18. {
-        let bar = Rect::from_center_size(pos2(visible.left() + 10., center_y(visible)), vec2(3., (r.height()-4.).clamp(1.,16.)));
-        painter.rect_filled(bar, 1.5, if disabled { p.tertiary } else { rgb(stripe) });
-    }
+    // Over a waveform the label sits in the band at the top.
+    let label_y = if wave.is_some() { r.top() + LABEL_BAND / 2. } else { r.center().y };
     if visible.width() >= 44. && r.height() >= theme::CAPTION_LINE_H {
         let clip = visible.shrink2(vec2(5., 0.));
         let ink = if disabled { p.secondary } else { rgb(ink) };
         let galley = painter.layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.), ink);
-        let at = pos2(visible.left() + 24., center_y(visible) - galley.size().y / 2.);
+        let at = pos2(visible.left() + LABEL_INSET, label_y - galley.size().y / 2.);
         let text = Rect::from_min_size(at, galley.size());
         painter.with_clip_rect(clip).galley(at, galley, ink);
         if text.right() > clip.right() {
@@ -1041,8 +1039,9 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
         let target = drag.or_else(|| hit.and_then(|(_, target)| target).filter(|_| bg.hovered()));
         let hovered = target.and_then(Drag::grip).map(|(kind, _)| kind)
             .or_else(|| hit.map(|(kind, _)| kind).filter(|_| bg.hovered() && drag.is_none()));
+        let grip = target.and_then(Drag::grip);
         let handles = blocks.handles(ui, hovered);
-        let active_grip = blocks.finish(ui, target.and_then(Drag::grip));
+        let active_grip = blocks.finish(ui, grip);
         if !ongoing && bg.drag_started() && let (Some(d), Some(pos)) = (drag, pointer) {
             apply_drag(ed, d, pos.x, pb_of(pos.x), px_per_ms);
             if !matches!(d, Drag::Playhead) {
@@ -1144,26 +1143,32 @@ pub(super) fn draw(ui: &mut Ui, ed: &mut Editor, rows: Rows) {
             paint_playhead(&head, rect, x, if active { 5. } else { 4. }, Stroke::new(1., p.accent_line));
         }
         // Use the playhead's inset so the first and last grips are fully visible.
-        let paint_handle = |r: Rect, left, amount: f32, active| {
+        // A handle takes its block's outline colour when the block is
+        // selected, and while it is dragged; the rest stay neutral.
+        let paint_handle = |r: Rect, left, amount: f32, accent: bool| {
             let center = if left { r.left_center() } else { r.right_center() };
             if viewport.x_range().contains(center.x) {
                 let height = (r.height() - 6.).clamp(3., 26.) * amount;
                 let grip = Rect::from_center_size(center, vec2(GRIP_WIDTH * amount, height));
-                let color = if active { p.accent_line } else { p.text.gamma_multiply(0.86 * amount) };
-                head.rect_filled(grip, 3, color);
+                let (fill, line) = if accent {
+                    (p.accent_line, theme::ON_YELLOW)
+                } else {
+                    (p.text.gamma_multiply(0.86 * amount), p.inspector)
+                };
+                head.rect_filled(grip, 3, fill);
                 if grip.height() > 6. {
-                    let line = if active { theme::ON_YELLOW } else { p.inspector };
                     head.vline(center.x, grip.top() + 3. ..=grip.bottom() - 3., Stroke::new(1., line));
                 }
             }
         };
-        if let Some((r, amount)) = handles {
+        for (kind, r, amount) in &handles {
             for left in [true, false] {
-                if active_grip.is_none_or(|(_, side)| side != left && r.width() > GRIP_WIDTH * 2.) {
-                    paint_handle(r, left, amount, false);
-                }
+                let held = grip.is_some_and(|(held, side)| held == *kind && side == left);
+                if held || (r.width() <= GRIP_WIDTH * 2. && grip.is_some_and(|(k, _)| k == *kind)) { continue; }
+                paint_handle(*r, left, *amount, ed.selection == *kind);
             }
         }
+        // Keep the grabbed edge full size and on top throughout a drag.
         if let Some((r, left)) = active_grip {
             paint_handle(r, left, 1., true);
         }

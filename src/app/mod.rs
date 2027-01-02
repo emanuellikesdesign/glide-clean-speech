@@ -1390,7 +1390,7 @@ impl App {
     /// Area picker: dim the display, drag a rect, confirm with Return.
     /// Picker overlay on `display`: the area picker, or the window picker.
     fn draw_overlay(&mut self, ui: &mut egui::Ui, display: u32) {
-        use egui::{Align2, FontId, Rect, Stroke, pos2};
+        use egui::{Align2, FontId, Rect, pos2};
         widgets::modal::picker_style(ui);
         if self.area.windows.is_some() {
             self.draw_window_picker(ui, display);
@@ -1462,10 +1462,7 @@ impl App {
                 painter.rect_filled(Rect::from_min_max(pos2(full.min.x, r.bottom()), full.max), 0.0, dim);
                 painter.rect_filled(Rect::from_min_max(pos2(full.min.x, r.top()), pos2(r.left(), r.bottom())), 0.0, dim);
                 painter.rect_filled(Rect::from_min_max(pos2(r.right(), r.top()), pos2(full.max.x, r.bottom())), 0.0, dim);
-                painter.rect_stroke(r, 0.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
-                for c in corners(r) {
-                    painter.circle(c, 5.0, Color32::WHITE, Stroke::new(1.0, theme::accent()));
-                }
+                area_corners(ui, ui.id().with("area-corners"), r, pointer);
                 let label = format!("{:.0} × {:.0}", r.width(), r.height());
                 let at = if r.top() > 30.0 { r.center_top() - vec2(0.0, 10.0) } else { r.center_top() + vec2(0.0, 18.0) };
                 painter.text(at, Align2::CENTER_BOTTOM, label, FontId::proportional(theme::BODY), Color32::WHITE);
@@ -1501,7 +1498,21 @@ impl App {
             self.finish_area(outcome);
         }
     }
+}
 
+/// The area picker's outline and its corner handles. Each handle is filled
+/// with the outline's colour and eases toward the pointer as it nears.
+fn area_corners(ui: &egui::Ui, id: egui::Id, r: egui::Rect, pointer: Option<egui::Pos2>) {
+    let outline = Color32::WHITE;
+    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.5, outline), egui::StrokeKind::Outside);
+    for (index, c) in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()].into_iter().enumerate() {
+        let hot = pointer.is_some_and(|p| c.distance(p) < 12.0);
+        let grow = motion::value(ui, id.with(index), if hot { 1. } else { 0. });
+        ui.painter().circle(c, 5.0 + 1.5 * grow, outline, egui::Stroke::new(1.0 + 0.5 * grow, theme::accent()));
+    }
+}
+
+impl App {
     /// Window picker: the windows on this display are outlined; the one under
     /// the pointer (or the clicked one) is highlighted with its name, size,
     /// Resize menu and buttons to use it or adjust an area from it.
@@ -2137,6 +2148,39 @@ mod picker_tests {
         let out = overlay(&ctx, vec![], |ui| picked = card(ui, &corner));
         let rect = surface(&out).unwrap();
         assert!(rect.left() >= 12.0 && rect.top() >= 40.0 && rect.right() <= 1320.0 && rect.bottom() <= 828.0, "{rect:?}");
+    }
+
+    #[test]
+    fn corner_handles_match_the_outline_and_grow_under_the_pointer() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let r = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(400.0, 300.0));
+        let corner = r.right_bottom();
+        let away = egui::pos2(300.0, 250.0);
+        let radius = |time: f64, pointer: egui::Pos2| {
+            let out = test_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0))),
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            }, |ui| area_corners(ui, egui::Id::new("test-area"), r, Some(pointer)));
+            let circles: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) => Some((circle.center, circle.radius, circle.fill)),
+                _ => None,
+            }).collect();
+            assert_eq!(circles.len(), 4, "one handle per corner");
+            let (_, radius, fill) = circles.iter().find(|(center, _, _)| *center == corner).unwrap();
+            assert_eq!(*fill, Color32::WHITE, "handles take the outline's colour");
+            *radius
+        };
+        assert_eq!(radius(0., away), 5.0);
+        assert_eq!(radius(1., corner), 5.0, "the handle starts growing on the frame the pointer arrives");
+        let mid = radius(1.1, corner);
+        assert!(mid > 5.0 && mid < 6.5, "{mid}");
+        assert_eq!(radius(1.5, corner), 6.5);
+        assert_eq!(radius(1.6, away), 6.5);
+        assert!(radius(1.7, away) < 6.5 && radius(1.7, away) > 5.0);
+        assert_eq!(radius(2.1, away), 5.0);
     }
 
     #[test]

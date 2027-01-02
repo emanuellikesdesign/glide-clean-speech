@@ -215,11 +215,77 @@ fn split_separates_the_painted_edges_without_moving_the_edit() {
             && (r.rect.center().x == GUTTER + 1. || r.rect.center().x == GUTTER + 199.) => Some(r.rect.height()),
         _ => None,
     }).collect::<Vec<_>>();
+    // Handles grow over twice the base duration and fold away faster.
     assert!(handles(0.41).is_empty());
     let mid = handles(0.47);
     assert_eq!(mid.len(), 2);
     assert!(mid.iter().all(|h| *h > 0. && *h < 26.));
-    assert_eq!(handles(0.7), [26., 26.]);
+    assert_eq!(handles(0.75), [26., 26.]);
+}
+
+#[test]
+fn handles_fold_from_one_block_while_they_grow_on_the_next_and_match_the_outline() {
+    use egui::RawInput;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Handles.glide");
+    crate::synth::write_package(&path, 2., 640, 400).unwrap();
+    let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+    ed.px_per_sec = 200.;
+    ed.seek(1000.);
+    ed.split();
+    let ids: Vec<u64> = ed.project.timeline.slices.iter().map(|s| s.id).collect();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let render = |ed: &mut Editor, time, pointer: Option<egui::Pos2>| {
+        crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(720., 360.))),
+            time: Some(time),
+            events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
+            ..Default::default()
+        }, |panel| ui(panel, ed))
+    };
+    let y = RULER_H + 22.;
+    // Each block's two handles: the edge they sit on, their height and fill.
+    let handles = |out: &egui::FullOutput| out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.rect.center().y == y && r.rect.height() <= 26.001 && r.rect.width() <= 8.001 => {
+            Some((r.rect.center().x, r.rect.height(), r.fill))
+        }
+        _ => None,
+    }).collect::<Vec<_>>();
+    let (first, second) = (pos2(GUTTER + 60., y), pos2(GUTTER + 260., y));
+    let edges = |blocks: &[f32]| blocks.iter().map(|&left| vec![left + 1., left + 199.]).flatten().collect::<Vec<_>>();
+
+    render(&mut ed, 0., None);
+    render(&mut ed, 1., Some(first));
+    let grown = handles(&render(&mut ed, 1.5, Some(first)));
+    assert_eq!(grown.iter().map(|h| h.1).collect::<Vec<_>>(), [26., 26.]);
+
+    // Moving to the next block folds the first pair away while the next grows.
+    let leaving = handles(&render(&mut ed, 1.6, Some(second)));
+    assert_eq!(leaving.iter().map(|h| h.0).collect::<Vec<_>>(), edges(&[GUTTER]));
+    let crossing = handles(&render(&mut ed, 1.72, Some(second)));
+    let mut sorted = crossing.clone();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(sorted.iter().map(|h| h.0).collect::<Vec<_>>(), edges(&[GUTTER, GUTTER + 200.]), "both pairs are on their way: {crossing:?}");
+    assert!(sorted[..2].iter().all(|h| h.1 < 26. && h.1 > 0.) && sorted[2..].iter().all(|h| h.1 < 26. && h.1 > 0.),
+        "the old pair folds and the new one grows: {sorted:?}");
+    let moved = handles(&render(&mut ed, 2.2, Some(second)));
+    assert_eq!(moved.iter().map(|h| h.0).collect::<Vec<_>>(), edges(&[GUTTER + 200.]));
+    assert_eq!(moved.iter().map(|h| h.1).collect::<Vec<_>>(), [26., 26.]);
+
+    // A hovered block's handles are neutral, with a line in the surface colour.
+    let p = theme::palette(false);
+    assert!(moved.iter().all(|h| h.2 == p.text.gamma_multiply(0.86)), "{moved:?}");
+    assert!(render(&mut ed, 2.3, Some(second)).shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::LineSegment { stroke, .. } if stroke.color == p.inspector)));
+
+    // A selected block's handles match its outline.
+    ed.selection = Selection::Slice(ids[1]);
+    let selected = handles(&render(&mut ed, 2.4, Some(second)));
+    assert!(selected.iter().all(|h| h.2 == p.accent_line), "{selected:?}");
+    assert!(render(&mut ed, 2.5, Some(second)).shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::LineSegment { stroke, .. } if stroke.color == theme::ON_YELLOW)));
+    drop(ed);
 }
 
 #[test]
@@ -502,6 +568,25 @@ fn only_truncated_block_labels_fade() {
                 && m.vertices[1].pos.x == 10. + width - 5.
         ));
         assert_eq!(faded, truncated);
+    }
+}
+
+#[test]
+fn blocks_have_no_colour_bar_and_labels_start_near_the_edge() {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    for kind in [Selection::Slice(1), Selection::Zoom(1), Selection::Mask(1), Selection::Layout(1), Selection::VoiceOver(1)] {
+        let output = crate::app::test_frame(&ctx, Default::default(), |ui| {
+            let rect = Rect::from_min_size(pos2(10., 10.), vec2(200., TRACK_H));
+            paint_block(ui, rect, colors(kind, true).unwrap(), false, false, "Label", 1., None);
+        });
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.width() < 8.)),
+            "{kind:?} still paints a bar");
+        let label = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Label" => Some(t.pos.x),
+            _ => None,
+        }).unwrap();
+        assert!((label - (10. + LABEL_INSET)).abs() < 0.01, "{kind:?}: label at {label}");
     }
 }
 

@@ -21,7 +21,7 @@ fn cut_separator_aligns_with_the_text_and_takes_one_point() {
     assert_eq!(line, &[Pos2::new(0., 0.5), Pos2::new(280., 0.5)]);
     assert_eq!(bottom, 1.);
     let margin = cut_margin();
-    assert_eq!((margin.left, margin.right), (0, 0));
+    assert_eq!((margin.left, margin.right), (8, 8));
     let text = theme::BODY_LINE_H + DURATION_GAP + theme::CAPTION_LINE_H;
     assert_eq!(text + margin.sum().y + bottom, 64.);
 }
@@ -82,7 +82,7 @@ fn long_cut_keeps_preview_and_restore_in_their_columns() {
             ..Default::default()
         };
         let output = crate::app::test_frame(&ctx, input, |ui| {
-            action = cut_row(ui, (11, 750000.), &words, &timing, selected, false, Action::Restore(11));
+            action = cut_row(ui, (11, 750000.), &words, &timing, selected, false, Action::Restore(11)).0;
             assert!(ui.min_rect().width() <= width + 0.5);
             row = ui.min_rect();
         });
@@ -164,6 +164,80 @@ fn long_cut_keeps_preview_and_restore_in_their_columns() {
     let pos = egui::pos2(13., row.bottom() - 2.);
     render(vec![Event::PointerMoved(pos), click(pos, true)], true);
     assert_eq!(render(vec![click(pos, false)], true).0, Some(Action::Listen(11)));
+}
+
+#[test]
+fn a_hovered_row_lights_up_and_shows_the_preview_icon_beside_its_words() {
+    let ctx = Context::default();
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let width = theme::PANEL_W - 2. * f32::from(theme::PANEL_INSET);
+    let words = "a long repeated phrase ".repeat(6);
+    let render = |events: Vec<Event>, playing: bool, selected: bool| {
+        let (mut action, mut row) = (None, Rect::NOTHING);
+        let output = crate::app::test_frame(&ctx, RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
+            events,
+            ..Default::default()
+        }, |ui| {
+            let (edit, bounds) = cut_frame(ui, true, 0, 1000., &words, "− 0.10 sec", selected, playing, Action::Restore(0));
+            action = edit;
+            row = bounds.rect;
+        });
+        let p = theme::palette(false);
+        let highlight: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == p.hover || rect.fill == p.pressed => Some((rect.rect, rect.fill)),
+            _ => None,
+        }).collect();
+        (action, row, highlight, output)
+    };
+    // The bounds of an icon painted in this frame, if any.
+    let painted = |output: &egui::FullOutput, slug: &str| {
+        let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(egui::Id::new(("chunk-icon", slug)))).map(|t| t.id())?;
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+    };
+    let text_right = width - f32::from(cut_margin().right) - ACTION_SIZE - CUT_GAP - PREVIEW_ROOM;
+
+    // At rest the row is plain and shows no icon.
+    let (_, row, highlight, output) = render(vec![], false, false);
+    assert!(painted(&output, "play").is_none() && painted(&output, "pause").is_none(), "no icon at rest");
+    assert_eq!(highlight.len(), 0, "{highlight:?}");
+    assert!((row.width() - width).abs() < 0.5, "the row spans the list: {row:?}");
+
+    // Under the pointer the row highlights and the play icon appears beside the words.
+    let pointer = egui::pos2(40., row.center().y);
+    let (_, row, highlight, output) = render(vec![Event::PointerMoved(pointer)], false, false);
+    assert!(painted(&output, "pause").is_none(), "nothing to pause at rest");
+    assert_eq!(highlight.len(), 1, "{highlight:?}");
+    assert_eq!(highlight[0], (row, theme::palette(false).hover));
+    let icon = painted(&output, "play").expect("the play icon is painted");
+    assert!((icon.center().x - (text_right + PREVIEW_ROOM / 2.)).abs() < 1., "{icon:?}");
+    // Level with the words, whose block sits a little above the row's middle.
+    let words_middle = row.top() + f32::from(cut_margin().top) + (theme::BODY_LINE_H + DURATION_GAP + theme::CAPTION_LINE_H) / 2.;
+    assert!((icon.center().y - words_middle).abs() < 1., "{icon:?}");
+    // Wrapped words end before the icon's room.
+    let title = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == words => Some(text.galley.rect.translate(text.pos.to_vec2())),
+        _ => None,
+    }).unwrap();
+    assert!(title.right() <= text_right + 0.5, "{title:?} runs under the preview icon at {text_right}");
+
+    // The cut being played keeps its own, darker row.
+    let (_, row, highlight, _) = render(vec![], false, true);
+    assert_eq!(highlight, vec![(row, theme::palette(false).pressed)]);
+
+    // While it plays, the icon offers a pause.
+    let (.., output) = render(vec![Event::PointerMoved(pointer)], true, true);
+    assert!(painted(&output, "play").is_none() && painted(&output, "pause").is_some(), "the icon offers a pause while the cut plays");
+
+    // Clicking the words still previews the cut.
+    let click = |pressed| Event::PointerButton { pos: pointer, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    render(vec![Event::PointerMoved(pointer), click(true)], false, false);
+    let (action, ..) = render(vec![click(false)], false, false);
+    assert_eq!(action, Some(Action::Listen(0)));
 }
 
 #[test]

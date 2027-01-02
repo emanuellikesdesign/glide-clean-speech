@@ -329,9 +329,10 @@ struct ValueMotion {
     value: f32,
 }
 
-/// Unit marks are only a few points tall, so they take longer than other
-/// transitions. They rise over twice the base duration, slowing as they go,
-/// and fold away a little faster. Returns how far they have grown, from 0 to 1.
+/// Unit marks and trim handles are only a few points wide, so they take
+/// longer than other transitions. They grow over twice the base duration,
+/// slowing as they go, and fold away a little faster. Returns how far they
+/// have grown, from 0 to 1.
 pub fn unfold(ui: &Ui, id: impl egui::AsId, target: bool) -> f32 {
     let base = ui.style().animation_time;
     let (duration, curve) = if target {
