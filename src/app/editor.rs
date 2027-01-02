@@ -125,7 +125,7 @@ pub struct Editor {
     playing: Option<(Instant, f64)>,
     pub selection: Selection,
     pub tab: Tab,
-    inspector_hidden: bool,
+    pub(super) inspector_hidden: bool,
     pub(super) editing_captions: bool,
     pub(super) split_pair: Option<(u64, u64)>,
     undo: Vec<Project>,

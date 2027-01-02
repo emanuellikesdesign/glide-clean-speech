@@ -202,11 +202,16 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
         Some((parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?))
     });
     let mut gesture_y = None;
+    // Capture the closing panel at 40 ms intervals after preview warmup.
+    let slide = shot.menu.as_deref().and_then(|m| m.strip_prefix("slide-")?.parse::<usize>().ok());
     let mut last = None;
-    for i in 0..8 {
+    for i in 0..if slide.is_some() { 10 } else { 8 } {
+        if slide.is_some() && i == 5 && let Some(ed) = &mut editor {
+            ed.inspector_hidden = true;
+        }
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
-            time: Some(i as f64 * 0.1),
+            time: Some(i as f64 * if slide.is_some() { 0.04 } else { 0.1 }),
             system_theme: Some(if shot.dark { egui::Theme::Dark } else { egui::Theme::Light }),
             ..Default::default()
         };
@@ -380,7 +385,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
             }
         }
         out.textures_delta.clear();
-        if gesture.is_some_and(|(_, frame)| frame != i) {
+        if gesture.is_some_and(|(_, frame)| frame != i) || slide.is_some_and(|frame| frame.min(5) + 4 != i) {
             continue;
         }
         last = Some(out);
