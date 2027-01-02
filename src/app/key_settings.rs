@@ -6,9 +6,7 @@ use anyhow::{Result, bail};
 use egui::{Id, Key, Margin, Modifiers, Stroke, Ui, vec2};
 use zeroize::{Zeroize, Zeroizing};
 
-// Four equal columns, with the last two reserved for footer actions.
-const COL: f32 = 96.;
-const WIDTH: f32 = 4. * COL + 3. * theme::ROW_GAP;
+/// Room between the key field's edge and its text.
 const FIELD_INSET: f32 = 8.;
 fn modal_id() -> Id {
     Id::new("mistral-settings")
@@ -41,6 +39,17 @@ enum Mode {
     View,
     Replace,
     Remove,
+}
+
+/// What the dialog can be asked to do from its action row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeyAction {
+    RemoveKey,
+    AskToRemove,
+    AskToReplace,
+    Save,
+    Cancel,
+    Done,
 }
 
 /// What an action in the modal's action row did.
@@ -140,18 +149,23 @@ impl Dialog {
         }
     }
 
-    /// The action row. Removing a key is never the primary action: Cancel is.
-    fn actions(&self) -> Vec<Action> {
+    /// The action row, left to right. Removing a key is never the primary
+    /// action: Cancel is.
+    fn actions(&self) -> Vec<(KeyAction, Action)> {
         match self.mode {
-            Mode::Remove => vec![Action::destructive("Remove key"), Action::primary("Cancel")],
-            Mode::Replace => vec![Action::secondary("Cancel"), self.save_action()],
-            Mode::View if self.saved => vec![Action::destructive("Remove…"), Action::primary("Done")],
-            Mode::View => vec![Action::secondary("Cancel"), self.save_action()],
+            Mode::Remove => vec![(KeyAction::RemoveKey, Action::destructive("Remove key")), (KeyAction::Cancel, Action::primary("Cancel"))],
+            Mode::Replace => vec![(KeyAction::Cancel, Action::secondary("Cancel")), (KeyAction::Save, self.save_action())],
+            Mode::View if self.saved => vec![
+                (KeyAction::AskToRemove, Action::destructive("Remove…")),
+                (KeyAction::AskToReplace, Action::secondary("Replace…")),
+                (KeyAction::Done, Action::primary("Done")),
+            ],
+            Mode::View => vec![(KeyAction::Cancel, Action::secondary("Cancel")), (KeyAction::Save, self.save_action())],
         }
     }
 
     /// Save key, or Replace key when one is saved. Until there is input, the
-    /// action stays visible and says why it waits.
+    /// action waits and says why on hover.
     fn save_action(&self) -> Action {
         let label = if self.saved { "Replace key" } else { "Save key" };
         if self.input.trim().is_empty() {
@@ -161,12 +175,10 @@ impl Dialog {
         }
     }
 
-    /// Run the action at `index` of [`Self::actions`]. Enter runs the last
-    /// one, the primary action.
-    fn act(&mut self, index: usize) -> Outcome {
-        match (self.mode, index) {
-            // Remove key confirms; Remove… asks for it.
-            (Mode::Remove, 0) => match self.store.remove() {
+    /// Run an action from [`Self::actions`]. Enter runs the primary one.
+    fn act(&mut self, action: KeyAction) -> Outcome {
+        match action {
+            KeyAction::RemoveKey => match self.store.remove() {
                 Ok(()) => {
                     self.reset(Mode::View);
                     self.saved = false;
@@ -178,27 +190,26 @@ impl Dialog {
                     Outcome::Stay
                 }
             },
-            (Mode::Remove, _) => {
-                self.reset(Mode::View);
-                Outcome::Stay
-            }
-            (Mode::View, 0) if self.saved => {
+            KeyAction::AskToRemove => {
                 self.reset(Mode::Remove);
                 Outcome::Stay
             }
-            // Cancel leaves replacement for a saved key and closes otherwise.
-            (_, 0) => {
-                if self.saved {
+            KeyAction::AskToReplace => {
+                self.reset(Mode::Replace);
+                Outcome::Stay
+            }
+            KeyAction::Save => self.save(),
+            // Cancel backs out of a removal confirmation or of replacing a
+            // saved key, and closes the dialog otherwise.
+            KeyAction::Cancel => {
+                if self.mode == Mode::Remove || self.saved {
                     self.reset(Mode::View);
                     Outcome::Stay
                 } else {
                     Outcome::Close
                 }
             }
-            // Done.
-            (_, _) if !self.editing() => Outcome::Close,
-            // Save key or Replace key. Without input the action is disabled.
-            (_, _) => self.save(),
+            KeyAction::Done => Outcome::Close,
         }
     }
 
@@ -219,98 +230,74 @@ impl Dialog {
         }
     }
 
+    /// The key field. The only other thing in it is the button that shows or
+    /// hides the key.
     fn field(&mut self, ui: &mut Ui) {
-        let field_label = if self.saved { "New API key" } else { "API key" };
-        let label = widgets::menu_section(ui, field_label);
-        ui.horizontal(|ui| {
-            let p = theme::pal(ui);
-            let field_width = WIDTH - COL - theme::ROW_GAP;
-            let radius = egui::CornerRadius::same(7);
-            // One outer frame owns the fill and border; the inner editor has no frame.
-            let frame = egui::Frame::new()
-                .fill(p.field)
-                .corner_radius(radius)
-                .inner_margin(Margin::symmetric(FIELD_INSET as i8, 0))
-                .show(ui, |ui| {
-                    widgets::singleline_text_edit(&mut *self.input)
+        let p = theme::pal(ui);
+        let radius = egui::CornerRadius::same(7);
+        // One outer frame owns the fill and border. The editor inside has no
+        // frame of its own.
+        let frame = egui::Frame::new()
+            .fill(p.field)
+            .corner_radius(radius)
+            .inner_margin(Margin::symmetric(FIELD_INSET as i8, 0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = theme::DETAIL_GAP;
+                ui.horizontal(|ui| {
+                    let editor = ui.available_width() - 20.0 - theme::DETAIL_GAP;
+                    let field = widgets::singleline_text_edit(&mut *self.input)
                         .frame(egui::Frame::NONE)
                         .margin(Margin::ZERO)
                         .password(!self.reveal)
                         .hint_text("Paste your Mistral API key")
-                        .desired_width(field_width - 2. * FIELD_INSET)
-                        .min_size(vec2(field_width - 2. * FIELD_INSET, theme::CONTROL_H))
-                        .show(ui)
-                });
-            let frame_rect = frame.response.rect;
-            let mut field = frame.inner;
-            let _ = (*field.response).clone().labelled_by(label.id);
-            field.state.clear_undoer();
-            if self.focus {
-                field.response.request_focus();
-                self.focus = false;
-            }
-            let border = if field.response.has_focus() {
-                Stroke::new(1.5, p.accent_line)
-            } else {
-                Stroke::new(1., p.control_border)
-            };
-            ui.painter()
-                .rect_stroke(frame_rect, radius, border, egui::StrokeKind::Inside);
-            if field.response.changed() {
-                self.error = None;
-                self.removed = false;
-            }
-            if ui
-                .add_enabled(
-                    !self.input.is_empty(),
-                    egui::Button::new(if self.reveal { "Hide" } else { "Show" })
-                        .min_size(vec2(COL, theme::CONTROL_H)),
-                )
-                .clicked()
-            {
+                        .desired_width(editor)
+                        .min_size(vec2(editor, theme::CONTROL_H))
+                        .show(ui);
+                    let eye = widgets::reveal(ui, self.reveal, if self.reveal { "Hide key" } else { "Show key" });
+                    (field, eye.clicked())
+                })
+                .inner
+            });
+        let (mut field, toggled) = frame.inner;
+        field.state.clear_undoer();
+        // The field keeps the keyboard, also right after a click on the eye.
+        if self.focus || toggled {
+            field.response.request_focus();
+            self.focus = false;
+            if toggled {
                 self.reveal = !self.reveal;
             }
-        });
-        widgets::caption(
-            ui,
-            if self.removed {
-                "Key removed from macOS Keychain."
-            } else if self.saved {
-                "Saving replaces the key in macOS Keychain for the app and CLI."
-            } else {
-                "Glide saves the key in macOS Keychain and checks it on first use."
-            },
-        );
+        }
+        let border = if field.response.has_focus() {
+            Stroke::new(1.5, p.accent_line)
+        } else {
+            Stroke::new(1., p.control_border)
+        };
+        ui.painter()
+            .rect_stroke(frame.response.rect, radius, border, egui::StrokeKind::Inside);
+        if field.response.changed() {
+            self.error = None;
+            self.removed = false;
+        }
     }
 
     fn content(&mut self, ui: &mut Ui) {
+        let text = theme::pal(ui).text;
         if self.environment_override {
             widgets::gap(ui, theme::GROUP_GAP);
-            ui.label(theme::text(theme::TypeRole::Heading, "Using MISTRAL_API_KEY", theme::pal(ui).text));
-            widgets::caption(
-                ui,
-                "The environment variable takes priority. Changes here only affect Keychain.",
-            );
+            centered(ui, theme::TypeRole::Heading, "Using MISTRAL_API_KEY", text);
+            centered(ui, theme::TypeRole::Caption, "The environment variable takes priority. Changes here only affect Keychain.", theme::pal(ui).secondary);
         }
         // Removing asks only for a confirmation.
         if self.mode != Mode::Remove {
             widgets::gap(ui, theme::GROUP_GAP);
             if self.editing() {
+                if self.removed {
+                    centered(ui, theme::TypeRole::Caption, "Key removed from macOS Keychain.", theme::pal(ui).secondary);
+                }
                 self.field(ui);
             } else {
-                widgets::control_row(ui, "Saved in macOS Keychain", theme::CONTROL_H, |ui| {
-                    if ui.add_sized(vec2(COL, theme::CONTROL_H), egui::Button::new("Replace…")).clicked() {
-                        self.reset(Mode::Replace);
-                    }
-                });
-                widgets::caption(
-                    ui,
-                    if self.removed {
-                        "Key removed from macOS Keychain."
-                    } else {
-                        "Saving replaces the key in macOS Keychain for the app and CLI."
-                    },
-                );
+                centered(ui, theme::TypeRole::Body, "Saved in macOS Keychain", text);
             }
         }
         if let Some(error) = &self.error {
@@ -324,10 +311,20 @@ impl Dialog {
             widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
                 let mut job = theme::layout_job(theme::TypeRole::Body, error.as_str(), warning, ui.available_width());
                 job.wrap.break_anywhere = true;
-                ui.add(egui::Label::new(job));
+                job.halign = egui::Align::Center;
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(job));
+                });
             });
         }
     }
+}
+
+/// One line of the dialog's copy, centred on its axis.
+fn centered(ui: &mut Ui, role: theme::TypeRole, text: &str, color: egui::Color32) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.label(theme::text(role, text, color));
+    });
 }
 
 /// Return true after a successful save or removal.
@@ -348,14 +345,16 @@ fn show_with(ui: &mut Ui, dialog: &mut Option<Dialog>, available: bool, load: im
         *dialog = Some(load());
     }
     let Some(state) = dialog else { return false };
+    let actions = state.actions();
     let out = Modal::new(modal_id(), state.title())
         .description(state.description())
-        .actions(state.actions())
+        .centered(true)
+        .actions(actions.iter().map(|(_, action)| action.clone()))
         .show(&ctx, |ui| state.content(ui));
     let mut close = out.closed;
     let mut changed = false;
     if let Some(index) = out.action {
-        match state.act(index) {
+        match state.act(actions[index].0) {
             Outcome::Stay => {}
             Outcome::Close => close = true,
             Outcome::Changed => changed = true,

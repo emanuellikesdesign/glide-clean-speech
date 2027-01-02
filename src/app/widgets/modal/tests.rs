@@ -131,9 +131,9 @@ fn primary_button(out: &egui::FullOutput) -> egui::Rect {
 
 /// A flat action has no idle fill. Its label sits 8 pt inside the button.
 fn flat_action(out: &egui::FullOutput, label: &str) -> egui::Rect {
+    // A flat action hugs its label: 8 pt of padding on either side.
     let (ink, box_) = (center_of(out, label), bounds(out, label));
-    let width = (box_.width() + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W);
-    egui::Rect::from_min_size(egui::pos2(box_.left() - 8.0, ink.y - theme::CONTROL_H / 2.0), vec2(width, theme::CONTROL_H))
+    egui::Rect::from_min_size(egui::pos2(box_.left() - 8.0, ink.y - theme::CONTROL_H / 2.0), vec2(box_.width() + 16.0, theme::CONTROL_H))
 }
 
 fn focus_ring(out: &egui::FullOutput, rect: egui::Rect, color: Color32) -> bool {
@@ -489,10 +489,9 @@ fn actions_keep_their_focus_when_the_content_above_them_changes() {
 }
 
 #[test]
-fn a_disabled_primary_action_stays_neutral_and_readable() {
+fn a_primary_action_that_waits_keeps_the_accent_and_stays_readable() {
     for dark in [false, true] {
         let ctx = context(dark);
-        let p = theme::palette(dark);
         let id = egui::Id::new("disabled");
         let (_, out) = settled(
             &ctx,
@@ -503,14 +502,12 @@ fn a_disabled_primary_action_stays_neutral_and_readable() {
             },
         );
         let label = text(&out, "Export MP4");
-        assert_eq!(label.opacity_factor, 1.0, "dark={dark}: a disabled label was faded");
-        assert_eq!(color_of(label), p.secondary);
+        assert_eq!(label.opacity_factor, 1.0, "dark={dark}: the label was faded");
+        // The dialog still shows which action is the primary one.
+        assert_eq!(color_of(label), theme::ON_YELLOW);
         let at = label.visual_bounding_rect().center();
-        let fill = |color| {
-            rects(&out).iter().any(|shape| shape.rect.contains(at) && shape.fill == color)
-        };
-        assert!(fill(p.control), "dark={dark}: the disabled action should be a quiet control");
-        assert!(!fill(theme::accent()), "dark={dark}: a disabled action should not keep the accent fill");
+        assert!(rects(&out).iter().any(|shape| shape.rect.contains(at) && shape.fill == theme::accent()),
+            "dark={dark}: a waiting primary action should keep the accent fill");
     }
 }
 
@@ -520,13 +517,19 @@ fn a_destructive_action_hovers_in_the_warning_color() {
     let p = theme::palette(false);
     let id = egui::Id::new("hover");
     let (_, idle) = settled(&ctx, vec![], || sample(id), |_| ());
-    let remove = flat_action(&idle, "Remove");
-    assert_eq!(color_of(text(&idle, "Remove")), p.warning);
-    let (_, hovered) = step(&ctx, vec![egui::Event::PointerMoved(remove.center())], sample(id), |_| ());
-    assert!(painted(&hovered, remove, p.warning.gamma_multiply(0.14)), "hovering a destructive action should tint it with the warning color");
-    let cancel = flat_action(&idle, "Cancel");
-    let (_, hovered) = step(&ctx, vec![egui::Event::PointerMoved(cancel.center())], sample(id), |_| ());
-    assert!(painted(&hovered, cancel, p.hover), "a secondary action should keep the plain hover");
+    let remove = center_of(&idle, "Remove");
+    let (_, hovered) = step(&ctx, vec![egui::Event::PointerMoved(remove)], sample(id), |_| ());
+    let fill = |out: &egui::FullOutput, color| {
+        rects(out).iter().find(|shape| shape.fill == color).map(|shape| shape.rect)
+    };
+    let tint = fill(&hovered, p.warning.gamma_multiply(0.14)).expect("hovering a destructive action should tint it with the warning color");
+    assert_eq!(tint.height(), theme::CONTROL_H);
+    assert!(tint.contains_rect(bounds(&idle, "Remove")));
+    assert_eq!(color_of(text(&hovered, "Remove")), p.warning);
+    let cancel = center_of(&idle, "Cancel");
+    let (_, hovered) = step(&ctx, vec![egui::Event::PointerMoved(cancel)], sample(id), |_| ());
+    let plain = fill(&hovered, p.hover).expect("a secondary action should keep the plain hover");
+    assert!(plain.contains_rect(bounds(&idle, "Cancel")));
 }
 
 #[test]

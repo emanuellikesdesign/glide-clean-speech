@@ -28,8 +28,27 @@ pub fn title_text(ui: &mut Ui, text: &str) -> Response {
 }
 
 /// The sentence under a dialog title.
-pub fn description_text(ui: &mut Ui, text: &str) -> Response {
-    ui.label(theme::text(theme::TypeRole::Body, text, pal(ui).secondary))
+pub fn description_text(ui: &mut Ui, text: &str, centered: bool) -> Response {
+    text_label(ui, theme::TypeRole::Body, text, centered)
+}
+
+/// A small note over the actions.
+fn note_text(ui: &mut Ui, text: &str, centered: bool) -> Response {
+    text_label(ui, theme::TypeRole::Caption, text, centered)
+}
+
+fn text_label(ui: &mut Ui, role: theme::TypeRole, text: &str, centered: bool) -> Response {
+    let text = theme::text(role, text, pal(ui).secondary);
+    if centered {
+        centred(ui, |ui| ui.label(text)).inner
+    } else {
+        ui.label(text)
+    }
+}
+
+/// Lay `add` out across the full width with each widget centred on the axis.
+fn centred<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::top_down(egui::Align::Center), add)
 }
 
 /// A compact strip on the shared surface. Its buttons set the height.
@@ -114,10 +133,10 @@ struct DrawnActions {
 /// its left in the order given. Returns the action that was clicked. `id`
 /// tells this surface's row apart from any other drawn in the same frame.
 pub fn action_row(ui: &mut Ui, id: egui::Id, actions: &[Action]) -> Option<usize> {
-    draw_actions(ui, id, actions).clicked
+    draw_actions(ui, id, actions, false).clicked
 }
 
-fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action]) -> DrawnActions {
+fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool) -> DrawnActions {
     let mut drawn = DrawnActions { clicked: None, focus: None };
     if actions.is_empty() {
         return drawn;
@@ -135,26 +154,51 @@ fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action]) -> DrawnActions {
     // and only as tall as its buttons.
     let row_id = id.with("modal-actions");
     ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
-            for index in order {
-                let response = ui.push_id(index, |ui| action_button(ui, &actions[index])).inner;
-                if response.clicked() {
-                    drawn.clicked = Some(index);
-                }
-                if Some(index) == primary || (primary.is_none() && Some(index) == last) {
-                    drawn.focus = Some(response.clone());
-                }
+        let mut place = |ui: &mut Ui, index: usize| {
+            let response = ui.push_id(index, |ui| action_button(ui, &actions[index])).inner;
+            if response.clicked() {
+                drawn.clicked = Some(index);
             }
-        })
+            if Some(index) == primary || (primary.is_none() && Some(index) == last) {
+                drawn.focus = Some(response.clone());
+            }
+        };
+        if centered {
+            // The actions sit as one group on the dialog's axis.
+            let group: f32 = actions.iter().map(|action| action_width(ui, action)).sum::<f32>()
+                + theme::ROW_GAP * actions.len().saturating_sub(1) as f32;
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add_space(((ui.available_width() - group) / 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+                for index in 0..actions.len() {
+                    place(ui, index);
+                }
+            });
+        } else {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
+                for index in order {
+                    place(ui, index);
+                }
+            });
+        }
     });
     drawn
 }
 
-fn action_button(ui: &mut Ui, action: &Action) -> Response {
-    let role = if action.kind == ActionKind::Primary { theme::TypeRole::PrimaryButton } else { theme::TypeRole::Button };
+/// How wide an action's button is.
+fn action_width(ui: &Ui, action: &Action) -> f32 {
+    let primary = action.kind == ActionKind::Primary;
+    let role = if primary { theme::TypeRole::PrimaryButton } else { theme::TypeRole::Button };
     let label = ui.painter().layout_no_wrap(action.label.clone(), role.font(), pal(ui).text).size().x;
-    let size = vec2((label + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W), theme::CONTROL_H);
+    // A flat action is only as wide as its label and its padding, so the label
+    // sits centred in it. A filled button keeps a similar footprint whatever
+    // its label says.
+    if primary { (label + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W) } else { button_width(ui, &action.label, false) }
+}
+
+fn action_button(ui: &mut Ui, action: &Action) -> Response {
+    let size = vec2(action_width(ui, action), theme::CONTROL_H);
     let response = match action.kind {
         ActionKind::Primary => primary_action(ui, &action.label, size, action.enabled),
         ActionKind::Secondary => text_button(ui, &action.label, None, false, action.enabled, size, TextButtonKind::Quiet),
@@ -166,20 +210,19 @@ fn action_button(ui: &mut Ui, action: &Action) -> Response {
     }
 }
 
-/// The primary action. A disabled one stays neutral and readable instead of
-/// fading its label into the accent fill.
+/// The primary action. One that has to wait keeps the accent fill, so the
+/// dialog always shows which action is the primary one, and explains on hover.
 fn primary_action(ui: &mut Ui, label: &str, size: egui::Vec2, enabled: bool) -> Response {
     if !enabled {
-        let p = pal(ui);
         return ui
             .scope(|ui| {
-                // Disabled controls stay quiet without fading their labels into the fill.
+                // No fade: the label stays readable on the accent fill.
                 ui.visuals_mut().disabled_alpha = 1.0;
                 ui.add_enabled(
                     false,
-                    egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, p.secondary))
-                        .fill(p.control)
-                        .stroke(Stroke::new(1., p.control_border))
+                    egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, theme::ON_YELLOW))
+                        .fill(theme::accent())
+                        .stroke(Stroke::new(1., pal(ui).accent_line))
                         .corner_radius(CornerRadius::same(7))
                         .min_size(size),
                 )
@@ -214,6 +257,7 @@ pub struct Modal {
     status: Option<String>,
     actions: Vec<Action>,
     closable: bool,
+    centered: bool,
     width: f32,
 }
 
@@ -238,6 +282,7 @@ impl Modal {
             status: None,
             actions: Vec::new(),
             closable: true,
+            centered: false,
             width: CONTENT_W,
         }
     }
@@ -264,13 +309,21 @@ impl Modal {
         self
     }
 
+    /// Centre the title, the description and the action row, and bring the
+    /// actions up under the content with no divider between. This suits a
+    /// short prompt, such as asking for a key.
+    pub fn centered(mut self, centered: bool) -> Self {
+        self.centered = centered;
+        self
+    }
+
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self
     }
 
     pub fn show<T>(self, ctx: &egui::Context, content: impl FnOnce(&mut Ui) -> T) -> ModalResponse<T> {
-        let Self { id, title, description, status, actions, closable, width } = self;
+        let Self { id, title, description, status, actions, closable, centered, width } = self;
         // The layer of `egui::Modal::default_area`.
         let layer = egui::LayerId::new(egui::Order::Foreground, id);
         let first_frame = !ctx.memory(|m| m.areas().visible_last_frame(&layer));
@@ -301,19 +354,24 @@ impl Modal {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(theme::ROW_GAP, theme::ROW_GAP);
-                let dismiss_clicked = title_row(ui, &title, Some(closable));
+                let dismiss_clicked = title_row(ui, &title, Some(closable), centered);
                 if let Some(text) = &description {
-                    description_text(ui, text);
+                    description_text(ui, text, centered);
                 }
                 let inner = body(ui, content);
                 if !actions.is_empty() {
                     if let Some(text) = &status {
                         gap(ui, theme::GROUP_GAP);
-                        caption(ui, text);
+                        note_text(ui, text, centered);
                     }
-                    divider(ui, theme::GROUP_GAP);
+                    if centered {
+                        // The actions hug the content.
+                        gap(ui, theme::GROUP_GAP);
+                    } else {
+                        divider(ui, theme::GROUP_GAP);
+                    }
                 }
-                (inner, draw_actions(ui, id, &actions), dismiss_clicked)
+                (inner, draw_actions(ui, id, &actions, centered), dismiss_clicked)
             });
         let wanted_out = out.should_close();
         let (inner, drawn, dismiss_clicked) = out.inner;
@@ -396,10 +454,10 @@ impl Card {
             surface(ui)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(theme::ROW_GAP, theme::ROW_GAP);
-                    title_row(ui, &title, None);
+                    title_row(ui, &title, None, false);
                     match &description {
                         Some(text) => {
-                            description_text(ui, text);
+                            description_text(ui, text, false);
                         }
                         None => {
                             ui.allocate_exact_size(vec2(ui.available_width(), theme::BODY_LINE_H), Sense::hover());
@@ -407,7 +465,7 @@ impl Card {
                     }
                     body(ui, content);
                     divider(ui, theme::GROUP_GAP);
-                    draw_actions(ui, id, &actions).clicked
+                    draw_actions(ui, id, &actions, false).clicked
                 })
                 .inner
         })
@@ -416,11 +474,21 @@ impl Card {
 }
 
 /// The title row: the title on the left and, for a modal, the dismiss button
-/// on the right. Returns whether the dismiss button was clicked.
-fn title_row(ui: &mut Ui, title: &str, closable: Option<bool>) -> bool {
+/// on the right. A centered title sits on the dialog's axis, with as much
+/// room on the left as the dismiss button takes on the right. Returns whether
+/// the dismiss button was clicked.
+fn title_row(ui: &mut Ui, title: &str, closable: Option<bool>, centered: bool) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
-        title_text(ui, title);
+        if centered {
+            // As much room on the left as the dismiss button takes on the
+            // right, so the title lands on the dialog's axis.
+            ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
+            let room = ui.available_width() - 20.0 - theme::ROW_GAP;
+            ui.allocate_ui_with_layout(vec2(room, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| title_text(ui, title));
+        } else {
+            title_text(ui, title);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(closable) = closable {
                 let dismiss = if closable {

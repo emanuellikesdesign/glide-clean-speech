@@ -14,6 +14,42 @@ pub(super) enum TextButtonKind {
 }
 
 pub fn dismiss(ui: &mut Ui, label: &str) -> Response {
+    let (rect, response, hot) = round_target(ui, label);
+    let ink = if hot { pal(ui).text } else { pal(ui).secondary };
+    for y in [-4., 4.] {
+        let delta = vec2(4., y);
+        ui.painter().line_segment([rect.center() - delta, rect.center() + delta], Stroke::new(1.5, ink));
+    }
+    response.on_hover_text(label)
+}
+
+/// Show or hide a secret. While it is hidden the button shows an eye; once it
+/// can be read, the same eye with a slash across it.
+pub fn reveal(ui: &mut Ui, shown: bool, label: &str) -> Response {
+    let (rect, response, hot) = round_target(ui, label);
+    let ink = if hot { pal(ui).text } else { pal(ui).secondary };
+    let c = rect.center();
+    // Two lids that meet at the corners.
+    for side in [-1., 1.] {
+        let lid = |x: f32, y: f32| pos2(c.x + x, c.y + side * y);
+        ui.painter().add(egui::Shape::CubicBezier(egui::epaint::CubicBezierShape {
+            points: [lid(-7., 0.), lid(-3.5, 6.5), lid(3.5, 6.5), lid(7., 0.)],
+            closed: false,
+            fill: Color32::TRANSPARENT,
+            stroke: egui::epaint::PathStroke::new(1.5, ink),
+        }));
+    }
+    if shown {
+        ui.painter().line_segment([c + vec2(-5.5, -5.), c + vec2(5.5, 5.)], Stroke::new(1.5, ink));
+    } else {
+        ui.painter().circle_filled(c, 2.25, ink);
+    }
+    response.on_hover_text(label)
+}
+
+/// A 20 pt round target: a quiet fill on hover, a ring on focus and a
+/// pointing-hand cursor.
+fn round_target(ui: &mut Ui, label: &str) -> (egui::Rect, Response, bool) {
     let (rect, response) = allocate_button(ui, vec2(20., 20.), ui.is_enabled());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
     let p = pal(ui);
@@ -21,12 +57,10 @@ pub fn dismiss(ui: &mut Ui, label: &str) -> Response {
     if hot {
         ui.painter().circle_filled(rect.center(), 10., if response.is_pointer_button_down_on() { p.pressed } else { p.hover });
     }
-    if response.has_focus() { ui.painter().circle_stroke(rect.center(), 9., Stroke::new(1., p.accent_line)); }
-    for y in [-4., 4.] {
-        let delta = vec2(4., y);
-        ui.painter().line_segment([rect.center() - delta, rect.center() + delta], Stroke::new(1.5, if hot { p.text } else { p.secondary }));
+    if response.has_focus() {
+        ui.painter().circle_stroke(rect.center(), 9., Stroke::new(1., p.accent_line));
     }
-    response.on_hover_text(label)
+    (rect, response, hot)
 }
 
 // Font line boxes include space for descenders, even in all-caps labels.
