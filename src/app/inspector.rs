@@ -698,7 +698,9 @@ fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
     let mut seek = None;
     let mut edited = None;
     let row_id = |i| egui::Id::new(("caption-row", &ed.package.root, i));
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    let area = egui::ScrollArea::vertical().id_salt("caption-editor").auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    widgets::scroll_with_fades_on(ui, area, false, pal(ui).inspector, |ui, _| {
         for i in 0..count {
             let (line, time, end) = if let Some(rows) = playback {
                 let line = &rows[i].line;
