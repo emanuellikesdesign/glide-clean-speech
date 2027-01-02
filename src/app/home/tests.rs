@@ -1,4 +1,5 @@
 use super::*;
+use super::script::{BADGE_TEXT, PACE_BADGE, PAUSE_BADGE};
 
 #[test]
 fn area_inputs_respect_the_display_and_recording_minimum() {
@@ -1023,4 +1024,246 @@ fn window_is_found_again_after_its_id_changes() {
     dev.windows.clear();
     assert!(!s.resolve_window(&dev));
     assert_eq!(s.window, Some(7));
+}
+
+
+fn script_frame(ctx: &egui::Context, tp: &mut TeleprompterSettings, events: Vec<egui::Event>) -> (egui::FullOutput, Action) {
+    let mut action = Action::None;
+    let out = crate::app::test_frame(ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(280., 1200.))),
+        events,
+        ..Default::default()
+    }, |ui| action = script_settings(ui, tp));
+    (out, action)
+}
+
+/// Pills drawn over markup: their fill and the label inside each.
+fn pills(output: &egui::FullOutput) -> Vec<(Color32, egui::Rect, String)> {
+    let labels = text_shapes(output);
+    output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == PAUSE_BADGE || r.fill == PACE_BADGE => {
+            let center = r.rect.center();
+            let label = labels.iter().find(|(_, pos, size, ..)| *pos + *size / 2.0 == center).map(|(t, ..)| t.clone());
+            Some((r.fill, r.rect, label?))
+        }
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn script_markup_shows_as_badges_over_hidden_text() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let script = "It's one payment. [pause 2] No subscription.\n[slow] And every update [fast] is included. [/fast] [/slow] [unknown]";
+    let mut tp = TeleprompterSettings { script: script.into(), ..Default::default() };
+    let before = tp.clone();
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    assert_eq!(tp, before, "drawing the field changed the script");
+
+    let pills = pills(&out);
+    let labels: Vec<&str> = pills.iter().map(|p| p.2.as_str()).collect();
+    assert_eq!(labels, ["PAUSE 2", "SLOW", "FAST", "END", "END"]);
+    for (pill, fill) in pills.iter().zip([PAUSE_BADGE, PACE_BADGE, PACE_BADGE, PACE_BADGE, PACE_BADGE]) {
+        assert_eq!(pill.0, fill, "{}", pill.2);
+    }
+    // The first line holds the pause; the passage's badges follow below it.
+    assert_eq!(pills[0].1.top(), pills[0].1.bottom() - pills[0].1.height());
+    assert!(pills[1].1.top() > pills[0].1.bottom(), "the field wraps after the first line");
+    assert!(pills[2].1.left() > pills[1].1.right() && pills[2].1.top() == pills[1].1.top());
+    assert_eq!(pills[3].1.top(), pills[4].1.top());
+    assert!(pills[3].1.left() < pills[4].1.left());
+    // Each badge is on a line of the script, never below the field.
+}
+
+#[test]
+fn a_badge_shows_its_markup_while_it_is_edited() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let mut tp = TeleprompterSettings { script: "Before [pause 2] after".into(), ..Default::default() };
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    let pill = pills(&out)[0].1;
+    let inside = egui::pos2(pill.left() + 6.0, pill.center().y);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: inside, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+    };
+    script_frame(&ctx, &mut tp, vec![egui::Event::PointerMoved(inside), button(true)]);
+    let (out, _) = script_frame(&ctx, &mut tp, vec![button(false)]);
+    assert!(pills(&out).is_empty(), "the badge stayed over its markup");
+    let raw = text_shapes(&out).into_iter().find(|(t, ..)| t == "Before [pause 2] after").expect("raw script");
+    assert!(raw.2.x > pill.width(), "the markup is drawn again");
+
+    // Moving the cursor out of the badge brings it back.
+    let (_, _) = script_frame(&ctx, &mut tp, vec![egui::Event::Key {
+        key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    // The badge follows the cursor a frame later.
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    assert_eq!(pills(&out).len(), 1, "the badge didn't come back");
+    assert_eq!(tp.script, "Before [pause 2] after");
+}
+
+#[test]
+fn badge_labels_stay_readable_on_their_fills() {
+    fn luminance(c: Color32) -> f32 {
+        let linear = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+    }
+    for fill in [PAUSE_BADGE, PACE_BADGE] {
+        let (a, b) = (luminance(BADGE_TEXT), luminance(fill));
+        let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(contrast >= 4.5, "{fill:?} contrast {contrast}");
+    }
+}
+
+#[test]
+fn estimate_follows_words_speed_and_pauses() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    // Four words take 1.6 s at 150 words a minute (0.8 s at 300), plus the pause.
+    for (wpm, expected) in [(150.0, "4 words · about 6s at 150 words a minute · 1 pause"), (300.0, "4 words · about 5s at 300 words a minute · 1 pause")] {
+        let mut tp = TeleprompterSettings { script: "one two three [pause 4] four".into(), wpm, ..Default::default() };
+        let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+        assert!(text_shapes(&out).iter().any(|(t, ..)| t.replace('\n', " ") == expected), "{expected}: {:?}", text_shapes(&out).iter().filter(|(t, ..)| t.contains("words")).map(|(t, ..)| t.clone()).collect::<Vec<_>>());
+    }
+    let mut tp = TeleprompterSettings { script: "one two".into(), ..Default::default() };
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    assert!(text_shapes(&out).iter().any(|(t, ..)| t.replace('\n', " ") == "2 words · about 1s at 150 words a minute"));
+    let (out, _) = script_frame(&ctx, &mut TeleprompterSettings::default(), vec![]);
+    assert!(!text_shapes(&out).iter().any(|(t, ..)| t.contains("words ·")));
+}
+
+#[test]
+fn scrolling_comes_right_after_the_script_and_position_last() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    let mut tp = TeleprompterSettings::default();
+    let (out, _) = script_frame(&ctx, &mut tp, vec![]);
+    let y = |label: &str| text_shapes(&out).iter().find(|(t, ..)| t == label).unwrap_or_else(|| panic!("missing {label}")).1.y;
+    for (above, below) in [
+        ("Teleprompter", "Show teleprompter preview"),
+        ("Show teleprompter preview", "Floating window"),
+        ("Floating window", "Text size"),
+        ("Text size", "Opacity"),
+        ("Opacity", "Blur"),
+        ("Blur", "Script"),
+        ("Script", "Scrolling"),
+        ("Scrolling", "Trigger"),
+        ("Trigger", "Speed"),
+        ("Speed", "Position"),
+    ] {
+        assert!(y(above) < y(below), "{above} comes before {below}");
+    }
+}
+
+#[test]
+fn blur_is_saved_with_the_other_teleprompter_settings() {
+    let mut tp = TeleprompterSettings::default();
+    assert_eq!(tp.blur, 0.0, "blur is off until it is asked for");
+    let saved = serde_json::to_string(&tp).unwrap();
+    assert!(saved.contains("\"blur\":0.0"), "{saved}");
+    tp.blur = 24.0;
+    assert_eq!(serde_json::from_str::<TeleprompterSettings>(&serde_json::to_string(&tp).unwrap()).unwrap(), tp);
+    // Settings saved before blur existed still load.
+    let old = serde_json::to_string(&Settings::default()).unwrap().replace("\"blur\":0.0,", "");
+    let loaded: Settings = serde_json::from_str(&old).unwrap();
+    assert_eq!(loaded.teleprompter.blur, 0.0);
+    assert!(serde_json::from_str::<TeleprompterSettings>("{}").is_ok());
+}
+
+#[test]
+fn focus_editor_covers_the_canvas_and_keeps_the_script() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let modal = egui::Id::new("script-focus-editor");
+    let show_panel = std::cell::Cell::new(true);
+    let mut render = |tp: &mut TeleprompterSettings, events: Vec<egui::Event>| {
+        let mut action = Action::None;
+        let out = crate::app::test_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 760.))),
+            events,
+            ..Default::default()
+        }, |ui| {
+            if show_panel.get() {
+                action = script_settings(ui, tp);
+            } else {
+                ui.label("Something else");
+            }
+        });
+        (out, action)
+    };
+    let mut tp = TeleprompterSettings { script: "One [pause 2] two".into(), ..Default::default() };
+    let (out, _) = render(&mut tp, vec![]);
+    let center = |out: &egui::FullOutput, label: &str| {
+        text_shapes(out).iter().find(|(t, ..)| t == label).map_or_else(|| panic!("missing {label}"), |(_, pos, size, ..)| *pos + *size / 2.0)
+    };
+    let click = |tp: &mut TeleprompterSettings, pos: egui::Pos2, render: &mut dyn FnMut(&mut TeleprompterSettings, Vec<egui::Event>) -> (egui::FullOutput, Action)| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        render(tp, vec![egui::Event::PointerMoved(pos), button(true)]);
+        render(tp, vec![button(false)])
+    };
+    assert!(ctx.memory(|m| m.area_rect(modal)).is_none());
+    let (_, _) = click(&mut tp, center(&out, "Focus"), &mut render);
+    // It settles over the canvas in its second frame (areas place themselves by their last size).
+    let (out, _) = render(&mut tp, vec![]);
+    let rect = ctx.memory(|m| m.area_rect(modal)).expect("the focused editor didn't open");
+    // It covers the canvas, with nothing else to click.
+    let content = ctx.content_rect();
+    assert!(rect.width() >= content.width() - 200.0 && rect.height() >= content.height() - 60.0, "{rect:?} vs {content:?}");
+    // Centered, with its own margins.
+    assert!((rect.center().x - content.center().x).abs() < 1.0 && (rect.center().y - content.center().y).abs() < 1.0);
+    let labels: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t.replace('\n', " ")).collect();
+    for label in ["Done", "Script", "2 words · about 3s at 150 words a minute · 1 pause", "Reading speed", "150 wpm"] {
+        assert!(labels.iter().any(|l| l == label), "missing {label}: {labels:?}");
+    }
+    assert!(labels.iter().any(|l| l.starts_with("Markup: [pause 2]")));
+    // One badge in the panel's field behind the editor, one in the large editor.
+    let mut widths: Vec<f32> = pills(&out).iter().map(|p| (p.2.as_str(), p.1.height())).filter(|(l, _)| *l == "PAUSE 2").map(|(_, h)| h).collect();
+    widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(widths.len(), 2);
+    assert!(widths[1] > widths[0] * 1.3, "{widths:?}");
+
+    // Typing goes straight into the large editor.
+    let (_, action) = render(&mut tp, vec![egui::Event::Text("a".into())]);
+    assert_eq!(tp.script, "One [pause 2] twoa", "typing went elsewhere: {}", tp.script);
+    assert!(matches!(action, Action::SaveSettings), "the changed script wasn't saved");
+
+    // Esc returns to the editor and keeps the script.
+    render(&mut tp, vec![egui::Event::Key {
+        key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    let (out, _) = render(&mut tp, vec![]);
+    assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "Esc didn't close the editor");
+    assert_eq!(tp.script, "One [pause 2] twoa");
+
+    // Done closes it too.
+    let (out, _) = render(&mut tp, vec![]);
+    click(&mut tp, center(&out, "Focus"), &mut render);
+    assert!(text_shapes(&render(&mut tp, vec![]).0).iter().any(|(t, ..)| t == "Done"));
+    let (out, _) = render(&mut tp, vec![]);
+    click(&mut tp, center(&out, "Done"), &mut render);
+    assert!(!text_shapes(&render(&mut tp, vec![]).0).iter().any(|(t, ..)| t == "Done"));
+
+    // An editor left open doesn't come back over a view that hid the panel.
+    let (out, _) = render(&mut tp, vec![]);
+    click(&mut tp, center(&out, "Focus"), &mut render);
+    assert!(text_shapes(&render(&mut tp, vec![]).0).iter().any(|(t, ..)| t == "Done"));
+    show_panel.set(false);
+    render(&mut tp, vec![]);
+    show_panel.set(true);
+    let (out, _) = render(&mut tp, vec![]);
+    assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "the editor reopened by itself");
+    assert_eq!(tp.script, "One [pause 2] twoa");
 }

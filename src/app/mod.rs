@@ -82,6 +82,10 @@ pub enum Cmd {
     PrompterToggleAutoScroll,
     PrompterStepWord(isize),
     PrompterReset,
+    /// Opacity (0.25..=0.95) chosen in the teleprompter's own options.
+    PrompterOpacity(f32),
+    /// Blur in points chosen in the teleprompter's own options.
+    PrompterBlur(f32),
     ShowWindow,
     OpenFolder,
     /// Close the open recording and show recording setup.
@@ -908,6 +912,26 @@ impl App {
             Cmd::PrompterReset => {
                 if let Some(p) = &mut self.prompter {
                     p.reset_script();
+                }
+            }
+            // Chosen in the teleprompter's own options, so they apply at once
+            // and are kept with the other teleprompter settings.
+            Cmd::PrompterOpacity(opacity) => {
+                self.settings.teleprompter.opacity = opacity;
+                if let Some(p) = &mut self.prompter {
+                    p.set_opacity(opacity);
+                }
+                if !self.scripted() {
+                    self.settings.save();
+                }
+            }
+            Cmd::PrompterBlur(blur) => {
+                self.settings.teleprompter.blur = blur;
+                if let Some(p) = &mut self.prompter {
+                    p.set_blur(blur);
+                }
+                if !self.scripted() {
+                    self.settings.save();
                 }
             }
             Cmd::ToggleRecording => {

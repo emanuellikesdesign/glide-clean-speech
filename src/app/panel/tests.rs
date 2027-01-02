@@ -268,7 +268,7 @@ fn paste_script_without_enabling_recording() {
         });
     };
     render(vec![]);
-    click(pos2(30., 255.), &mut render);
+    click(pos2(30., 330.), &mut render);
     render(vec![Event::Paste("First line\nSecond line".into())]);
     assert_eq!(settings.script, "First line\nSecond line");
     assert!(!settings.enabled);

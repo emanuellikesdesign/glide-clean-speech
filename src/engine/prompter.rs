@@ -1,6 +1,6 @@
-//! Pure teleprompter model: script tokenization, voice-activity gating,
-//! word tracking (both hands-free voice-paced and live transcript alignment),
-//! smooth scroll targeting, and screen placement geometry.
+//! Pure teleprompter model: script tokenization and markup, voice-activity
+//! gating, word tracking (both hands-free voice-paced and live transcript
+//! alignment), smooth scroll targeting, and screen placement geometry.
 
 /// Where the teleprompter window sits on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,6 +178,103 @@ pub fn default_size(_placement: Placement) -> (f64, f64) {
     (520., 248.)
 }
 
+/// How quickly a passage is read, relative to the script's reading speed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pace {
+    #[default]
+    Normal,
+    /// Between `[slow]` and `[/slow]`.
+    Slow,
+    /// Between `[fast]` and `[/fast]`.
+    Fast,
+}
+
+impl Pace {
+    pub const SLOW_RATE: f64 = 0.75;
+    pub const FAST_RATE: f64 = 1.3;
+
+    /// Words per minute in this passage, relative to the script's speed.
+    pub fn rate(self) -> f64 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Slow => Self::SLOW_RATE,
+            Self::Fast => Self::FAST_RATE,
+        }
+    }
+
+    /// The badge's label (`None` for ordinary text).
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Slow => Some("SLOW"),
+            Self::Fast => Some("FAST"),
+        }
+    }
+}
+
+/// What one piece of script markup does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkKind {
+    /// `[pause 2]`: scrolling waits this many seconds before the next word.
+    Pause(f64),
+    /// `[slow]` or `[fast]`. The passage up to the matching
+    /// [`MarkKind::End`] is read at that pace.
+    Start(Pace),
+    /// `[/slow]` or `[/fast]`.
+    End(Pace),
+}
+
+impl MarkKind {
+    /// Seconds a reader waits out at this markup.
+    pub fn pause_secs(self) -> f64 {
+        match self {
+            Self::Pause(secs) => secs,
+            _ => 0.0,
+        }
+    }
+}
+
+/// Valid script markup, shown as a badge instead of its text.
+///
+/// The script keeps its markup as plain text; only what the parser
+/// recognizes becomes a mark. Anything else stays ordinary text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    /// Byte range of the markup in [`Script::text`].
+    pub start: usize,
+    pub end: usize,
+    /// Index of the first word after the markup ([`Script::len`] at the end).
+    pub word: usize,
+    pub kind: MarkKind,
+}
+
+impl Mark {
+    /// Text inside the badge: `PAUSE 2`, `SLOW`, `FAST` or `END`.
+    pub fn label(&self) -> String {
+        match self.kind {
+            MarkKind::Pause(secs) => format!("PAUSE {}", format_secs(secs)),
+            MarkKind::Start(pace) => pace.label().unwrap_or_default().to_owned(),
+            MarkKind::End(_) => "END".to_owned(),
+        }
+    }
+
+    /// The passage a badge belongs to (`None` for a pause).
+    pub fn pace(&self) -> Pace {
+        match self.kind {
+            MarkKind::Start(pace) | MarkKind::End(pace) => pace,
+            MarkKind::Pause(_) => Pace::Normal,
+        }
+    }
+}
+
+/// `*word*`: emphasized in the teleprompter, without its asterisks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Emphasis {
+    /// Byte range of the emphasized text in [`Script::text`].
+    pub start: usize,
+    pub end: usize,
+}
+
 /// A single word inside a [`Script`], preserving its exact byte span in `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
@@ -188,25 +285,42 @@ pub struct Word {
     pub norm: String,
     /// Line index (0-based) within the original script.
     pub line: usize,
+    /// How quickly the word is read.
+    pub pace: Pace,
 }
 
 /// Tokenized teleprompter script.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Script {
     pub text: String,
     pub words: Vec<Word>,
     pub line_count: usize,
+    /// Recognized markup in reading order. Badge text is not script words.
+    marks: Vec<Mark>,
+    emphasis: Vec<Emphasis>,
 }
 
 impl Script {
     pub fn parse(text: &str) -> Self {
+        let Markup { marks, emphasis, passages } = parse_markup(text);
+        // Markup is replaced by badges (or nothing), so it can't be part of
+        // a word. It separates words like whitespace does.
+        let mut hidden = vec![false; text.len()];
+        for m in &marks {
+            hidden[m.start..m.end].fill(true);
+        }
+        for e in &emphasis {
+            hidden[e.start - 1] = true;
+            hidden[e.end] = true;
+        }
+
         let mut words = Vec::new();
         let mut line = 0usize;
         let mut in_word = false;
         let mut word_start = 0usize;
 
         for (idx, ch) in text.char_indices() {
-            if ch.is_whitespace() {
+            if ch.is_whitespace() || hidden[idx] {
                 if in_word {
                     push_word(text, word_start, idx, line, &mut words);
                     in_word = false;
@@ -223,11 +337,29 @@ impl Script {
             push_word(text, word_start, text.len(), line, &mut words);
         }
 
+        let mut marks = marks;
+        let mut next = 0;
+        for m in &mut marks {
+            while next < words.len() && words[next].start < m.start {
+                next += 1;
+            }
+            m.word = next;
+        }
+        for &(from, until, pace) in &passages {
+            // A passage's own tags are outside it. An inner passage is
+            // visited later and takes precedence over the outer one.
+            for w in words.iter_mut().filter(|w| w.start >= from && w.start < until) {
+                w.pace = pace;
+            }
+        }
+
         let line_count = if text.is_empty() { 0 } else { line + 1 };
         Script {
             text: text.to_owned(),
             words,
             line_count,
+            marks,
+            emphasis,
         }
     }
 
@@ -239,16 +371,46 @@ impl Script {
         self.words.len()
     }
 
-    pub fn estimated_duration_secs(&self, wpm: f64) -> f64 {
+    /// Recognized markup, in reading order.
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// Emphasized text, in reading order.
+    pub fn emphasis(&self) -> &[Emphasis] {
+        &self.emphasis
+    }
+
+    /// Seconds the reader spends on words `from_word..` at `wpm`.
+    pub fn reading_secs(&self, from_word: usize, wpm: f64) -> f64 {
         let wpm = wpm.max(30.0);
-        (self.words.len() as f64 / wpm) * 60.0
+        self.words[from_word..]
+            .iter()
+            .map(|w| 60.0 / (wpm * w.pace.rate()))
+            .sum()
+    }
+
+    /// Seconds waited out at the pauses at or after `from_mark` (an index
+    /// into [`Script::marks`]).
+    pub fn pause_secs(&self, from_mark: usize) -> f64 {
+        self.marks[from_mark..].iter().map(|m| m.kind.pause_secs()).sum()
+    }
+
+    /// How long the whole script takes to read: its words at `wpm` (slower
+    /// passages take longer) plus its pauses.
+    pub fn estimated_duration_secs(&self, wpm: f64) -> f64 {
+        self.reading_secs(0, wpm) + self.pause_secs(0)
     }
 
     pub fn remaining_secs(&self, word_index: usize, wpm: f64) -> f64 {
-        let wpm = wpm.max(30.0);
-        let left = self.words.len().saturating_sub(word_index);
-        (left as f64 / wpm) * 60.0
+        self.reading_secs(word_index, wpm) + self.pause_secs(0)
     }
+}
+
+/// `2` or `2.5`: no trailing zeros.
+fn format_secs(secs: f64) -> String {
+    let s = format!("{secs:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 fn push_word(text: &str, start: usize, end: usize, line: usize, out: &mut Vec<Word>) {
@@ -260,8 +422,134 @@ fn push_word(text: &str, start: usize, end: usize, line: usize, out: &mut Vec<Wo
             end,
             norm,
             line,
+            pace: Pace::Normal,
         });
     }
+}
+
+/// The tag that starts at `s` (`[` is its first byte): its length in bytes
+/// and what it does. `None` for anything that isn't recognized markup.
+fn tag(s: &str) -> Option<(usize, MarkKind)> {
+    let body = s.strip_prefix('[')?;
+    let close = body.find(']')?;
+    let inner = body[..close].trim();
+    if inner.contains(['[', '\n']) {
+        return None;
+    }
+    let kind = match inner.to_ascii_lowercase().as_str() {
+        "slow" => MarkKind::Start(Pace::Slow),
+        "fast" => MarkKind::Start(Pace::Fast),
+        "/slow" => MarkKind::End(Pace::Slow),
+        "/fast" => MarkKind::End(Pace::Fast),
+        "pause" => MarkKind::Pause(1.0),
+        other => MarkKind::Pause(pause_length(other.strip_prefix("pause")?)?),
+    };
+    Some((1 + close + 1, kind))
+}
+
+/// The seconds in `2`, `2.5s` or `2 seconds`, after the word `pause`.
+fn pause_length(rest: &str) -> Option<f64> {
+    let mut words = rest.split_whitespace();
+    let first = words.next()?;
+    let digits: String = first.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut unit = first[digits.len()..].to_ascii_lowercase();
+    unit.push_str(&words.next().unwrap_or_default().to_ascii_lowercase());
+    if words.next().is_some() || digits.is_empty() || digits.matches('.').count() > 1 {
+        return None;
+    }
+    if !matches!(unit.trim(), "" | "s" | "sec" | "secs" | "second" | "seconds") {
+        return None;
+    }
+    let secs = digits.parse::<f64>().ok()?;
+    (secs.is_finite() && secs <= 3600.0).then_some(secs)
+}
+
+/// What [`parse_markup`] found in a script.
+struct Markup {
+    marks: Vec<Mark>,
+    emphasis: Vec<Emphasis>,
+    /// Where each passage's text is: after its opening tag and before its
+    /// closing tag.
+    passages: Vec<(usize, usize, Pace)>,
+}
+
+/// Recognized markup and emphasized text in `text`.
+fn parse_markup(text: &str) -> Markup {
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut emphasis = Vec::new();
+    let mut passages = Vec::new();
+    // Opening tags waiting for their closing tag: where each passage's
+    // text starts, and its pace.
+    let mut open: Vec<(usize, Pace)> = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let tail = &text[i..];
+        if tail.starts_with('[')
+            && let Some((len, kind)) = tag(tail)
+        {
+            match kind {
+                MarkKind::End(pace) => {
+                    // A closing tag ends the passage that opened last.
+                    // Any other closing tag is ordinary text.
+                    if let Some((from, _)) = open.pop_if(|(_, p)| *p == pace) {
+                        passages.push((from, i, pace));
+                        marks.push(Mark { start: i, end: i + len, word: 0, kind });
+                    } else {
+                        i += 1;
+                        continue;
+                    }
+                }
+                MarkKind::Start(pace) => {
+                    open.push((i + len, pace));
+                    marks.push(Mark { start: i, end: i + len, word: 0, kind });
+                }
+                MarkKind::Pause(_) => marks.push(Mark { start: i, end: i + len, word: 0, kind }),
+            }
+            i += len;
+            continue;
+        }
+        if tail.starts_with('*')
+            // `a*b*c` keeps its asterisks.
+            && text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric())
+            && let Some(end) = emphasis_end(text, i)
+        {
+            emphasis.push(Emphasis { start: i + 1, end });
+            i = end + 1;
+            continue;
+        }
+        i += text[i..].chars().next().map_or(1, |c| c.len_utf8());
+    }
+    // A passage left open is ordinary text, like unknown markup.
+    let unclosed: Vec<usize> = open.into_iter().map(|(from, _)| from).collect();
+    marks.retain(|m| !(matches!(m.kind, MarkKind::Start(_)) && unclosed.contains(&m.end)));
+    // The outermost passage comes first, so an inner one is applied over it.
+    passages.sort_by_key(|(from, _, _)| *from);
+    Markup { marks, emphasis, passages }
+}
+
+/// The asterisk that closes an emphasis opened at `start`, if this is one.
+/// An emphasis stays on its line and holds at least one character.
+fn emphasis_end(text: &str, start: usize) -> Option<usize> {
+    let base = start + 1;
+    let first = text[base..].chars().next()?;
+    if first.is_whitespace() || first == '*' {
+        return None;
+    }
+    let mut prev = first;
+    for (at, c) in text[base..].char_indices() {
+        if c == '*' {
+            // `* word *` is not emphasis, and `*word*x` keeps its asterisks.
+            if prev.is_whitespace() || text[base + at + 1..].chars().next().is_some_and(|n| n.is_alphanumeric()) {
+                return None;
+            }
+            return Some(base + at);
+        }
+        if c == '\n' {
+            return None;
+        }
+        prev = c;
+    }
+    None
 }
 
 /// Lowercase and strip leading/trailing punctuation, keeping letters/digits/apostrophes.
@@ -376,6 +664,9 @@ pub struct TrackerSnapshot {
     pub level: f32,
     pub progress: f64,
     pub remaining_secs: f64,
+    /// Seconds left in the script's pause the reader is waiting out (0 when
+    /// none).
+    pub pause_remaining: f64,
 }
 
 /// Tracks the user's current position in the script.
@@ -383,6 +674,11 @@ pub struct TrackerSnapshot {
 /// Combines hands-free voice-paced advancement (starts immediately when you
 /// speak, pauses the moment you stop) with optional live transcript alignment
 /// via [`Tracker::apply_spoken_words`] to lock directly onto spoken words.
+///
+/// The script's markup is followed too. At a `[pause]`, scrolling waits out
+/// the pause even if the reader keeps talking; speech that starts again
+/// after a silence ends the wait sooner. Between `[slow]` and `[fast]`
+/// passages, words take more or less time.
 #[derive(Clone, Debug)]
 pub struct Tracker {
     script: Script,
@@ -392,18 +688,30 @@ pub struct Tracker {
     pub wpm: f64,
     pub auto_scroll: bool,
     gate: VoiceGate,
+    /// First piece of markup whose pause may still be waiting: an index
+    /// into [`Script::marks`].
+    pause_cursor: usize,
+    /// Seconds left in the pause being waited out.
+    pause_remaining: f64,
+    /// Whether the microphone was live on the previous [`Tracker::update`].
+    was_speaking: bool,
 }
 
 impl Tracker {
     pub fn new(text: &str, wpm: f64, auto_scroll: bool) -> Self {
-        Self {
+        let mut t = Self {
             script: Script::parse(text),
             word_index: 0,
             frac: 0.0,
             wpm: wpm.clamp(60.0, 320.0),
             auto_scroll,
             gate: VoiceGate::default(),
-        }
+            pause_cursor: 0,
+            pause_remaining: 0.0,
+            was_speaking: false,
+        };
+        t.enter_pauses();
+        t
     }
 
     pub fn script(&self) -> &Script {
@@ -417,6 +725,9 @@ impl Tracker {
         self.script = Script::parse(text);
         self.word_index = self.word_index.min(self.script.len().saturating_sub(1));
         self.frac = 0.0;
+        self.pause_cursor = 0;
+        // Editing the script never makes the reader wait.
+        self.skip_pauses();
     }
 
     pub fn set_wpm(&mut self, wpm: f64) {
@@ -435,11 +746,20 @@ impl Tracker {
         self.gate.is_speaking()
     }
 
+    /// Seconds left in the pause being waited out.
+    pub fn pause_remaining(&self) -> f64 {
+        self.pause_remaining
+    }
+
     /// Reset to the beginning of the script (e.g., on recording Restart).
     pub fn reset(&mut self) {
         self.word_index = 0;
         self.frac = 0.0;
         self.gate.reset();
+        self.was_speaking = false;
+        self.pause_cursor = 0;
+        self.pause_remaining = 0.0;
+        self.enter_pauses();
     }
 
     /// Manually move the reading indicator backward or forward by `delta` words.
@@ -449,8 +769,7 @@ impl Tracker {
         }
         let max = self.script.len() - 1;
         let next = (self.word_index as isize + delta).clamp(0, max as isize) as usize;
-        self.word_index = next;
-        self.frac = 0.0;
+        self.jump_to_word(next);
     }
 
     /// Jump directly to a word index.
@@ -460,14 +779,55 @@ impl Tracker {
         }
         self.word_index = idx.min(self.script.len() - 1);
         self.frac = 0.0;
+        self.skip_pauses();
+    }
+
+    /// Pass the markup at or before the current word. Returns the seconds
+    /// its pauses would hold the reader.
+    fn pass_marks(&mut self) -> f64 {
+        let marks = self.script.marks();
+        let mut cursor = self.pause_cursor;
+        let mut secs = 0.0;
+        while let Some(m) = marks.get(cursor) {
+            if m.word > self.word_index {
+                break;
+            }
+            secs += m.kind.pause_secs();
+            cursor += 1;
+        }
+        self.pause_cursor = cursor;
+        secs
+    }
+
+    /// Pass the pauses at or before the current word without waiting.
+    fn skip_pauses(&mut self) {
+        self.pass_marks();
+        self.pause_remaining = 0.0;
+    }
+
+    /// Wait out the pauses that lead up to the current word.
+    fn enter_pauses(&mut self) {
+        self.pause_remaining = self.pass_marks();
     }
 
     /// Advance the tracker based on elapsed time `dt` and live microphone `rms`.
     /// When `recording_paused` is true, reading stays paused.
     /// Returns `true` if the active word index changed.
     pub fn update(&mut self, dt: f64, rms: f32, recording_paused: bool) -> bool {
+        let dt = dt.clamp(0.0, 0.25);
         let speaking = self.gate.update(rms, dt);
-        if recording_paused || !self.auto_scroll || !speaking || self.script.is_empty() {
+        let starts_again = speaking && !self.was_speaking;
+        self.was_speaking = speaking;
+        if recording_paused || !self.auto_scroll || self.script.is_empty() {
+            return false;
+        }
+        if self.pause_remaining > 0.0 {
+            // The pause runs out with time, or ends as soon as the reader
+            // speaks again after a silence.
+            self.pause_remaining = if starts_again { 0.0 } else { (self.pause_remaining - dt).max(0.0) };
+            return false;
+        }
+        if !speaking {
             return false;
         }
         let max = self.script.len() - 1;
@@ -478,15 +838,19 @@ impl Tracker {
         // Slightly weight longer words so the indicator lingers naturally on them.
         let word_len = self.script.words[self.word_index].norm.chars().count() as f64;
         let weight = (word_len / 5.0).clamp(0.65, 1.85);
-        let words_per_sec = self.wpm / 60.0;
-        self.frac += (words_per_sec / weight) * dt.clamp(0.0, 0.25);
+        let words_per_sec = self.wpm / 60.0 * self.script.words[self.word_index].pace.rate();
+        self.frac += (words_per_sec / weight) * dt;
 
         let before = self.word_index;
         while self.frac >= 1.0 && self.word_index < max {
             self.frac -= 1.0;
             self.word_index += 1;
         }
-        self.word_index != before
+        if self.word_index != before {
+            self.enter_pauses();
+            return true;
+        }
+        false
     }
 
     /// Align the reading indicator against freshly recognized spoken words.
@@ -546,6 +910,14 @@ impl Tracker {
         false
     }
 
+    /// How much of the script is left: its remaining words, the pauses not
+    /// yet passed and the pause being waited out.
+    pub fn remaining_secs(&self) -> f64 {
+        self.script.reading_secs(self.word_index, self.wpm)
+            + self.script.pause_secs(self.pause_cursor)
+            + self.pause_remaining
+    }
+
     pub fn snapshot(&self) -> TrackerSnapshot {
         let total = self.script.len();
         let progress = if total <= 1 {
@@ -560,7 +932,8 @@ impl Tracker {
             auto_scroll: self.auto_scroll,
             level: self.gate.level(),
             progress,
-            remaining_secs: self.script.remaining_secs(self.word_index, self.wpm),
+            remaining_secs: self.remaining_secs(),
+            pause_remaining: self.pause_remaining,
         }
     }
 }

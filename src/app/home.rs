@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Color32, CornerRadius, Sense, Stroke, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::hotkey::Combo;
@@ -14,6 +14,8 @@ use super::theme::{self, pal};
 use super::widgets::{self, caption, gap};
 use super::panel::{self, heading as heading_text, toggle_row};
 use crate::project::{self, Package};
+
+pub(crate) mod script;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -78,6 +80,8 @@ pub struct TeleprompterSettings {
     pub font_size: f32,
     /// Background opacity (0.25..=0.95) for seeing behind the prompter.
     pub opacity: f32,
+    /// Blur of what is behind the window, in pixels (0..=60; 0 is off).
+    pub blur: f32,
     /// Remembered bottom-left origin in screen points for Floating placement.
     pub custom_origin: Option<[f64; 2]>,
 }
@@ -92,6 +96,7 @@ impl Default for TeleprompterSettings {
             wpm: 150.0,
             font_size: 20.0,
             opacity: 0.72,
+            blur: 0.0,
             custom_origin: None,
         }
     }
@@ -794,10 +799,21 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         tp.opacity = (opacity / 100.) as f32;
         changed = true;
     }
+    let mut blur = f64::from(tp.blur.clamp(0., 60.));
+    if panel::slider(ui, "Blur", &mut blur, 0.0..=60.0, 1., "px") {
+        tp.blur = blur as f32;
+        changed = true;
+    }
     panel::divider(ui);
+    let heading = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 15.));
     heading_text(ui, "Script");
+    // Focus sits at the end of the heading, before Clear when there is a script to clear.
+    let clear_w = if tp.script.is_empty() { 0. } else { 52. + theme::ROW_GAP };
+    if script::focus_button(ui, heading.right() - clear_w, heading) {
+        script::open_focus(ui);
+    }
     if !tp.script.is_empty() {
-        let rect = ui.min_rect();
+        let rect = heading;
         let clear = ui.interact(egui::Rect::from_min_size(rect.right_bottom()-vec2(52.,15.), vec2(52.,15.)),
             ui.id().with("clear-script"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().text(clear.rect.right_center(), egui::Align2::RIGHT_CENTER, "Clear…", egui::FontId::proportional(13.), pal(ui).secondary);
@@ -811,29 +827,11 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
             }
         });
     }
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 294.), Sense::hover());
-    panel::pad(ui, rect);
-    let surface = pal(ui).field;
-    let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.)));
-    let area = egui::ScrollArea::vertical().id_salt("script-text").auto_shrink(false);
-    let focused = widgets::scroll_with_fades_on(&mut editor, area, false, surface, |ui, _| {
-        let edit = egui::TextEdit::multiline(&mut tp.script)
-            .frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(17)
-            .hint_text(RichText::new("Type or paste your script…").color(pal(ui).secondary))
-            .font(egui::FontId::proportional(13.));
-        let response = ui.add(edit);
-        changed |= response.changed();
-        response.has_focus()
-    });
-    if focused {
-        ui.painter().rect_stroke(rect, 8, Stroke::new(1.5, pal(ui).accent_line), egui::StrokeKind::Inside);
-    }
-    panel::divider(ui);
-    let anchor = Placement::GRID.iter().position(|&p| p == tp.placement_enum()).unwrap_or(1);
-    let (mut x, mut y) = ((anchor % 3) as f64 / 2., (anchor / 3) as f64 / 2.);
-    if panel::position(ui, &mut x, &mut y, true) {
-        tp.set_placement(Placement::GRID[(y * 2.) as usize * 3 + (x * 2.) as usize]);
-        changed = true;
+    let (edited, _) = script::field(ui, tp);
+    changed |= edited;
+    let estimate = script::estimate(&crate::engine::prompter::Script::parse(&tp.script), tp.wpm);
+    if !estimate.is_empty() {
+        caption(ui, &estimate);
     }
     panel::divider(ui);
     ui.add_space(1.5);
@@ -845,6 +843,15 @@ pub(super) fn script_settings(ui: &mut Ui, tp: &mut TeleprompterSettings) -> Act
         tp.wpm = pace as f32;
         changed = true;
     }
+    panel::divider(ui);
+    let anchor = Placement::GRID.iter().position(|&p| p == tp.placement_enum()).unwrap_or(1);
+    let (mut x, mut y) = ((anchor % 3) as f64 / 2., (anchor / 3) as f64 / 2.);
+    if panel::position(ui, &mut x, &mut y, true) {
+        tp.set_placement(Placement::GRID[(y * 2.) as usize * 3 + (x * 2.) as usize]);
+        changed = true;
+    }
+    // The focused editor covers the canvas while it is open.
+    changed |= script::focus_editor(ui, tp);
     if clicked {
         if preview { Action::PreviewPrompter } else { Action::ClosePreview }
     } else if changed { Action::SaveSettings } else { Action::None }
