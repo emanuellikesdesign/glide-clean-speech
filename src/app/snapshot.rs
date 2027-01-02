@@ -341,6 +341,35 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                         super::transport::set_preview(ui, state);
                         super::transport::tools(ui, compact_add, state == "playing", state == "selected", &mut 20.0, 20.0..=400.0, ("0:00.0", "0:48.7"));
                     });
+            } else if shot.menu.as_deref() == Some("picker") {
+                // The recording pickers as a display shows them: the window
+                // card and the area actions on a dimmed display.
+                super::widgets::modal::picker_style(ui);
+                let full = ui.max_rect();
+                ui.painter().rect_filled(full, 0.0, egui::Color32::from_black_alpha(120));
+                let window = super::winpick::PickWindow {
+                    entry: home::WindowEntry {
+                        id: 1,
+                        label: "Safari — Product tour".into(),
+                        size: (1280.0, 800.0),
+                        display: (1320.0, 840.0),
+                    },
+                    app: "Safari".into(),
+                    title: "Product tour — Glide".into(),
+                    rect: egui::Rect::from_min_size(egui::pos2(180.0, 170.0), egui::vec2(960.0, 500.0)),
+                    display: 0,
+                };
+                ui.painter().rect_filled(window.rect, 8.0, theme::accent().gamma_multiply(0.12));
+                ui.painter().rect_stroke(window.rect, 8.0, egui::Stroke::new(3.0, theme::accent()), egui::StrokeKind::Inside);
+                super::window_card(ui, &window, true, &mut settings, full, |_, _| {});
+                super::widgets::modal::hint(
+                    ui,
+                    egui::pos2(full.center().x, full.top() + 60.0),
+                    "Click a window to choose it  ·  Right-click for more  ·  Esc to cancel",
+                );
+                let selection = egui::Rect::from_min_size(egui::pos2(740.0, 500.0), egui::vec2(440.0, 200.0));
+                ui.painter().rect_stroke(selection, 0.0, egui::Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Outside);
+                super::area_bar(ui, super::area_bar_rect(full, selection), true);
             } else {
                 if shot.recents {
                     egui::Popup::open_id(ui.ctx(), home::recordings_menu_id());

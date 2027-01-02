@@ -1060,12 +1060,7 @@ impl Editor {
                     let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() - 4.0), vec2(420.0, 40.0));
                     let bar = bar.translate(vec2(0.0, -bar.height() / 2.0 + 18.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-                        egui::Frame::new()
-                            .fill(p.popover)
-                            .stroke(Stroke::new(0.5, p.control_border))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(12, theme::DETAIL_GAP as i8))
-                            .show(ui, |ui| {
+                        widgets::modal::strip(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("Recorded {}", fmt_time(self.duration())));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

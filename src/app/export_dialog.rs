@@ -1,58 +1,87 @@
-//! Task-focused export dialog: aligned fields, quiet labels, grouped notes,
-//! and distinct settings, progress, success and failure states.
+//! Task-focused export dialog on the shared modal: aligned fields, quiet
+//! labels, grouped notes, and distinct settings, progress, success and
+//! failure states.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use egui::{Align, Color32, CornerRadius, Layout, Sense, Ui, vec2};
+use egui::{Align, Layout, Sense, Ui, vec2};
 
 use super::editor::{Editor, res_label};
 use super::theme::{self, pal};
+use super::widgets::modal::{Action, Modal};
 use super::widgets::{self, Icon};
 use crate::export::Stats;
 use crate::project::model::{Codec, ExportSettings, Quality};
 
-const WIDTH: f32 = 384.0; // Content width, inside the 24 pt margins.
+/// Content height of a labeled field: the caption, the detail gap and the control.
 const FIELD_H: f32 = theme::CAPTION_LINE_H + theme::DETAIL_GAP + theme::CONTROL_H;
 const CODEC_ERROR: &str = "Choose HEVC or reduce resolution (H.264 max: 4096×2304).";
+const SPEECH_BUSY: &str = "Analyzing speech… Export will be available when cleanup finishes.";
+const EXPORTING: &str = "The export is running. This window stays open until it finishes or you cancel it.";
+
+/// The first action sits on the left of the row: Cancel, Close, Export again,
+/// or Cancel export while a job runs. The primary action sits on the right.
+const FIRST: usize = 0;
 
 type ExportResult = Result<(PathBuf, Stats), String>;
 
 pub fn show(ctx: &egui::Context, ed: &mut Editor) {
-    let style = ctx.global_style();
-    let modal = egui::Modal::new("export-dialog".into())
-        .backdrop_color(Color32::from_black_alpha(96))
-        .frame(
-            egui::Frame::window(&style)
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(egui::Margin::same(24))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 16],
-                    blur: 48,
-                    spread: 0,
-                    color: Color32::from_black_alpha(80),
-                }),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(WIDTH);
-            ui.spacing_mut().item_spacing = vec2(theme::GROUP_GAP, theme::GROUP_GAP);
-            let title = match (&ed.export.running, &ed.export.result) {
-                (Some(_), _) => "Exporting",
-                (_, Some(Ok(_))) => "Export complete",
-                (_, Some(Err(_))) => "Export failed",
-                _ => "Export",
-            };
-            ui.label(theme::text(theme::TypeRole::Title, title, pal(ui).text));
-            let max_content_h = (ctx.content_rect().height() - 220.0).clamp(120.0, 480.0);
-            let area = egui::ScrollArea::vertical()
-                .id_salt("export-content")
-                .max_height(max_content_h)
-                .auto_shrink([false, true]);
-            let surface = pal(ui).popover;
-            widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| content(ui, ed));
-            footer(ui, ed);
-        });
-    if ed.export.running.is_none() && !modal.any_popup_open && modal.should_close() {
+    let running = ed.export.running.is_some();
+    let result = ed.export.result.clone();
+    let mut status = None;
+    let (title, actions) = if running {
+        ("Exporting", vec![Action::destructive("Cancel export")])
+    } else {
+        match result {
+            Some(Ok(_)) => ("Export complete", vec![Action::secondary("Export again"), Action::primary("Done")]),
+            Some(Err(_)) => ("Export failed", vec![Action::secondary("Close"), Action::primary("Retry")]),
+            None => {
+                let mut export = Action::primary(format!("Export {}", format_name(&ed.project.export)));
+                if let Some(error) = codec_error(ed, &ed.project.export) {
+                    export = export.disabled(error);
+                } else if ed.speech.busy() {
+                    export = export.disabled(SPEECH_BUSY);
+                    status = Some(SPEECH_BUSY.to_owned());
+                }
+                ("Export", vec![Action::secondary("Cancel"), export])
+            }
+        }
+    };
+    let mut modal = Modal::new(egui::Id::new("export-dialog"), title).closable(!running).actions(actions);
+    if let Some(status) = status {
+        modal = modal.status(status);
+    } else if running {
+        modal = modal.status(EXPORTING);
+    }
+    let out = modal.show(ctx, |ui| {
+        let max_content_h = (ctx.content_rect().height() - 220.0).clamp(120.0, 480.0);
+        let area = egui::ScrollArea::vertical()
+            .id_salt("export-content")
+            .max_height(max_content_h)
+            .auto_shrink([false, true]);
+        widgets::scroll_with_fades_on(ui, area, false, pal(ui).popover, |ui, _| content(ui, ed));
+    });
+
+    let mut close = false;
+    match out.action {
+        // While a job runs, Cancel export is the only action.
+        Some(FIRST) if running => {
+            if let Some(run) = &ed.export.running {
+                run.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        Some(FIRST) => match result {
+            // Export again returns to the settings.
+            Some(Ok(_)) => ed.export.result = None,
+            _ => close = true,
+        },
+        // Done closes; Export and Retry start a job.
+        Some(_) if !matches!(result, Some(Ok(_))) => ed.start_export(),
+        Some(_) => close = true,
+        None => {}
+    }
+    if out.closed || close {
         ed.export.open = false;
         ed.export.result = None;
     }
@@ -308,58 +337,6 @@ fn result_panel(ui: &mut Ui, result: &ExportResult) {
             note(ui, error);
         }
     }
-}
-
-fn footer(ui: &mut Ui, ed: &mut Editor) {
-    if ed.export.running.is_some() {
-        ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_sized([120.0, theme::CONTROL_H], egui::Button::new("Cancel export")).clicked()
-                && let Some(run) = &ed.export.running
-            {
-                run.cancel.store(true, Ordering::SeqCst);
-            }
-        }));
-        return;
-    }
-
-    let result = ed.export.result.clone();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if matches!(result, Some(Ok(_))) {
-                if widgets::primary_sized(ui, "Done", vec2(96.0, theme::CONTROL_H)).clicked() {
-                    ui.close();
-                }
-                if widgets::flat_button_quiet(ui, "Export again", None, false).clicked() {
-                    ed.export.result = None;
-                }
-                return;
-            }
-            let label = match &result {
-                Some(_) => "Retry".to_string(),
-                None => format!("Export {}", format_name(&ed.project.export)),
-            };
-            let validation = codec_error(ed, &ed.project.export);
-            let speech_busy = ed.speech.busy();
-            let enabled = validation.is_none() && !speech_busy;
-            let response = ui
-                .add_enabled_ui(enabled, |ui| widgets::primary_sized(ui, &label, vec2(128.0, theme::CONTROL_H)))
-                .inner;
-            let response = if let Some(error) = validation {
-                response.on_hover_text(error)
-            } else if speech_busy {
-                response.on_hover_text("Analyzing speech… Export will be available when cleanup finishes.")
-            } else {
-                response
-            };
-            if response.clicked() {
-                ed.start_export();
-            }
-            if widgets::flat_button_quiet(ui, if result.is_some() { "Close" } else { "Cancel" }, None, false).clicked() {
-                ui.close();
-            }
-        });
-    });
 }
 
 fn format_name(s: &ExportSettings) -> &'static str {

@@ -12,6 +12,7 @@ mod color;
 mod controls;
 mod fields;
 mod menus;
+pub mod modal;
 mod position;
 mod scroll;
 mod sliders;

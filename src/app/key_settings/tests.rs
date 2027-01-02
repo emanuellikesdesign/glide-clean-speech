@@ -1,5 +1,17 @@
 use super::*;
-use egui::{Context, Event, FullOutput, PointerButton, Pos2, Shape};
+use egui::{Color32, Context, Event, FullOutput, PointerButton, Pos2, Shape};
+
+fn enter() -> Vec<Event> {
+    // A press and its release, the way a real key arrives.
+    let key = |pressed| Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    vec![key(true), key(false)]
+}
 
 fn render_at(
     ctx: &Context,
@@ -99,34 +111,34 @@ fn command_comma_opens_settings_without_a_pointer() {
     assert!(dialog.is_some());
 }
 
+/// A new dialog takes egui a few frames to settle; look at it afterwards.
+fn settle(ctx: &Context, dialog: &mut Option<Dialog>) {
+    for _ in 0..3 {
+        render(ctx, dialog, vec![]);
+    }
+}
+
+fn inset(ctx: &Context) -> f32 {
+    let style = ctx.global_style();
+    f32::from(style.spacing.window_margin.left) + style.visuals.window_stroke.width
+}
+
 #[test]
-fn dropdown_tracks_settings_and_only_dismisses_on_outside_click() {
+fn the_dialog_is_a_modal_centred_on_the_window() {
     let ctx = context();
     theme::apply(&ctx);
     let mut dialog = Some(Dialog::preview("empty").unwrap());
-    let mut anchor = egui::Rect::NOTHING;
-    for _ in 0..4 {
-        let _ = crate::app::test_frame(&ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(800., 700.))),
-            ..Default::default()
-        }, |ui| {
-            let response = ui.put(egui::Rect::from_min_size(egui::pos2(560., 12.), vec2(90., 30.)), egui::Button::new("Settings"));
-            anchor = response.rect;
-            request_on_click(response);
-            show(ui, &mut dialog, true);
-        });
-    }
-    let popup = ctx.memory(|m| m.area_rect(popup_id())).unwrap();
-    assert_eq!(popup.right(), anchor.right());
-    assert_eq!(popup.top(), anchor.bottom() + theme::ROW_GAP);
-    assert_eq!(popup.width(), OUTER_W);
-    for (pos, inside) in [(popup.min + vec2(28., 24.), true), (egui::pos2(20., 500.), false)] {
+    settle(&ctx, &mut dialog);
+    let modal = ctx.memory(|m| m.area_rect(modal_id())).unwrap();
+    assert!((modal.center().x - 400.0).abs() < 0.5 && (modal.center().y - 350.0).abs() < 0.5, "{modal:?}");
+    assert!((modal.width() - (WIDTH + 2.0 * inset(&ctx))).abs() < 0.5, "{modal:?}");
+    for (pos, stays) in [(modal.min + vec2(28., 24.), true), (egui::pos2(20., 500.), false)] {
         let button = |pressed| Event::PointerButton {
             pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
         };
         render(&ctx, &mut dialog, vec![Event::PointerMoved(pos), button(true)]);
         render(&ctx, &mut dialog, vec![button(false)]);
-        assert_eq!(dialog.is_some(), inside);
+        assert_eq!(dialog.is_some(), stays);
     }
 }
 
@@ -136,7 +148,7 @@ fn descriptions_wrap_without_stretching_words() {
         let ctx = context();
         theme::apply(&ctx);
         let mut dialog = Some(Dialog::preview(state).unwrap());
-        render(&ctx, &mut dialog, vec![]);
+        settle(&ctx, &mut dialog);
         let out = render(&ctx, &mut dialog, vec![]);
         let description = out.shapes.iter().find_map(|shape| match &shape.shape {
             Shape::Text(t) if t.galley.text().contains("Mistral") && t.galley.rows.len() > 1 => Some(t),
@@ -144,8 +156,8 @@ fn descriptions_wrap_without_stretching_words() {
         }).unwrap();
         assert!(!description.galley.job.justify);
         assert_eq!(description.galley.job.sections[0].format.line_height, Some(theme::BODY_LINE_H));
-        let popup = ctx.memory(|m| m.area_rect(popup_id())).unwrap();
-        assert_eq!(description.pos.x - popup.left(), 17.);
+        let modal = ctx.memory(|m| m.area_rect(modal_id())).unwrap();
+        assert!((description.pos.x - modal.left() - inset(&ctx)).abs() < 0.5, "{state}");
     }
 }
 
@@ -173,6 +185,33 @@ fn password_is_masked_and_escape_discards_input() {
         }],
     );
     assert!(dialog.is_none());
+}
+
+#[test]
+fn enter_runs_the_primary_action_and_never_the_destructive_one() {
+    let ctx = context();
+    theme::apply(&ctx);
+    // Done is the primary action of a saved key: Enter closes the dialog.
+    let mut dialog = Some(Dialog::preview("saved").unwrap());
+    render(&ctx, &mut dialog, vec![]);
+    render(&ctx, &mut dialog, enter());
+    assert!(dialog.is_none());
+
+    // Cancel is the primary action of the removal confirmation, so Enter
+    // backs out of it and the key stays.
+    let mut dialog = Some(Dialog::preview("remove").unwrap());
+    render(&ctx, &mut dialog, vec![]);
+    render(&ctx, &mut dialog, enter());
+    let state = dialog.as_ref().unwrap();
+    assert!(state.mode == Mode::View && state.saved && !state.removed);
+
+    // Without input the primary action waits: Enter leaves the dialog and its
+    // empty field alone.
+    let mut dialog = Some(Dialog::preview("empty").unwrap());
+    render(&ctx, &mut dialog, vec![]);
+    render(&ctx, &mut dialog, enter());
+    let state = dialog.as_ref().unwrap();
+    assert!(state.input.is_empty() && state.mode == Mode::View);
 }
 
 #[test]
@@ -361,7 +400,8 @@ fn save_replace_back_and_remove_through_the_dialog() {
     let second = "second-disposable-test-key";
     render(&ctx, &mut dialog, vec![Event::Paste(second.into())]);
     assert_eq!(dialog.as_ref().unwrap().input.as_str(), second);
-    click(&ctx, &mut dialog, "Replace key");
+    // Enter runs the primary action, Replace key.
+    render(&ctx, &mut dialog, enter());
     assert_eq!(
         security_framework::passwords::get_generic_password(service, "Mistral API key").unwrap(),
         second.as_bytes()

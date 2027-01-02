@@ -9,6 +9,8 @@ pub(super) enum TextButtonKind {
     MenuIcon,
     IconText,
     Toggle,
+    /// A flat button in the warning color for an action that can't be undone.
+    Destructive,
 }
 
 pub fn dismiss(ui: &mut Ui, label: &str) -> Response {
@@ -72,7 +74,7 @@ pub(super) fn text_button_leading(
     if kind != TextButtonKind::MenuControl {
         response.widget_info(|| match kind {
             TextButtonKind::Toggle => egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, selected, label),
-            TextButtonKind::IconText | TextButtonKind::Quiet | TextButtonKind::MenuIcon => {
+            TextButtonKind::IconText | TextButtonKind::Quiet | TextButtonKind::MenuIcon | TextButtonKind::Destructive => {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
             }
             TextButtonKind::MenuControl => unreachable!(),
@@ -82,13 +84,14 @@ pub(super) fn text_button_leading(
     let p = pal(ui);
     let menu = matches!(kind, TextButtonKind::Menu | TextButtonKind::MenuControl | TextButtonKind::MenuIcon);
     let leading_icon = matches!(kind, TextButtonKind::IconText | TextButtonKind::Toggle | TextButtonKind::MenuIcon);
+    let destructive = kind == TextButtonKind::Destructive;
     let selection = motion::toggle(ui, response.id.with("selection"), selected && enabled);
     let pressed = enabled && response.is_pointer_button_down_on();
     let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered() && !selected);
     let resting_fill = if pressed {
-        p.pressed
+        if destructive { p.warning.gamma_multiply(0.26) } else { p.pressed }
     } else {
-        lerp_color(Color32::TRANSPARENT, p.hover, hover)
+        lerp_color(Color32::TRANSPARENT, if destructive { p.warning.gamma_multiply(0.14) } else { p.hover }, hover)
     };
     let selected_fill = if menu || kind == TextButtonKind::Toggle { p.pressed } else { theme::accent() };
     let fill = if enabled { lerp_color(resting_fill, selected_fill, selection) } else { Color32::TRANSPARENT };
@@ -102,6 +105,8 @@ pub(super) fn text_button_leading(
         p.secondary
     } else if !enabled {
         p.tertiary
+    } else if destructive {
+        p.warning
     } else if kind == TextButtonKind::Quiet || (leading_icon && kind != TextButtonKind::MenuIcon) {
         lerp_color(p.secondary, p.text, hover)
     } else {
