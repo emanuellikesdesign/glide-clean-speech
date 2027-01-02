@@ -4,13 +4,21 @@ use super::*;
 fn button_ink_is_centered_for_digits_and_descenders() {
     let ctx = egui::Context::default();
     theme::apply(&ctx);
-    crate::app::test_frame(&ctx, Default::default(), |ui| {
-        for label in ["Record", "Ag", "Cancel", "123"] {
-            let galley = ui.painter().layout_no_wrap(label.into(), theme::TypeRole::Button.font(), Color32::WHITE);
-            let top = buttons::label_top(15., &galley);
-            assert!((top + galley.mesh_bounds.center().y - 15.).abs() <= 0.5);
-        }
+    let mut rows = Vec::new();
+    let out = crate::app::test_frame(&ctx, Default::default(), |ui| {
+        ui.set_max_width(200.);
+        rows.push(("Record", tool_button(ui, Icon::Play, "Record", None).rect));
+        rows.push(("Ag", primary(ui, "Ag").rect));
+        rows.push(("Cancel", panel::action(ui, "Cancel").rect));
+        rows.push(("123", menu_item(ui, "123", false).rect));
     });
+    for (label, rect) in rows {
+        let center = out.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center().y),
+            _ => None,
+        }).unwrap();
+        assert!((center - rect.center().y).abs() <= 0.5, "{label}: {center} in {rect:?}");
+    }
 }
 
 #[test]

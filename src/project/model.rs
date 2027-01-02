@@ -552,7 +552,6 @@ impl Default for Style {
 impl Style {
     /// Padding used to bring a hidden background into view.
     pub const REVEAL_PADDING: f64 = 8.0;
-
 }
 
 /// A kept piece of the recording. Gaps between slices are cuts.
