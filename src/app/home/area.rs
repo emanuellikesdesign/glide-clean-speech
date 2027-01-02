@@ -1,9 +1,9 @@
 //! Recording setup's Area dimensions: the display as a box model, with the
 //! area outlined in it.
 
-use egui::{Align2, FontId, Ui, pos2, vec2};
+use egui::{Align2, FontId, Ui, pos2};
 
-use super::super::{theme, widgets};
+use super::super::{panel, theme, widgets};
 use super::fit_area;
 
 /// Sizes worth recording in one click: width, height and label.
@@ -89,13 +89,10 @@ pub(super) fn dimensions(ui: &mut Ui, area: &mut [f64; 4], display: (f64, f64)) 
         fit_area(area, width, height);
     }
     widgets::caption(ui, "Drag or type to set position and size in points.");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().button_padding.x = 2.0;
-        let button_width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
-        for (w, h, name) in PRESETS {
-            let button = egui::Button::new(theme::text(theme::TypeRole::CompactButton, name, theme::pal(ui).text))
-                .min_size(vec2(button_width, theme::CONTROL_H));
-            if ui.add_enabled(w <= width && h <= height, button).on_disabled_hover_text("Larger than this display").clicked() {
+    ui.columns(PRESETS.len(), |cols| {
+        for (col, (w, h, name)) in cols.iter_mut().zip(PRESETS) {
+            let button = col.add_enabled_ui(w <= width && h <= height, |ui| panel::action(ui, name)).inner;
+            if button.on_disabled_hover_text("Larger than this display").clicked() {
                 area[2] = w;
                 area[3] = h;
                 fit_area(area, width, height);

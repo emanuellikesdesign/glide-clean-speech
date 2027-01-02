@@ -124,24 +124,6 @@ pub(in crate::app) fn chevron(ui: &Ui, center: egui::Pos2, size: f32, color: Col
     Icon::AngleDown.paint_rotated(ui, center, size, color, openness * std::f32::consts::PI);
 }
 
-/// Combo boxes use the same Chunk chevron as every other disclosure.
-pub fn combo_box(
-    ui: &Ui,
-    id: &'static str,
-    width: f32,
-    selected: impl Into<egui::WidgetText>,
-) -> egui::ComboBox {
-    if snapshot_claim(ui, &format!("combo:{id}")) {
-        let button_id = ui.make_persistent_id(egui::IdSalt::new(id));
-        egui::Popup::open_id(ui.ctx(), button_id.with("popup"));
-    }
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .selected_text(selected)
-        .popup_style(menu_popup_style())
-        .icon(|ui, rect, visuals, open| chevron(ui, rect.center(), 12.0, visuals.fg_stroke.color, open))
-}
-
 fn menu_size(ui: &Ui) -> egui::Vec2 {
     let available = ui.available_width();
     let width = if available.is_finite() { available.max(140.0) } else { 140.0 };
@@ -214,17 +196,6 @@ pub fn menu_button_sized(ui: &mut Ui, label: &str, outer_width: f32, add: impl F
             menu_contents(ui, outer_width);
             add(ui);
         });
-    response
-}
-
-/// Select a menu value without egui's state-dependent selectable-label frame.
-pub fn selectable_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &str) -> Response {
-    let selected = *current == value;
-    let mut response = menu_item(ui, label, selected);
-    if response.clicked() {
-        *current = value;
-        response.mark_changed();
-    }
     response
 }
 

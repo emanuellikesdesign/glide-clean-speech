@@ -571,7 +571,7 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
                 });
             }
             widgets::menu_divider(ui);
-            let custom_button = ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new("Custom…"));
+            let custom_button = widgets::menu_item(ui, "Custom…", false);
             if custom_button.clicked() {
                 custom = Some([current.0, current.1]);
             }
@@ -584,11 +584,11 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
             ui.label("×");
             widgets::integer_input(ui, &mut c[1], 200..=max.1, " pt", None);
             // Consume Return/Esc so a surrounding picker doesn't act on them too.
-            if ui.button("Resize").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            if widgets::flat_button(ui, "Resize", None, false).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 picked = Some((c[0], c[1]));
                 done = true;
             }
-            if ui.button("Cancel").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if widgets::flat_button(ui, "Cancel", None, false).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 done = true;
             }
         });
@@ -616,10 +616,6 @@ fn combo<T: Clone + PartialEq>(ui: &mut Ui, id: &'static str, value: &mut T, opt
 }
 
 const OPTION_W: f32 = 128.0;
-
-fn panel_button(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label))
-}
 
 fn fit_area(area: &mut [f64; 4], width: f64, height: f64) {
     area[2] = area[2].clamp(8., width);
@@ -665,7 +661,7 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.label(theme::text(theme::TypeRole::Caption, note, pal(ui).text));
-                if panel_button(ui, "Request access").clicked() {
+                if panel::action(ui, "Request access").clicked() {
                     action = Action::RequestPermissions;
                 }
             });
@@ -712,12 +708,12 @@ pub fn record_settings(ui: &mut Ui, s: &mut Settings, dev: &mut Devices, permiss
                 let devices: Vec<_> = dev.ios.iter().map(|d| (Some(d.id.clone()), d.name.clone())).collect();
                 combo(ui, "ios", &mut s.ios_device, &devices);
             }
-            if panel_button(ui, "Refresh devices").clicked() {
+            if panel::action(ui, "Refresh devices").clicked() {
                 *dev = Devices::load();
             }
         }
         SourceKind::Area => {
-            if panel_button(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
+            if panel::action(ui, "Select area…").on_hover_text("Drag a region on the screen").clicked() {
                 action = Action::SelectArea;
             }
             let (_, _, _, width, height) = super::macos::display_frame(s.display);
@@ -1279,7 +1275,7 @@ impl Chrome<'_> {
                     a = Action::SaveSettings;
                 }
                 widgets::menu_divider(ui);
-                let setup = ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new("Recording setup…"));
+                let setup = panel::action(ui, "Recording setup…");
                 if setup.on_hover_text("Open all recording and teleprompter settings").clicked() {
                     a = Action::Back;
                     ui.close();

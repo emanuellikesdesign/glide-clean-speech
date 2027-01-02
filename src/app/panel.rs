@@ -118,14 +118,15 @@ pub fn switch(ui: &mut Ui, title: &str, value: &mut bool, bold: bool) -> Respons
     let center = row.right_center() - vec2(widgets::SWITCH_WIDTH / 2. + 1., 0.);
     let (pill, knob) = widgets::switch_rects(center, t);
     label(ui, row.with_max_x(pill.left() - 7.), title, bold);
-    let fill = widgets::lerp_color(Color32::from_rgb(74, 74, 77), theme::accent(), t);
-    let edge = widgets::lerp_color(Color32::from_rgb(89, 89, 92), Color32::from_rgb(255, 221, 68), t);
-    let thumb = widgets::lerp_color(Color32::WHITE, Color32::from_rgb(33, 28, 9), t);
+    let off = if ui.visuals().dark_mode { Color32::from_rgb(74, 74, 77) } else { Color32::from_rgb(217, 217, 220) };
+    let fill = widgets::lerp_color(off, theme::accent(), t);
+    let edge = widgets::lerp_color(pal(ui).control_border, pal(ui).accent_line, t);
+    let thumb = widgets::lerp_color(Color32::WHITE, theme::ON_YELLOW, t);
     ui.painter().rect(pill, 10, fill, Stroke::new(1., edge), StrokeKind::Inside);
     if response.hovered() {
         ui.painter().rect_filled(pill, 10, pal(ui).hover);
     }
-    ui.painter().rect_filled(knob, 8, thumb);
+    ui.painter().rect(knob, 8, thumb, Stroke::new(0.5, pal(ui).control_border), StrokeKind::Inside);
     focus(ui, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -250,6 +251,22 @@ pub(super) fn dropdown_icons<T: Clone + PartialEq, S: AsRef<str>>(
     icon: impl Fn(&egui::Context, &T) -> Option<egui::TextureHandle>,
 ) -> bool {
     let current = options.iter().find(|(v, _)| v == value).map_or("Unavailable", |(_, s)| s.as_ref());
+    dropdown_options(ui, title, value, options, current, review, icon)
+}
+
+/// Preserve custom project values even when they aren't among the presets.
+pub(super) fn value_dropdown<T: Copy + PartialEq, S: AsRef<str>, const N: usize>(
+    ui: &mut Ui, title: &str, review: &'static str, value: &mut T, choices: [T; N], format: impl Fn(T) -> S,
+) -> bool {
+    let current = format(*value);
+    let options = choices.map(|v| (v, format(v)));
+    dropdown_options(ui, title, value, &options, current.as_ref(), Some(review), |_, _| None)
+}
+
+fn dropdown_options<T: Clone + PartialEq, S: AsRef<str>>(
+    ui: &mut Ui, title: &str, value: &mut T, options: &[(T, S)], current: &str, review: Option<&'static str>,
+    icon: impl Fn(&egui::Context, &T) -> Option<egui::TextureHandle>,
+) -> bool {
     let rect = if title.is_empty() { block(ui, ROW) } else { trailing(ui, title, 172.) };
     let selected = icon(ui.ctx(), value);
     menu(ui, rect, title, current, selected, review, |ui| {
@@ -286,7 +303,7 @@ fn menu(
     let p = pal(ui);
     let response = ui.interact(rect, ui.next_auto_id(), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.skip_ahead_auto_ids(1);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{title} {current}")));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), format!("{title} {current}")));
     field_surface(ui, rect, true);
     if response.hovered() {
         ui.painter().rect_filled(rect, 7, p.hover);

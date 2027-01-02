@@ -17,7 +17,7 @@ fn request_id() -> Id {
 }
 
 pub fn button(ui: &mut Ui) {
-    if ui.button("Settings").clicked() {
+    if super::panel::action(ui, "Settings").clicked() {
         request(ui.ctx());
     }
 }

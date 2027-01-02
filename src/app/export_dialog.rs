@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use egui::{Align, Layout, Sense, Ui, vec2};
 
 use super::editor::{Editor, res_label};
+use super::panel;
 use super::theme::{self, pal};
 use super::widgets::modal::{Action, Modal};
 use super::widgets::{self, Icon};
@@ -126,7 +127,7 @@ fn settings(ui: &mut Ui, ed: &mut Editor) {
     }
     if s.fits_size() {
         let mut fit = s.target_mb.is_some();
-        if widgets::toggle_row(ui, "Fit to file size", &mut fit) {
+        if panel::toggle_row(ui, "Fit to file size", &mut fit) {
             s.target_mb = fit.then_some(10);
         }
     }
@@ -169,40 +170,19 @@ fn field(ui: &mut Ui, s: &mut ExportSettings, kind: Field, width: f32) {
         ui.label(theme::text(theme::TypeRole::Caption, label, p.secondary));
         match kind {
             Field::Codec => {
-                let options = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::Prores, "ProRes")];
-                let selected = options.iter().find(|(c, _)| *c == s.codec).unwrap().1;
-                widgets::combo_box(ui, "codec", width, selected).show_ui(ui, |ui| {
-                    for (codec, label) in options {
-                        widgets::selectable_value(ui, &mut s.codec, codec, label);
-                    }
-                });
+                panel::value_dropdown(ui, "", "combo:codec", &mut s.codec,
+                    [Codec::H264, Codec::Hevc, Codec::Prores], |codec| match codec {
+                        Codec::H264 => "H.264", Codec::Hevc => "HEVC", Codec::Prores => "ProRes",
+                    });
             }
             Field::Resolution => {
-                let heights: &[u32] = &ExportSettings::HEIGHTS;
-                let width = ui.available_width();
-                widgets::combo_box(ui, "res", width, res_label(s.height)).show_ui(ui, |ui| {
-                    for h in heights {
-                        widgets::selectable_value(ui, &mut s.height, *h, &res_label(*h));
-                    }
-                });
+                panel::value_dropdown(ui, "", "combo:res", &mut s.height, ExportSettings::HEIGHTS, res_label);
             }
             Field::FrameRate => {
-                let rates: &[u32] = &ExportSettings::FPS;
-                let width = ui.available_width();
-                widgets::combo_box(ui, "fps", width, format!("{} fps", s.fps)).show_ui(ui, |ui| {
-                    for f in rates {
-                        widgets::selectable_value(ui, &mut s.fps, *f, &format!("{f} fps"));
-                    }
-                });
+                panel::value_dropdown(ui, "", "combo:fps", &mut s.fps, ExportSettings::FPS, |fps| format!("{fps} fps"));
             }
             Field::Quality => {
-                let width = ui.available_width();
-                widgets::combo_box(ui, "q", width, s.quality.label()).show_ui(ui, |ui| {
-                    let options: &[Quality] = &Quality::ALL;
-                    for q in options {
-                        widgets::selectable_value(ui, &mut s.quality, *q, q.label());
-                    }
-                });
+                panel::value_dropdown(ui, "", "combo:q", &mut s.quality, Quality::ALL, |q| q.label());
             }
             Field::TargetSize => {
                 if let Some(mb) = s.target_mb.as_mut() {
@@ -318,16 +298,13 @@ fn result_panel(ui: &mut Ui, result: &ExportResult) {
             let old_spacing = ui.spacing().item_spacing.x;
             ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
             ui.columns(3, |cols| {
-                let size = vec2(cols[0].available_width(), theme::CONTROL_H);
-                if cols[0].add_sized(size, egui::Button::new("Show in Finder")).clicked() {
+                if panel::action(&mut cols[0], "Show in Finder").clicked() {
                     super::macos::reveal(path);
                 }
-                let size = vec2(cols[1].available_width(), theme::CONTROL_H);
-                if cols[1].add_sized(size, egui::Button::new("Copy")).on_hover_text("Copy the file to the clipboard").clicked() {
+                if panel::action(&mut cols[1], "Copy").on_hover_text("Copy the file to the clipboard").clicked() {
                     super::macos::copy_file(path);
                 }
-                let size = vec2(cols[2].available_width(), theme::CONTROL_H);
-                if cols[2].add_sized(size, egui::Button::new("Open")).clicked() {
+                if panel::action(&mut cols[2], "Open").clicked() {
                     super::macos::open(path);
                 }
             });

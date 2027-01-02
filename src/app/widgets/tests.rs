@@ -1408,7 +1408,9 @@ fn inputs_and_dropdowns_have_exactly_the_same_height() {
         },
         |ui| {
             ui.horizontal(|ui| {
-                let combo = combo_box(ui, "height-check", theme::PROPERTY_W, "Auto").show_ui(ui, |_| {}).response;
+                let combo = ui.allocate_ui_with_layout(vec2(theme::PROPERTY_W, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    panel::dropdown(ui, "", &mut 0, &[(0, "Auto")]);
+                }).response;
                 let mut number = 1.0;
                 let input = ui.add(egui::DragValue::new(&mut number));
                 let mut text = String::new();
@@ -1795,7 +1797,7 @@ fn focused_switch_responds_to_space() {
             });
         }
         let _ = crate::app::test_frame(&ctx, input, |ui| {
-            let response = switch(ui, "Camera", &mut on);
+            let response = panel::switch(ui, "Camera", &mut on, false);
             assert!(response.rect.height() >= theme::CONTROL_H);
             response.request_focus();
         });

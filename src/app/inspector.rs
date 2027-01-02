@@ -5,7 +5,7 @@ use egui::{Color32, CornerRadius, Sense, Stroke, Ui, vec2};
 use super::editor::{Deferred, Editor, Selection, Tab};
 use super::panel;
 use super::theme::{self, pal};
-use super::widgets::{self, caption, divided_section, percent, row, section, slider, toggle_row};
+use super::widgets::{self, caption, divided_section, percent, section, slider};
 use crate::engine::geom::v2;
 use crate::engine::spring::SpringConfig;
 use crate::project::model::*;
@@ -125,7 +125,7 @@ fn selection_actions(ui: &mut Ui, ed: &mut Editor) {
         return;
     }
     widgets::gap(ui, theme::GROUP_GAP);
-    if panel_action(ui, "Done") {
+    if panel::action(ui, "Done").clicked() {
         ed.selection = Selection::None;
         return;
     }
@@ -305,13 +305,13 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
                 panel::color_field(ui, rect, "Background", color);
             }
             Background::Image { path } => {
-                ui.horizontal(|ui| {
-                    if ui.button("Choose image…").clicked()
+                ui.columns(2, |cols| {
+                    if panel::action(&mut cols[0], "Choose image…").clicked()
                         && let Some(rel) = choose_image(ed)
                     {
                         *path = rel;
                     }
-                    if ui.button("Desktop wallpaper").on_hover_text("Use your current macOS desktop picture").clicked() {
+                    if panel::action(&mut cols[1], "Desktop wallpaper").on_hover_text("Use your current macOS desktop picture").clicked() {
                         let tmp = std::env::temp_dir().join(format!("glide-wallpaper-{}.png", std::process::id()));
                         match super::macos::save_desktop_wallpaper(&tmp).and_then(|_| ed.package.import_asset(&tmp, "wallpaper")) {
                             Ok(rel) => *path = rel,
@@ -379,10 +379,6 @@ fn background(ui: &mut Ui, ed: &mut Editor, d: &mut Project) {
     }
     crop_box_model(ui, recording, &mut s.crop);
     caption(ui, &format!("Source resolution · {} × {}", recording.x, recording.y));
-}
-
-fn panel_action(ui: &mut Ui, label: &str) -> bool {
-    ui.add_sized([ui.available_width(), theme::CONTROL_H], egui::Button::new(label)).clicked()
 }
 
 pub(super) fn crop_box_header(ui: &mut Ui, recording: crate::engine::geom::Vec2) {
@@ -768,11 +764,11 @@ fn transcribe_controls(ui: &mut Ui, ed: &mut Editor) {
     }
     if ed.speech.key_missing() {
         widgets::description(ui, "New audio requires a Mistral API key. Cached results work offline.");
-        if panel_action(ui, "Add API key") {
+        if panel::action(ui, "Add API key").clicked() {
             super::key_settings::request(ui.ctx());
         }
     }
-    if panel_action(ui, "Transcribe microphone") {
+    if panel::action(ui, "Transcribe microphone").clicked() {
         ed.start_transcription();
     }
 }
@@ -1038,21 +1034,16 @@ fn selection_timing(ui: &mut Ui, timing: &str) {
 fn slice_panel(ui: &mut Ui, d: &mut Project, id: u64) {
     let Some(s) = d.timeline.slices.iter_mut().find(|s| s.id == id) else { return };
     section(ui, "Clip", |ui| {
-        row(ui, "Speed", |ui| {
-            widgets::combo_box(ui, "clip-speed", theme::PROPERTY_W, format!("{}×", s.speed)).show_ui(ui, |ui| {
-                for sp in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0] {
-                    widgets::selectable_value(ui, &mut s.speed, sp, &format!("{sp}×"));
-                }
-            });
-        });
+        panel::value_dropdown(ui, "Speed", "combo:clip-speed", &mut s.speed,
+            [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0], |speed| format!("{speed}×"));
     });
     divided_section(ui, "Volume", |ui| {
         volume(ui, "Microphone", &mut s.mic_volume, 2.);
         volume(ui, "System audio", &mut s.system_volume, 2.);
     });
     divided_section(ui, "Cursor", |ui| {
-        toggle_row(ui, "Hide cursor", &mut s.hide_cursor);
-        toggle_row(ui, "Raw cursor movement", &mut s.no_smoothing);
+        panel::toggle_row(ui, "Hide cursor", &mut s.hide_cursor);
+        panel::toggle_row(ui, "Raw cursor movement", &mut s.no_smoothing);
     });
     selection_timing(ui, &format!("Source {} – {}", widgets::fmt_time(s.start), widgets::fmt_time(s.end)));
 }

@@ -5,7 +5,7 @@
 //! looks and behaves like a system control; it's left out of recordings.
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Sel};
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
@@ -112,30 +112,6 @@ fn cg(c: &NSColor) -> impl std::ops::Deref<Target = objc2_core_graphics::CGColor
 
 fn rect(x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
-}
-
-/// Pulse a layer's opacity (the recording dot).
-fn pulse(layer: &AnyObject, on: bool) {
-    // SAFETY: CALayer/CABasicAnimation messages with matching types.
-    unsafe {
-        let key = ns("pulse");
-        // Light mode: a steady dot (an endless animation keeps the
-        // compositor busy for the whole recording).
-        if !on || crate::hw::light() {
-            let _: () = msg_send![layer, removeAnimationForKey: &*key];
-            return;
-        }
-        let Some(cls) = AnyClass::get(c"CABasicAnimation") else {
-            return;
-        };
-        let anim: Retained<AnyObject> = msg_send![cls, animationWithKeyPath: &*ns("opacity")];
-        let _: () = msg_send![&*anim, setFromValue: &*NSNumber::new_f64(1.0)];
-        let _: () = msg_send![&*anim, setToValue: &*NSNumber::new_f64(0.3)];
-        let _: () = msg_send![&*anim, setDuration: 0.85f64];
-        let _: () = msg_send![&*anim, setAutoreverses: true];
-        let _: () = msg_send![&*anim, setRepeatCount: f32::INFINITY];
-        let _: () = msg_send![layer, addAnimation: &*anim, forKey: &*key];
-    }
 }
 
 impl RecordBar {
@@ -297,7 +273,7 @@ impl RecordBar {
                 self.timer
                     .setFont(Some(&appkit_font::font(13.0, Weight::SemiBold)));
                 dot.setBackgroundColor(Some(&cg(&NSColor::systemGrayColor())));
-                pulse(&dot, false);
+                super::macos::recording_pulse(&dot, false);
                 for b in [&self.pause, &self.restart, &self.stop] {
                     b.setEnabled(false);
                 }
@@ -320,7 +296,7 @@ impl RecordBar {
                         (NSColor::systemRedColor(), Icon::Pause, "Pause")
                     };
                     dot.setBackgroundColor(Some(&cg(&color)));
-                    pulse(&dot, !paused);
+                    super::macos::recording_pulse(&dot, !paused);
                     if let Some(img) = appkit_icons::image(icon, tip, 16.0) {
                         self.pause.setImage(Some(&img));
                     }

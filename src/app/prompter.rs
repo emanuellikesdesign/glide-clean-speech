@@ -218,27 +218,6 @@ fn button(
     b
 }
 
-fn pulse(layer: &AnyObject, on: bool) {
-    // SAFETY: CALayer / CABasicAnimation messages with matching types.
-    unsafe {
-        let key = ns("pulse");
-        if !on || crate::hw::light() {
-            let _: () = msg_send![layer, removeAnimationForKey: &*key];
-            return;
-        }
-        let Some(cls) = AnyClass::get(c"CABasicAnimation") else {
-            return;
-        };
-        let anim: Retained<AnyObject> = msg_send![cls, animationWithKeyPath: &*ns("opacity")];
-        let _: () = msg_send![&*anim, setFromValue: &*NSNumber::new_f64(1.0)];
-        let _: () = msg_send![&*anim, setToValue: &*NSNumber::new_f64(0.3)];
-        let _: () = msg_send![&*anim, setDuration: 0.85f64];
-        let _: () = msg_send![&*anim, setAutoreverses: true];
-        let _: () = msg_send![&*anim, setRepeatCount: f32::INFINITY];
-        let _: () = msg_send![layer, addAnimation: &*anim, forKey: &*key];
-    }
-}
-
 /// Query the target screen's full frame, visible frame, and notch inset (in points).
 fn screen_metrics(mtm: MainThreadMarker, display: u32) -> (ScreenRect, ScreenRect, f64) {
     let screens = NSScreen::screens(mtm);
@@ -1212,7 +1191,7 @@ impl Prompter {
             self.last_speaking = None;
             self.timer.setStringValue(&ns(&format!("Starts in {n}")));
             dot.setBackgroundColor(Some(&cg(&NSColor::systemGrayColor())));
-            pulse(&dot, false);
+            super::macos::recording_pulse(&dot, false);
             self.pause_btn.setHidden(true);
             self.ring_view.setHidden(true);
             self.stop_btn.setHidden(true);
@@ -1237,7 +1216,7 @@ impl Prompter {
                 (NSColor::systemRedColor(), "Pause")
             };
             dot.setBackgroundColor(Some(&cg(&color)));
-            pulse(&dot, !paused);
+            super::macos::recording_pulse(&dot, !paused);
             self.pause_btn
                 .setToolTip(Some(&ns(&format!("{tip}  {}", self.pause_hint))));
             self.pause_btn.setTitle(&ns(tip));

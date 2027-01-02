@@ -310,12 +310,8 @@ fn enter_waits_while_the_primary_action_is_disabled_or_a_list_is_open() {
 
     // With a list open, Enter goes to the list.
     let list = |ui: &mut Ui| {
-        let button = ui.make_persistent_id(egui::IdSalt::new("codec"));
-        egui::Popup::open_id(ui.ctx(), button.with("popup"));
-        combo_box(ui, "codec", 200.0, "H.264").show_ui(ui, |ui| {
-            let mut codec = 0;
-            ui.selectable_value(&mut codec, 1, "HEVC");
-        });
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("snapshot-menu-request"), "combo:codec".to_owned()));
+        panel::value_dropdown(ui, "", "combo:codec", &mut 0, [0, 1], |v| if v == 0 { "H.264" } else { "HEVC" });
     };
     step(&ctx, vec![], sample(id), list);
     let (response, _) = step(&ctx, vec![enter()], sample(id), list);

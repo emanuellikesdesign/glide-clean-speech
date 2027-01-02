@@ -223,6 +223,29 @@ fn nine_anchors_and_slider_endpoints() {
 }
 
 #[test]
+fn value_dropdown_preserves_custom_speeds_until_a_preset_is_chosen() {
+    let ctx = Context::default();
+    theme::apply(&ctx);
+    let render = |value: &mut f64, events| frame(&ctx, events, |ui| {
+        begin(ui);
+        value_dropdown(ui, "Speed", "combo:clip-speed", value, [1., 2.], |v| format!("{v}×"));
+    });
+    let mut speed = 1.35;
+    let initial = render(&mut speed, vec![]);
+    assert!(initial.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1.35×")));
+    click(pos2(145., 15.), |events| { render(&mut speed, events); });
+    render(&mut speed, vec![]);
+    let open = render(&mut speed, vec![]);
+    assert_eq!(speed, 1.35);
+    let target = open.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "2×" => Some(t.visual_bounding_rect().center()),
+        _ => None,
+    }).unwrap();
+    click(target, |events| { render(&mut speed, events); });
+    assert_eq!(speed, 2.);
+}
+
+#[test]
 fn dropdown_selection_and_dismissal() {
     let ctx = Context::default();
     theme::apply(&ctx);
@@ -282,7 +305,7 @@ fn position_dots_and_switches_show_a_pointing_hand() {
         begin(ui);
         coordinates(ui, &mut 0.5, &mut 0.5, false);
         switch(ui, "Camera", &mut true, true);
-        widgets::switch(ui, "Fit to file size", &mut false);
+        toggle_row(ui, "Fit to file size", &mut false);
     });
     render(vec![]);
     let cursor = |pt| render(vec![Event::PointerMoved(pt)]).platform_output.cursor_icon;

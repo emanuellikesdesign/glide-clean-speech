@@ -875,10 +875,9 @@ impl Editor {
                         .desired_width(field_w),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let save = ui.add_enabled(
-                    !self.preset_name.trim().is_empty(),
-                    egui::Button::new("Save").min_size(vec2(save_w, theme::CONTROL_H)),
-                );
+                let save = ui.add_enabled_ui(!self.preset_name.trim().is_empty(), |ui| {
+                    widgets::centered_action(ui, "Save", vec2(save_w, theme::CONTROL_H), false)
+                }).inner;
                 if (save.clicked() || enter) && !self.preset_name.trim().is_empty() {
                     match presets::save(&self.preset_name, &self.project.style, Some(&self.package.root)) {
                         Ok(p) => self.status = Some(format!("Saved preset “{}”", p.name)),

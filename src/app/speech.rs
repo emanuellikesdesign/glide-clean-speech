@@ -504,8 +504,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                     action = Some(if active { Action::RestoreAll } else { Action::RemoveAll });
                 }
                 if mixed {
-                    button.context_menu(|ui| {
-                        if ui.button("Remove all").clicked() {
+                    widgets::context_menu(ui, &button).show(|ui| {
+                        widgets::menu_contents(ui, widgets::CONTEXT_MENU_W);
+                        if widgets::menu_item(ui, "Remove all", false).clicked() {
                             action = Some(Action::RemoveAll);
                             ui.close();
                         }

@@ -22,7 +22,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                 "Match saved cuts to the cached transcript on this Mac. No audio is uploaded.",
             );
             if ui
-                .add_enabled(enabled, egui::Button::new("Load saved transcript").min_size(vec2(ui.available_width(), theme::CONTROL_H)))
+                .add_enabled_ui(enabled, |ui| super::panel::action(ui, "Load saved transcript")).inner
                 .clicked()
             {
                 speech::perform(ed, Action::LoadTranscript);

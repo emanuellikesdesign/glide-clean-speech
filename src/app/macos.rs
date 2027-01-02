@@ -9,6 +9,29 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSResponder};
 use objc2_foundation::NSObject;
 
+/// The recording bar and teleprompter both keep a steady dot in light mode.
+pub(super) fn recording_pulse(layer: &objc2_quartz_core::CALayer, on: bool) {
+    use crate::util::ns;
+    use objc2::{rc::Retained, runtime::{AnyClass, AnyObject}};
+    use objc2_foundation::NSNumber;
+    // SAFETY: CALayer and CABasicAnimation receive their documented argument types.
+    unsafe {
+        let key = ns("pulse");
+        if !on || crate::hw::light() {
+            let _: () = msg_send![layer, removeAnimationForKey: &*key];
+            return;
+        }
+        let Some(cls) = AnyClass::get(c"CABasicAnimation") else { return };
+        let anim: Retained<AnyObject> = msg_send![cls, animationWithKeyPath: &*ns("opacity")];
+        let _: () = msg_send![&*anim, setFromValue: &*NSNumber::new_f64(1.0)];
+        let _: () = msg_send![&*anim, setToValue: &*NSNumber::new_f64(0.3)];
+        let _: () = msg_send![&*anim, setDuration: 0.85f64];
+        let _: () = msg_send![&*anim, setAutoreverses: true];
+        let _: () = msg_send![&*anim, setRepeatCount: f32::INFINITY];
+        let _: () = msg_send![layer, addAnimation: &*anim, forKey: &*key];
+    }
+}
+
 define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
