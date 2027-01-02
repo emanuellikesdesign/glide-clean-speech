@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod isolate;
 pub mod sonic;
+pub mod stretch;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

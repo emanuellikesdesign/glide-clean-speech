@@ -42,7 +42,9 @@ pub fn sample(src: &[Stereo], x: f64) -> Stereo {
     [src[i][0] + (src[i + 1][0] - src[i][0]) * f, src[i][1] + (src[i + 1][1] - src[i][1]) * f]
 }
 
-/// Place a source track on the playback timeline following the slices.
+/// Place a source track on the playback timeline following the slices. A
+/// slice at another speed is stretched to fit, not resampled, so voices keep
+/// their pitch.
 fn retime(src: &[Stereo], map: &TimeMap, slices: &[Slice], gain: impl Fn(usize) -> f32, out: &mut [Stereo]) {
     // A 20 ms raised-cosine overlap centered on the playback join. Reflect
     // the quiet handles so no deleted speech is mixed back into the track.
@@ -64,6 +66,16 @@ fn retime(src: &[Stereo], map: &TimeMap, slices: &[Slice], gain: impl Fn(usize) 
         }
         let a = (l.pb_start / 1000.0 * RATE) as usize;
         let b = (l.pb_end / 1000.0 * RATE) as usize;
+        // At another speed the slice's own playback is built once, then
+        // placed and blended like a 1x slice.
+        let stretched = ((l.speed - 1.0).abs() > 1e-6).then(|| {
+            let from = (l.src_start / 1000.0 * RATE).round() as usize;
+            let count = ((b - a) as f64 * l.speed).round() as usize;
+            let end = (from + count).min(src.len());
+            let mut piece = src[from.min(src.len())..end].to_vec();
+            piece.resize(count, [0.0; 2]);
+            super::stretch::stretch(&piece, b - a)
+        });
         for (j, o) in out.iter_mut().enumerate().take(b + after).skip(a.saturating_sub(before)) {
             let (k, weight) = if before > 0 && j < a + before {
                 let t = (j + before - a) as f32 / (2 * before) as f32;
@@ -74,12 +86,17 @@ fn retime(src: &[Stereo], map: &TimeMap, slices: &[Slice], gain: impl Fn(usize) 
             } else {
                 (j, 1.0)
             };
-            let pb_ms = k as f64 / RATE * 1000.0;
-            let src_ms = l.src_start + (pb_ms - l.pb_start) * l.speed;
-            let mut pos = src_ms / 1000.0 * RATE;
-            if before > 0 { pos = pos.max((l.src_start * RATE / 1000.).ceil()); }
-            if after > 0 { pos = pos.min((l.src_end * RATE / 1000.).ceil() - 1.); }
-            let s = sample(src, pos);
+            let s = match &stretched {
+                Some(piece) => piece[k - a],
+                None => {
+                    let pb_ms = k as f64 / RATE * 1000.0;
+                    let src_ms = l.src_start + (pb_ms - l.pb_start) * l.speed;
+                    let mut pos = src_ms / 1000.0 * RATE;
+                    if before > 0 { pos = pos.max((l.src_start * RATE / 1000.).ceil()); }
+                    if after > 0 { pos = pos.min((l.src_end * RATE / 1000.).ceil() - 1.); }
+                    sample(src, pos)
+                }
+            };
             o[0] += s[0] * g * weight;
             o[1] += s[1] * g * weight;
         }

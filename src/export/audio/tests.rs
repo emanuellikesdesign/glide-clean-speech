@@ -14,10 +14,38 @@ fn retime_follows_cuts_and_speed() {
     retime(&src, &map, &slices, |_| 1.0, &mut out);
     assert_eq!(out.len(), 48_000);
     assert!((out[100][0] - 100.0).abs() < 1.0);
-    // First sample of the second slice is source 1.0 s.
-    assert!((out[24_000][0] - 48_000.0).abs() < 2.0);
-    // Then it advances two source samples per output sample.
-    assert!((out[24_010][0] - 48_020.0).abs() < 2.0);
+    // The second slice starts with source 1.0 s and ends at source 2.0 s.
+    assert_eq!(out[24_000][0], 48_000.0);
+    assert!((out[47_999][0] - 96_000.0).abs() < 1_200.0, "{}", out[47_999][0]);
+    // Halfway it plays what was recorded halfway through the slice, give or
+    // take the 10 ms each frame may move.
+    assert!((out[36_000][0] - 72_000.0).abs() < 1_200.0, "{}", out[36_000][0]);
+}
+
+#[test]
+fn retime_keeps_the_pitch_of_a_sped_up_slice() {
+    let src: Vec<Stereo> = (0..96_000)
+        .map(|i| {
+            let v = 0.3 * (std::f64::consts::TAU * 440.0 * i as f64 / RATE).sin() as f32;
+            [v, 0.0]
+        })
+        .collect();
+    for speed in [1.5, 2.0] {
+        let slices = [
+            Slice { start: 0.0, end: 1000.0, ..Default::default() },
+            Slice { start: 1000.0, end: 2000.0, speed, ..Default::default() },
+        ];
+        let map = TimeMap::new(&slices, 2000.0);
+        let mut out = vec![[0.0; 2]; (map.duration() / 1000.0 * RATE) as usize];
+        retime(&src, &map, &slices, |_| 1.0, &mut out);
+        let second = &out[24_000..];
+        let skip = second.len() / 4;
+        let hz = crate::audiocheck::steady_tone_hz(&second[skip..second.len() - skip]);
+        let off = 12.0 * (hz / 440.0).log2();
+        assert!(off.abs() < 1.0, "{speed}x played 440 Hz at {hz:.1} Hz ({off:+.2} semitones)");
+        // The other channel is carried along untouched.
+        assert!(out.iter().all(|s| s[1] == 0.0));
+    }
 }
 
 #[test]
