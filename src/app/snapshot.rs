@@ -379,6 +379,15 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
                 }
                 match &mut editor {
                     Some(ed) => {
+                        if shot.menu.as_deref() == Some("focus-script") || ed.tab == Tab::Teleprompter && shot.select.is_none() {
+                            ed.tab = Tab::Teleprompter;
+                            if settings.teleprompter.script.trim().is_empty() {
+                                settings.teleprompter.script = "It's one payment. [pause 2] No subscription.\n[slow]And every update is included.[/slow]\n*Thank you* for watching.".into();
+                            }
+                            if shot.menu.as_deref() == Some("focus-script") {
+                                home::script::open_focus(ui);
+                            }
+                        }
                         let mut chrome = home::Chrome { settings: &mut settings, devices: &mut devices, projects: &projects, thumbs: &mut thumbs, action: home::Action::None };
                         ed.ui(ui, &mut renderer, &mut chrome);
                     }
