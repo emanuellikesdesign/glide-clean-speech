@@ -1295,7 +1295,7 @@ fn area_dimensions_are_a_box_model_of_the_display() {
     let out = area_setup(&ctx, &mut area_settings(SourceKind::Area, [200., 150., 1280., 720.]), vec![]);
     let texts: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t).collect();
     for label in ["Area", header.as_str(), "200 pt", "150 pt", "1280", "720", "×", "1280×720", "1920×1080", "1080×1080",
-        "The corner numbers place the area. The two in the middle set its size."] {
+        "Drag or type to set position and size in points."] {
         assert!(texts.iter().any(|t| t == label), "missing {label}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t.starts_with("Dimensions")), "the old summary is still shown: {texts:?}");
@@ -1391,7 +1391,7 @@ fn area_dimensions_move_and_resize_the_area_in_points() {
 #[test]
 #[ignore = "writes the Area box model images using Metal"]
 fn area_dimensions_crops() {
-    use crate::render::{Gpu, gpu::read_texture};
+    use crate::render::Gpu;
     let gpu = Gpu::headless().unwrap();
     std::fs::create_dir_all(".artifacts").unwrap();
     let (_, _, _, width, height) = crate::app::macos::display_frame(0);
@@ -1430,31 +1430,8 @@ fn area_dimensions_crops() {
                 out.textures_delta.clear();
                 last = Some(out);
             }
-            let out = last.unwrap();
-            let ppp = out.pixels_per_point;
-            let prims = ctx.tessellate(out.shapes, ppp);
-            let (pw, ph) = ((w * ppp) as u32, (h * ppp) as u32);
-            let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: None, size: wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
-                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
-            let view = target.create_view(&Default::default());
-            let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [pw, ph], pixels_per_point: ppp };
-            let mut enc = gpu.device.create_command_encoder(&Default::default());
-            let extra = renderer.update_buffers(&gpu.device, &gpu.queue, &mut enc, &prims, &sd);
-            gpu.queue.submit(extra);
-            let bg = theme::palette(dark).window;
-            let [r, g, b, _] = bg.to_normalized_gamma_f32();
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
-            renderer.render(&mut pass, &prims, &sd);
-            drop(pass);
-            let rgba = read_texture(&gpu, &target, pw, ph, enc);
-            image::save_buffer(format!(".artifacts/area-{state}-{}.png", if dark { "dark" } else { "light" }), &rgba, pw, ph, image::ExtendedColorType::Rgba8).unwrap();
+            let path = format!(".artifacts/area-{state}-{}.png", if dark { "dark" } else { "light" });
+            crate::app::snapshot::save_frame(&gpu, &mut renderer, &ctx, last.unwrap(), (w, h), dark, path.as_ref()).unwrap();
         }
     }
 }

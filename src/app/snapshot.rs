@@ -440,7 +440,7 @@ pub fn render(shot: &Shot, out_file: &Path) -> Result<()> {
     save_frame(&gpu, &mut renderer, &ctx, out, (w, h), shot.dark, out_file)
 }
 
-fn save_frame(gpu: &Gpu, renderer: &mut egui_wgpu::Renderer, ctx: &egui::Context, out: egui::FullOutput,
+pub(super) fn save_frame(gpu: &Gpu, renderer: &mut egui_wgpu::Renderer, ctx: &egui::Context, out: egui::FullOutput,
               (w, h): (f32, f32), dark: bool, out_file: &Path) -> Result<()> {
     let ppp = out.pixels_per_point;
     let format = wgpu::TextureFormat::Rgba8Unorm;

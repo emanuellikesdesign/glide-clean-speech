@@ -13,10 +13,7 @@ const PRESETS: [(f64, f64, &str); 3] = [
     (1080.0, 1080.0, "1080×1080"),
 ];
 
-/// Edit an area on a display of `display` points, drawn as a box model of
-/// the display. The numbers at its top-left corner place the area and the
-/// two in the middle set its size, in points. Returns whether the area
-/// changed. A changed area always lies on the display.
+/// The top and left fields position the area. The center fields set its size.
 pub(super) fn dimensions(ui: &mut Ui, area: &mut [f64; 4], display: (f64, f64)) -> bool {
     let (width, height) = display;
     widgets::box_header(ui, "Area", "Display", display);
@@ -91,7 +88,7 @@ pub(super) fn dimensions(ui: &mut Ui, area: &mut [f64; 4], display: (f64, f64)) 
     if changed {
         fit_area(area, width, height);
     }
-    widgets::caption(ui, "The corner numbers place the area. The two in the middle set its size.");
+    widgets::caption(ui, "Drag or type to set position and size in points.");
     ui.horizontal(|ui| {
         ui.spacing_mut().button_padding.x = 2.0;
         let button_width = (ui.available_width() - 2.0 * theme::ROW_GAP) / 3.0;
