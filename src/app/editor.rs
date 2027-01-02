@@ -154,6 +154,10 @@ pub struct Editor {
     /// Where content under blur/pixelate masks moves ("data may be visible").
     pub mask_watch: super::maskwatch::MaskWatch,
     pub peaks: Arc<Mutex<Option<TrackPeaks>>>,
+    /// The recording's waveform for the clip track (both tracks at once),
+    /// measured in the background when the project opens. Frames share it
+    /// without copying it.
+    pub waveform: Arc<Mutex<Option<Arc<crate::media::Peaks>>>>,
     /// The "no sound" note has been shown.
     silence_noted: bool,
 }
@@ -185,11 +189,17 @@ impl Editor {
         let mut audio = AudioPreview::new();
         audio.rebuild_now(&project, &rec, path);
         let peaks = Arc::new(Mutex::new(None));
+        let waveform = Arc::new(Mutex::new(None));
         {
-            let (peaks, meta, rd) = (peaks.clone(), rec.meta.clone(), package.recording_dir());
+            let (peaks, waveform, meta, rd) = (peaks.clone(), waveform.clone(), rec.meta.clone(), package.recording_dir());
             std::thread::spawn(move || {
-                let p = TrackPeaks { system: crate::export::audio::track_peak(&rd, &meta.system_audio), mic: crate::export::audio::track_peak(&rd, &meta.mic) };
-                *peaks.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+                let system = crate::media::Peaks::track(&rd, &meta.system_audio);
+                let mic = crate::media::Peaks::track(&rd, &meta.mic);
+                *waveform.lock().unwrap_or_else(|e| e.into_inner()) = crate::media::Peaks::union(system.as_ref(), mic.as_ref()).map(Arc::new);
+                *peaks.lock().unwrap_or_else(|e| e.into_inner()) = Some(TrackPeaks {
+                    system: system.map(|p| p.peak()),
+                    mic: mic.map(|p| p.peak()),
+                });
             });
         }
         Ok(Editor {
@@ -224,6 +234,7 @@ impl Editor {
             copy_when_exported: false,
             mask_watch,
             peaks,
+            waveform,
             silence_noted: false,
         })
     }

@@ -162,7 +162,7 @@ fn closing_block_follows_scrolled_content() {
             let mut blocks = Blocks::begin(ui, "Test.glide".into(), pos2(-scroll, 0.));
             if present {
                 blocks.paint(ui, Rect::from_min_size(pos2(150., 30.), vec2(100., 40.)),
-                    Selection::Zoom(1), false, false, "Zoom");
+                    Selection::Zoom(1), false, false, "Zoom", None);
             }
             blocks.finish(ui, None);
         })
@@ -493,7 +493,7 @@ fn only_truncated_block_labels_fade() {
     for (width, truncated) in [(50., true), (220., false)] {
         let output = crate::app::test_frame(&ctx, Default::default(), |ui| {
             let rect = Rect::from_min_size(pos2(10., 10.), vec2(width, TRACK_H));
-            paint_block(ui, rect, colors(Selection::Layout(1), true).unwrap(), true, false, "Camera only", 1.);
+            paint_block(ui, rect, colors(Selection::Layout(1), true).unwrap(), true, false, "Camera only", 1., None);
         });
         let faded = output.shapes.iter().any(|s| matches!(&s.shape,
             egui::Shape::Mesh(m) if m.vertices.len() == 4
@@ -646,4 +646,149 @@ fn dense_speech_targets_stay_disjoint_and_reachable_at_both_edges() {
         assert!(cells.iter().all(|c| c.is_positive() && row.contains_rect(*c)));
         assert!(cells.windows(2).all(|w| w[0].right() <= w[1].left()));
     }
+}
+
+fn burst_peaks(from_ms: f64, to_ms: f64) -> Peaks {
+    let rate = RATE as usize;
+    Peaks::build(&(0..2 * rate)
+        .map(|i| {
+            let ms = i as f64 * 1000.0 / rate as f64;
+            let v = if (from_ms..to_ms).contains(&ms) { 0.5 * (std::f64::consts::TAU * 440.0 * i as f64 / rate as f64).sin() as f32 } else { 0.0 };
+            [-v, v]
+        })
+        .collect::<Vec<_>>())
+}
+
+fn link(src: (f64, f64), pb: (f64, f64), speed: f64) -> Link {
+    Link { pb_start: pb.0, pb_end: pb.1, src_start: src.0, src_end: src.1, speed, slice: 0 }
+}
+
+/// The first and last timeline column with a bar, within a column: a
+/// column's last window can hold a third of a millisecond of its neighbour.
+fn audible(peaks: &Peaks, link: Link, px_per_ms: f32) -> (i32, i32) {
+    let audible = |x: i32| wave_column(peaks, link, 0., px_per_ms, x as f32)[1] > 0.1;
+    let first = (0..2000).find(|&x| audible(x)).unwrap();
+    let last = (first..2000).rev().find(|&x| audible(x)).unwrap();
+    (first, last)
+}
+
+fn assert_audible(peaks: &Peaks, link: Link, px_per_ms: f32, expected: (i32, i32)) {
+    let (first, last) = audible(peaks, link, px_per_ms);
+    assert!((first - expected.0).abs() <= 1 && (last - expected.1).abs() <= 1,
+        "bars from {first} to {last} at {px_per_ms} points per ms, not {} to {}", expected.0, expected.1);
+}
+
+#[test]
+fn waveform_columns_follow_the_slices_timing_and_speed() {
+    // Sound from 1.0 to 1.5 s of the recording.
+    // Sound from 1.0 to 1.5 s of the recording.
+    let peaks = burst_peaks(1000.0, 1500.0);
+    // Whole recording at 200 points per second.
+    assert_audible(&peaks, link((0.0, 2000.0), (0.0, 2000.0), 1.0), 0.2, (200, 299));
+    assert_audible(&peaks, link((0.0, 2000.0), (0.0, 1333.0), 1.5), 0.2, (133, 199));
+    assert_audible(&peaks, link((0.0, 2000.0), (0.0, 1000.0), 2.0), 0.2, (100, 149));
+    assert_audible(&peaks, link((0.0, 2000.0), (0.0, 4000.0), 0.5), 0.2, (400, 599));
+    // A cut before the slice moves its sound earlier; the speed then squeezes it.
+    assert_audible(&peaks, link((1000.0, 2000.0), (500.0, 1000.0), 2.0), 0.2, (100, 149));
+    assert_audible(&peaks, link((1000.0, 2000.0), (500.0, 1166.0), 1.5), 0.2, (100, 166));
+    // Zoomed out to 40 points per second: each column plays 25 ms.
+    assert_audible(&peaks, link((0.0, 2000.0), (0.0, 2000.0), 1.0), 0.04, (40, 59));
+}
+
+/// The waveform bars painted in `output`, as (x, top, bottom).
+fn bars(output: &egui::FullOutput, tint: Color32) -> Vec<(f32, f32, f32)> {
+    output.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Mesh(mesh) if mesh.vertices.len() >= 4 && mesh.vertices[0].color == tint => {
+            Some(mesh.vertices.chunks(4).map(|v| (v[0].pos.x, v[0].pos.y, v[2].pos.y)).collect::<Vec<_>>())
+        }
+        _ => None,
+    }).flatten().collect()
+}
+
+#[test]
+fn clip_blocks_show_the_waveform_where_the_sound_is_and_still_split() {
+    use crate::project::recording::AudioTrack;
+    use egui::{Event, PointerButton, RawInput};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Wave.glide");
+    crate::synth::write_package(&path, 2., 640, 400).unwrap();
+    let pkg = crate::project::Package::new(&path);
+    let rate = RATE as usize;
+    crate::app::player::write_wav(&pkg.rec("system.wav"), &(0..2 * rate)
+        .map(|i| {
+            let ms = i as f64 * 1000.0 / rate as f64;
+            let v = if (1000.0..1500.0).contains(&ms) { 0.5 * (std::f64::consts::TAU * 440.0 * i as f64 / rate as f64).sin() as f32 } else { 0.0 };
+            [-v, v]
+        })
+        .collect::<Vec<_>>())
+        .unwrap();
+    let (_, mut rec) = pkg.load().unwrap();
+    rec.meta.system_audio = Some(AudioTrack { file: "system.wav".into(), track: 0 });
+    crate::project::write_json(&pkg.rec("meta.json"), &rec.meta).unwrap();
+    let mut ed = Editor::open(&path, crate::render::Gpu::headless().unwrap()).unwrap();
+    let started = std::time::Instant::now();
+    while ed.waveform.lock().unwrap().is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the waveform wasn't measured");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let render = |ed: &mut Editor, events| crate::app::test_frame(&ctx, RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(720., 360.))),
+        events, ..Default::default()
+    }, |panel| ui(panel, ed));
+    // Test frames render in light mode.
+    let (_, stripe, _) = colors(Selection::Slice(1), false).unwrap();
+    let stripe = Color32::from_rgb((stripe >> 16) as u8, (stripe >> 8) as u8, stripe as u8);
+    let tint = theme::blend(Color32::from_rgb(0xff, 0xf0, 0xcb), stripe.gamma_multiply(0.55));
+    let bar_xs = |ed: &mut Editor| bars(&render(ed, vec![]), tint).into_iter().map(|b| b.0 - GUTTER).collect::<Vec<f32>>();
+
+    // 200 points per second: the sound from 1.0 to 1.5 s of the recording is
+    // heard 200..300 points along the timeline.
+    ed.px_per_sec = 200.;
+    let bars = bars(&render(&mut ed, vec![]), tint);
+    let xs: Vec<f32> = bars.iter().map(|b| b.0 - GUTTER).collect();
+    assert!((xs[0] - 200.).abs() <= 1. && (xs[xs.len() - 1] - 299.).abs() <= 1., "bars from {} to {}", xs[0], xs[xs.len() - 1]);
+    let (band_top, band_bottom) = (RULER_H + 2. + LABEL_BAND, RULER_H + 2. + TRACK_H - WAVE_INSET);
+    for (_, top, bottom) in &bars {
+        assert!(top >= &band_top && bottom <= &band_bottom, "a bar leaves the block's waveform band: {top}..{bottom}");
+    }
+    assert!(bars.windows(2).all(|w| w[1].0 - w[0].0 == 1.0), "one bar per point");
+
+    // Zoomed in half as far again, the same sound is half as wide again.
+    ed.px_per_sec = 300.;
+    let zoomed = bar_xs(&mut ed);
+    assert!((zoomed[0] - 300.).abs() <= 1. && (zoomed[zoomed.len() - 1] - 449.).abs() <= 1., "{zoomed:?}");
+    assert!((150..=152).contains(&zoomed.len()), "{} bars", zoomed.len());
+
+    // At 2x the slice plays the sound in half the time, half as far along.
+    ed.px_per_sec = 200.;
+    ed.edit(|p| p.timeline.slices[0].speed = 2.);
+    let sped = bar_xs(&mut ed);
+    assert!((sped[0] - 100.).abs() <= 1. && (sped[sped.len() - 1] - 149.).abs() <= 1., "{sped:?}");
+
+    // The second slice is 120 ms: 24 points, too narrow for a waveform.
+    // Its sound is only shown by the slice after it.
+    ed.edit(|p| {
+        p.timeline.slices = [
+            crate::project::model::Slice { id: 1, start: 0.0, end: 200.0, ..Default::default() },
+            crate::project::model::Slice { id: 2, start: 1000.0, end: 1120.0, ..Default::default() },
+            crate::project::model::Slice { id: 3, start: 1120.0, end: 2000.0, ..Default::default() },
+        ].into();
+    });
+    let narrow = bar_xs(&mut ed);
+    assert!(narrow[0] >= 66., "no bars over the 24-point slice: {narrow:?}");
+
+    // Clicking the waveform selects the clip, and the track still splits at the playhead.
+    let click = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let on_wave = pos2(GUTTER + 150., RULER_H + 2. + LABEL_BAND + 8.);
+    render(&mut ed, vec![Event::PointerMoved(on_wave), click(on_wave, true)]);
+    render(&mut ed, vec![click(on_wave, false)]);
+    assert_eq!(ed.selection, Selection::Slice(3), "clicking the waveform selects the clip");
+    assert_eq!(ed.playhead, 750.);
+    ed.seek(700.);
+    ed.split();
+    assert_eq!(ed.project.timeline.slices.len(), 4, "the track still splits at the playhead");
+    assert_eq!(ed.project.timeline.slices[2].end, 1500.);
+    assert!(ed.split_pair.is_some());
 }

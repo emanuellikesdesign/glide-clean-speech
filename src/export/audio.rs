@@ -18,14 +18,6 @@ fn load(dir: &Path, track: &Option<crate::project::recording::AudioTrack>) -> Op
     crate::media::read_audio(&dir.join(&t.file), t.track).ok().filter(|v| !v.is_empty())
 }
 
-/// Peak level of a recorded track (0..1), or None if it wasn't recorded or
-/// can't be read.
-pub fn track_peak(dir: &Path, track: &Option<crate::project::recording::AudioTrack>) -> Option<f32> {
-    let t = track.as_ref()?;
-    let buf = crate::media::read_audio(&dir.join(&t.file), t.track).ok()?;
-    Some(buf.iter().fold(0.0f32, |m, s| m.max(s[0].abs()).max(s[1].abs())))
-}
-
 /// Below this peak a track is silence (AAC-coded digital silence is -91 dBFS).
 pub const SILENT_PEAK: f32 = 1e-4;
 
