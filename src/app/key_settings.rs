@@ -169,7 +169,7 @@ impl Dialog {
     fn save_action(&self) -> Action {
         let label = if self.saved { "Replace key" } else { "Save key" };
         if self.input.trim().is_empty() {
-            Action::primary(label).disabled("Paste your Mistral API key first")
+            Action::primary(label).disabled("Paste your Mistral API key first").keep_accent()
         } else {
             Action::primary(label)
         }

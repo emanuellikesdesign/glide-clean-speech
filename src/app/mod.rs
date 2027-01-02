@@ -125,24 +125,34 @@ pub(crate) enum AreaAction {
     Cancel,
 }
 
+/// Room around the area picker's actions, the same on every side so that the
+/// strip's padding reads evenly around its two buttons.
+const AREA_BAR_INSET: i8 = 8;
+
 /// Where the area picker's actions go: a strip right-aligned under the
 /// selection, or over its bottom edge when the display ends first.
 fn area_bar_rect(full: egui::Rect, r: egui::Rect) -> egui::Rect {
-    let size = vec2(2.0 * widgets::modal::MIN_ACTION_W + theme::ROW_GAP + 26.0, theme::CONTROL_H + 2.0 * theme::DETAIL_GAP + 2.0);
+    // The inset on both sides, and the frame's hairline.
+    let room = 2.0 * (AREA_BAR_INSET as f32 + 1.0);
+    let size = vec2(2.0 * widgets::modal::MIN_ACTION_W + theme::ROW_GAP + room, theme::CONTROL_H + room);
     let below = r.bottom() + 12.0 + size.y <= full.bottom();
     let y = if below { r.bottom() + 12.0 } else { r.bottom() - 12.0 - size.y };
     egui::Rect::from_min_size(egui::Pos2::new((r.right() - size.x).max(full.left()), y), size)
 }
 
-/// The area picker's actions on the shared strip: Cancel, then Record or
-/// Use area as the primary action.
+/// The area picker's actions: Cancel, then Record or Use area as the primary
+/// action, both drawn as buttons so each has the same padding around its label.
 pub(crate) fn area_bar(ui: &mut egui::Ui, bar: egui::Rect, record_after: bool) -> Option<AreaAction> {
     let actions = [
         widgets::modal::Action::secondary("Cancel"),
         widgets::modal::Action::primary(if record_after { "Record" } else { "Use area" }),
     ];
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-        widgets::modal::strip(ui, |ui| widgets::modal::action_row(ui, egui::Id::new("area-picker-actions"), &actions))
+        widgets::modal::surface(ui)
+            .inner_margin(egui::Margin::same(AREA_BAR_INSET))
+            .show(ui, |ui| {
+                widgets::modal::action_row(ui, egui::Id::new("area-picker-actions"), &actions, widgets::modal::ActionLook::Bordered)
+            })
     })
     .inner
     .inner
@@ -180,8 +190,9 @@ pub(crate) fn window_card(
         widgets::modal::Action::secondary("Adjust area").hint("Record a region starting from this window's frame"),
         widgets::modal::Action::primary(if record_after { "Record window" } else { "Use window" }),
     ]);
-    if !window.title.is_empty() {
-        card = card.description(window.title.chars().take(48).collect::<String>());
+    let title = home::window_title(&window.app, &window.title);
+    if !title.is_empty() {
+        card = card.description(title);
     }
     let size = vec2(widgets::modal::CARD_W, card.height(ui, theme::CONTROL_H));
     let mut rect = egui::Rect::from_center_size(window.rect.intersect(bounds).center(), size);
@@ -2075,8 +2086,24 @@ mod picker_tests {
         assert_eq!(picked, None);
         assert_eq!(surface(&idle), Some(bar), "the actions should sit on the dark dialog surface");
         let record = primary(&idle);
-        assert!((record.right() - (bar.right() - 13.0)).abs() < 0.5, "the primary action should sit at the right edge");
-        assert!((record.center().y - bar.center().y).abs() < 0.5);
+        let dark = theme::palette(true);
+        let cancel = rects(&idle).into_iter().find(|rect| rect.fill == dark.control && rect.rect.height() == theme::CONTROL_H)
+            .map(|rect| rect.rect)
+            .expect("Cancel should be drawn as a button");
+        // Both are buttons of the same size, with the same room on the left,
+        // between them and on the right.
+        assert_eq!(cancel.size(), record.size());
+        assert_eq!(record.size(), egui::vec2(widgets::modal::MIN_ACTION_W, theme::CONTROL_H));
+        let room = f32::from(AREA_BAR_INSET) + 1.0;
+        assert!((cancel.left() - bar.left() - room).abs() < 0.5, "room on the left: {}", cancel.left() - bar.left());
+        assert!((cancel.right() + theme::ROW_GAP - record.left()).abs() < 0.5, "room between the buttons");
+        assert!((bar.right() - record.right() - room).abs() < 0.5, "room on the right: {}", bar.right() - record.right());
+        assert!((cancel.center().y - bar.center().y).abs() < 0.5 && (record.center().y - bar.center().y).abs() < 0.5);
+        for label in ["Cancel", "Record"] {
+            let ink = out_text(&idle, label).galley.mesh_bounds.translate(out_text(&idle, label).pos.to_vec2());
+            let button = if label == "Cancel" { cancel } else { record };
+            assert!((ink.center().x - button.center().x).abs() < 0.5, "{label} should sit centred in its button");
+        }
         overlay(&ctx, click(center(&idle, "Cancel")), |ui| picked = area_bar(ui, bar, true));
         assert_eq!(picked, Some(AreaAction::Cancel));
         overlay(&ctx, click(center(&idle, "Record")), |ui| picked = area_bar(ui, bar, true));
@@ -2136,10 +2163,13 @@ mod picker_tests {
         overlay(&ctx, click(center(&idle, "Adjust area")), |ui| picked = card(ui, &safari));
         assert_eq!(picked, Some(WindowAction::Adjust));
 
-        // A window without a title leaves an empty line, so the card keeps its height.
+        // A redundant title takes no vertical space.
         let bare = window("", safari.rect);
         let without = overlay(&ctx, vec![], |ui| picked = card(ui, &bare));
-        assert_eq!(surface(&without).map(|rect| rect.height()), Some(card_rect.height()));
+        assert!(surface(&without).unwrap().height() < card_rect.height());
+        assert_eq!(home::window_label("Safari", "Safari"), "Safari");
+        assert_eq!(home::window_title("Safari", "Safari — Product tour"), "Product tour");
+        assert_eq!(home::window_title("Safari", "Product tour - Safari"), "Product tour");
         assert!(without.shapes.iter().all(|shape| !matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "Glide — Product tour")));
 

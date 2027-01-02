@@ -267,7 +267,7 @@ impl Devices {
                             if let Some(pid) = unsafe { w.window.owningApplication().map(|app| app.processID()) } {
                                 window_pids.insert(w.id, pid);
                             }
-                            let label = if w.title.is_empty() { w.app.clone() } else { format!("{} — {}", w.app, w.title) };
+                            let label = window_label(&w.app, &w.title);
                             WindowEntry { id: w.id, label, size: w.size, display }
                         })
                         .collect()
@@ -490,8 +490,28 @@ fn size_label((w, h): (u32, u32)) -> String {
     format!("{w} × {h}")
 }
 
-/// The chosen window's size with a Resize menu (common sizes, saved sizes,
-/// custom). Returns the size picked this frame.
+/// Some apps include their name at either end of the document title.
+pub(super) fn window_title<'a>(app: &str, title: &'a str) -> &'a str {
+    let mut title = title.trim();
+    for separator in [" — ", " – ", " - ", " | "] {
+        if let Some((prefix, rest)) = title.split_once(separator) && prefix.trim().eq_ignore_ascii_case(app.trim()) {
+            title = rest.trim();
+        }
+        if let Some((rest, suffix)) = title.rsplit_once(separator) && suffix.trim().eq_ignore_ascii_case(app.trim()) {
+            title = rest.trim();
+        }
+    }
+    if title.eq_ignore_ascii_case(app.trim()) { "" } else { title }
+}
+
+pub(super) fn window_label(app: &str, title: &str) -> String {
+    match window_title(app, title) {
+        "" => app.to_owned(),
+        name => format!("{app} — {name}"),
+    }
+}
+
+/// Return the size chosen in the window's Resize menu.
 pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option<(u32, u32)> {
     use crate::capture::winsize::PRESETS;
     let current = (w.size.0.round() as u32, w.size.1.round() as u32);
@@ -501,9 +521,11 @@ pub fn window_size_row(ui: &mut Ui, s: &mut Settings, w: &WindowEntry) -> Option
     let mut custom: Option<[u32; 2]> = ui.data(|d| d.get_temp(custom_id));
     let mut picked = None;
     ui.horizontal(|ui| {
-        caption(ui, &format!("{} pt", size_label(current)));
+        ui.label(theme::text(theme::TypeRole::Body, format!("{} pt", size_label(current)), theme::pal(ui).text));
         let id = egui::Id::new("resize-menu");
-        let resize = widgets::flat_button(ui, "Resize", Some(widgets::Icon::AngleDown), egui::Popup::is_id_open(ui.ctx(), id));
+        let resize = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::flat_button(ui, "Resize", Some(widgets::Icon::AngleDown), egui::Popup::is_id_open(ui.ctx(), id))
+        }).inner;
         widgets::menu_popup_sized(ui, &resize, widgets::MENU_W).id(id).show(|ui| {
             widgets::menu_contents(ui, widgets::MENU_W);
             widgets::menu_heading(ui, "Resize window");

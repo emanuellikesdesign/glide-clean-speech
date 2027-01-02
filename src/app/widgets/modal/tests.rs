@@ -489,7 +489,7 @@ fn actions_keep_their_focus_when_the_content_above_them_changes() {
 }
 
 #[test]
-fn a_primary_action_that_waits_keeps_the_accent_and_stays_readable() {
+fn a_disabled_export_stays_neutral_and_readable() {
     for dark in [false, true] {
         let ctx = context(dark);
         let id = egui::Id::new("disabled");
@@ -503,11 +503,10 @@ fn a_primary_action_that_waits_keeps_the_accent_and_stays_readable() {
         );
         let label = text(&out, "Export MP4");
         assert_eq!(label.opacity_factor, 1.0, "dark={dark}: the label was faded");
-        // The dialog still shows which action is the primary one.
-        assert_eq!(color_of(label), theme::ON_YELLOW);
+        let p = theme::palette(dark);
+        assert_eq!(color_of(label), p.secondary);
         let at = label.visual_bounding_rect().center();
-        assert!(rects(&out).iter().any(|shape| shape.rect.contains(at) && shape.fill == theme::accent()),
-            "dark={dark}: a waiting primary action should keep the accent fill");
+        assert!(rects(&out).iter().any(|shape| shape.rect.contains(at) && shape.fill == p.control));
     }
 }
 
@@ -540,7 +539,7 @@ fn a_strip_keeps_its_primary_action_at_the_right_edge() {
     let actions = [Action::secondary("Cancel"), Action::primary("Record")];
     let strip_row = |ui: &mut Ui| -> Option<usize> {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-            strip(ui, |ui| action_row(ui, egui::Id::new("strip"), &actions)).inner
+            strip(ui, |ui| action_row(ui, egui::Id::new("strip"), &actions, ActionLook::Quiet)).inner
         })
         .inner
     };
@@ -586,7 +585,7 @@ fn a_card_shares_the_modal_title_description_and_action_row() {
     assert!((title.left() - (surface.left() + inset)).abs() < 0.5);
     let description = bounds(&out, "Glide — Product tour");
     assert_eq!(color_of(text(&out, "Glide — Product tour")), p.secondary);
-    assert!((description.top() - (surface.top() + inset + theme::CONTROL_H + theme::ROW_GAP)).abs() < 0.5, "the title row should be one control row");
+    assert!((description.top() - title.bottom() - theme::DETAIL_GAP).abs() < 0.5);
     let size = bounds(&out, "1280 × 800 pt");
     // The size controls sit in a control-height row under the description.
     let row = egui::Rect::from_min_size(egui::pos2(surface.left(), description.bottom() + theme::GROUP_GAP), vec2(CARD_W, theme::CONTROL_H));
@@ -594,12 +593,12 @@ fn a_card_shares_the_modal_title_description_and_action_row() {
     let primary = primary_button(&out);
     assert!((primary.right() - (surface.right() - inset)).abs() < 0.5);
     assert!((primary.bottom() - (surface.bottom() - inset)).abs() < 0.5);
-    let adjust = flat_action(&out, "Adjust area");
+    let adjust = rects(&out).into_iter().find(|r| r.fill == p.control && r.rect.contains(center_of(&out, "Adjust area"))).unwrap().rect;
     assert!((adjust.right() + theme::ROW_GAP - primary.left()).abs() < 1.0);
 }
 
 #[test]
-fn a_card_without_a_title_line_or_content_keeps_its_height() {
+fn a_card_without_a_subtitle_or_content_omits_both_rows() {
     let ctx = context(false);
     let p = theme::palette(false);
     let titled = Card::new(egui::Id::new("titled"), "Safari").description("Glide — Product tour").actions([Action::primary("Record window")]);
@@ -618,7 +617,7 @@ fn a_card_without_a_title_line_or_content_keeps_its_height() {
         titled.show(ui, rect(50.0, heights.0), size_row);
         bare.show(ui, rect(450.0, heights.1), |_| ());
     });
-    assert_eq!(heights.0 - heights.1, theme::GROUP_GAP + theme::CONTROL_H, "a card's height should follow its content");
+    assert_eq!(heights.0 - heights.1, theme::DETAIL_GAP + theme::BODY_LINE_H + theme::GROUP_GAP + theme::CONTROL_H);
     for (x, height) in [(50.0, heights.0), (450.0, heights.1)] {
         let surface = rects(&out).into_iter().map(|shape| shape.rect).find(|rect| rect.left() == x && rect.top() == 50.0)
             .unwrap_or_else(|| panic!("card at {x}"));
@@ -636,7 +635,7 @@ fn two_surfaces_can_share_a_frame_without_sharing_widget_ids() {
     let draw = |ui: &mut Ui| {
         Card::new(egui::Id::new("card"), "Safari").actions(actions.clone()).show(ui, card_rect, |_| ());
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-            strip(ui, |ui| action_row(ui, egui::Id::new("strip"), &actions))
+            strip(ui, |ui| action_row(ui, egui::Id::new("strip"), &actions, ActionLook::Quiet))
         });
     };
     // egui paints a warning over the second widget that reuses an id.

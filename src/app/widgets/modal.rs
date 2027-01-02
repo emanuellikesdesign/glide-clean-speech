@@ -88,6 +88,7 @@ pub struct Action {
     pub label: String,
     pub kind: ActionKind,
     pub enabled: bool,
+    keep_accent: bool,
     /// Shown on hover. A disabled action says why it is disabled.
     pub hint: Option<String>,
 }
@@ -112,6 +113,11 @@ impl Action {
         self
     }
 
+    pub fn keep_accent(mut self) -> Self {
+        self.keep_accent = true;
+        self
+    }
+
     /// Explain the action on hover.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
@@ -119,8 +125,18 @@ impl Action {
     }
 
     fn new(label: impl Into<String>, kind: ActionKind) -> Self {
-        Self { label: label.into(), kind, enabled: true, hint: None }
+        Self { label: label.into(), kind, enabled: true, keep_accent: false, hint: None }
     }
+}
+
+/// How a surface draws its secondary actions. A dialog on its own window
+/// keeps them flat. A surface floating over a dimmed screen, such as a
+/// picker's card, borders them, so that each action reads as a button and
+/// the padding around the row is the same on every side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionLook {
+    Quiet,
+    Bordered,
 }
 
 struct DrawnActions {
@@ -132,11 +148,11 @@ struct DrawnActions {
 /// One action row: the primary action on the right, every other action to
 /// its left in the order given. Returns the action that was clicked. `id`
 /// tells this surface's row apart from any other drawn in the same frame.
-pub fn action_row(ui: &mut Ui, id: egui::Id, actions: &[Action]) -> Option<usize> {
-    draw_actions(ui, id, actions, false).clicked
+pub fn action_row(ui: &mut Ui, id: egui::Id, actions: &[Action], look: ActionLook) -> Option<usize> {
+    draw_actions(ui, id, actions, false, look).clicked
 }
 
-fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool) -> DrawnActions {
+fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool, look: ActionLook) -> DrawnActions {
     let mut drawn = DrawnActions { clicked: None, focus: None };
     if actions.is_empty() {
         return drawn;
@@ -155,7 +171,7 @@ fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool) -
     let row_id = id.with("modal-actions");
     ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
         let mut place = |ui: &mut Ui, index: usize| {
-            let response = ui.push_id(index, |ui| action_button(ui, &actions[index])).inner;
+            let response = ui.push_id(index, |ui| action_button(ui, &actions[index], look)).inner;
             if response.clicked() {
                 drawn.clicked = Some(index);
             }
@@ -165,7 +181,7 @@ fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool) -
         };
         if centered {
             // The actions sit as one group on the dialog's axis.
-            let group: f32 = actions.iter().map(|action| action_width(ui, action)).sum::<f32>()
+            let group: f32 = actions.iter().map(|action| action_width(ui, action, look)).sum::<f32>()
                 + theme::ROW_GAP * actions.len().saturating_sub(1) as f32;
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add_space(((ui.available_width() - group) / 2.0).max(0.0));
@@ -187,22 +203,31 @@ fn draw_actions(ui: &mut Ui, id: egui::Id, actions: &[Action], centered: bool) -
 }
 
 /// How wide an action's button is.
-fn action_width(ui: &Ui, action: &Action) -> f32 {
+fn action_width(ui: &Ui, action: &Action, look: ActionLook) -> f32 {
     let primary = action.kind == ActionKind::Primary;
     let role = if primary { theme::TypeRole::PrimaryButton } else { theme::TypeRole::Button };
     let label = ui.painter().layout_no_wrap(action.label.clone(), role.font(), pal(ui).text).size().x;
-    // A flat action is only as wide as its label and its padding, so the label
-    // sits centred in it. A filled button keeps a similar footprint whatever
-    // its label says.
-    if primary { (label + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W) } else { button_width(ui, &action.label, false) }
+    // A filled button keeps a similar footprint whatever its label says. A
+    // flat action is only as wide as its label and its padding, so the label
+    // sits centred in it.
+    if primary || look == ActionLook::Bordered {
+        (label + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W)
+    } else {
+        button_width(ui, &action.label, false)
+    }
 }
 
-fn action_button(ui: &mut Ui, action: &Action) -> Response {
-    let size = vec2(action_width(ui, action), theme::CONTROL_H);
-    let response = match action.kind {
-        ActionKind::Primary => primary_action(ui, &action.label, size, action.enabled),
-        ActionKind::Secondary => text_button(ui, &action.label, None, false, action.enabled, size, TextButtonKind::Quiet),
-        ActionKind::Destructive => text_button(ui, &action.label, None, false, action.enabled, size, TextButtonKind::Destructive),
+fn action_button(ui: &mut Ui, action: &Action, look: ActionLook) -> Response {
+    let size = vec2(action_width(ui, action, look), theme::CONTROL_H);
+    let response = match (action.kind, look) {
+        (ActionKind::Primary, _) => primary_action(ui, action, size),
+        (ActionKind::Secondary, ActionLook::Bordered) => bordered_button(ui, &action.label, size, action.enabled),
+        (ActionKind::Secondary, ActionLook::Quiet) => {
+            text_button(ui, &action.label, None, false, action.enabled, size, TextButtonKind::Quiet)
+        }
+        (ActionKind::Destructive, _) => {
+            text_button(ui, &action.label, None, false, action.enabled, size, TextButtonKind::Destructive)
+        }
     };
     match &action.hint {
         Some(hint) => response.on_hover_text(hint),
@@ -210,19 +235,51 @@ fn action_button(ui: &mut Ui, action: &Action) -> Response {
     }
 }
 
-/// The primary action. One that has to wait keeps the accent fill, so the
-/// dialog always shows which action is the primary one, and explains on hover.
-fn primary_action(ui: &mut Ui, label: &str, size: egui::Vec2, enabled: bool) -> Response {
-    if !enabled {
+/// A secondary action drawn as a bordered button: the control fill, a
+/// hairline and a label centred in it.
+fn bordered_button(ui: &mut Ui, label: &str, size: egui::Vec2, enabled: bool) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let p = pal(ui);
+    let hover = motion::toggle(ui, response.id.with("hover"), enabled && response.hovered());
+    let fill = if !enabled {
+        Color32::TRANSPARENT
+    } else if response.is_pointer_button_down_on() {
+        theme::blend(p.control, p.pressed)
+    } else {
+        lerp_color(p.control, theme::blend(p.control, p.hover), hover)
+    };
+    ui.painter().rect(rect, 7, fill, Stroke::new(1., p.control_border), egui::StrokeKind::Inside);
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 7, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+    }
+    let color = if enabled { p.text } else { p.tertiary };
+    let galley = ui.painter().layout_job(theme::singleline_job(theme::TypeRole::Button, label, color));
+    let at = pos2(rect.center().x - galley.size().x / 2.0, label_top(rect.center().y, &galley));
+    ui.painter().galley(at, galley, color);
+    hand(response, enabled)
+}
+
+fn primary_action(ui: &mut Ui, action: &Action, size: egui::Vec2) -> Response {
+    let label = action.label.as_str();
+    if !action.enabled {
+        let p = pal(ui);
+        let (ink, fill, border) = if action.keep_accent {
+            (theme::ON_YELLOW, theme::accent(), p.accent_line)
+        } else {
+            (p.secondary, p.control, p.control_border)
+        };
         return ui
             .scope(|ui| {
-                // No fade: the label stays readable on the accent fill.
+                // The palette already accounts for the disabled state.
                 ui.visuals_mut().disabled_alpha = 1.0;
                 ui.add_enabled(
                     false,
-                    egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, theme::ON_YELLOW))
-                        .fill(theme::accent())
-                        .stroke(Stroke::new(1., pal(ui).accent_line))
+                    egui::Button::new(theme::text(theme::TypeRole::PrimaryButton, label, ink))
+                        .fill(fill)
+                        .stroke(Stroke::new(1., border))
                         .corner_radius(CornerRadius::same(7))
                         .min_size(size),
                 )
@@ -371,7 +428,7 @@ impl Modal {
                         divider(ui, theme::GROUP_GAP);
                     }
                 }
-                (inner, draw_actions(ui, id, &actions, centered), dismiss_clicked)
+                (inner, draw_actions(ui, id, &actions, centered, ActionLook::Quiet), dismiss_clicked)
             });
         let wanted_out = out.should_close();
         let (inner, drawn, dismiss_clicked) = out.inner;
@@ -428,18 +485,13 @@ impl Card {
         self
     }
 
-    /// The card's height with content `content_h` points tall. The line under
-    /// the title is always reserved, so the card keeps its height as the
-    /// pointer moves between windows with and without a title.
+    /// The card's height with content `content_h` points tall.
     pub fn height(&self, ui: &Ui, content_h: f32) -> f32 {
         let frame = surface(ui);
         f32::from(frame.inner_margin.top + frame.inner_margin.bottom)
             + 2.0 * frame.stroke.width
-            // The title row is a control row: egui gives every horizontal
-            // layout at least `interact_size.y`.
-            + ui.spacing().interact_size.y
-            + theme::ROW_GAP
-            + theme::BODY_LINE_H
+            + theme::TypeRole::Title.line_height()
+            + if self.description.is_some() { theme::DETAIL_GAP + theme::BODY_LINE_H } else { 0. }
             // The content, with the gap that opens the room for it.
             + if content_h > 0.0 { theme::GROUP_GAP + content_h } else { 0.0 }
             + 2.0 * theme::GROUP_GAP
@@ -454,18 +506,15 @@ impl Card {
             surface(ui)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(theme::ROW_GAP, theme::ROW_GAP);
-                    title_row(ui, &title, None, false);
-                    match &description {
-                        Some(text) => {
-                            description_text(ui, text, false);
-                        }
-                        None => {
-                            ui.allocate_exact_size(vec2(ui.available_width(), theme::BODY_LINE_H), Sense::hover());
-                        }
+                    let p = pal(ui);
+                    ui.add(egui::Label::new(theme::text(theme::TypeRole::Title, title, p.text)).truncate());
+                    if let Some(text) = description {
+                        ui.add_space(theme::DETAIL_GAP - theme::ROW_GAP);
+                        ui.add(egui::Label::new(theme::text(theme::TypeRole::Body, text, p.secondary)).truncate());
                     }
                     body(ui, content);
                     divider(ui, theme::GROUP_GAP);
-                    draw_actions(ui, id, &actions, false).clicked
+                    draw_actions(ui, id, &actions, false, ActionLook::Bordered).clicked
                 })
                 .inner
         })
