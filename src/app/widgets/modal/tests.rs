@@ -92,8 +92,10 @@ fn bounds(out: &egui::FullOutput, label: &str) -> egui::Rect {
     egui::Rect::from_min_size(text.pos, text.galley.size())
 }
 
+/// Centre of a label's visible letters. Labels are centred on their ink, and
+/// the font's line box leaves more room below the baseline than above.
 fn center_of(out: &egui::FullOutput, label: &str) -> egui::Pos2 {
-    bounds(out, label).center()
+    text(out, label).visual_bounding_rect().center()
 }
 
 fn color_of(text: &egui::epaint::TextShape) -> Color32 {
@@ -129,9 +131,9 @@ fn primary_button(out: &egui::FullOutput) -> egui::Rect {
 
 /// A flat action has no idle fill. Its label sits 8 pt inside the button.
 fn flat_action(out: &egui::FullOutput, label: &str) -> egui::Rect {
-    let label = bounds(out, label);
-    let width = (label.width() + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W);
-    egui::Rect::from_min_size(egui::pos2(label.left() - 8.0, label.center().y - theme::CONTROL_H / 2.0), vec2(width, theme::CONTROL_H))
+    let (ink, box_) = (center_of(out, label), bounds(out, label));
+    let width = (box_.width() + 2.0 * theme::GROUP_GAP).max(MIN_ACTION_W);
+    egui::Rect::from_min_size(egui::pos2(box_.left() - 8.0, ink.y - theme::CONTROL_H / 2.0), vec2(width, theme::CONTROL_H))
 }
 
 fn focus_ring(out: &egui::FullOutput, rect: egui::Rect, color: Color32) -> bool {
@@ -503,7 +505,7 @@ fn a_disabled_primary_action_stays_neutral_and_readable() {
         let label = text(&out, "Export MP4");
         assert_eq!(label.opacity_factor, 1.0, "dark={dark}: a disabled label was faded");
         assert_eq!(color_of(label), p.secondary);
-        let at = label.pos + label.galley.size() / 2.0;
+        let at = label.visual_bounding_rect().center();
         let fill = |color| {
             rects(&out).iter().any(|shape| shape.rect.contains(at) && shape.fill == color)
         };
