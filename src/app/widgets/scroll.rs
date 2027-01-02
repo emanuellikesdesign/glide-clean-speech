@@ -67,6 +67,42 @@ pub fn scroll_with_fades<R>(
     scroll_scrimmed(ui, area, horizontal, surface, draw)
 }
 
+/// A footer pinned to the bottom of the space a panel has left. The footer is
+/// drawn first, so an action that commits a draft runs before the scrolling
+/// rows below the header are rebuilt. Returns the footer's result and the
+/// height left for the rows above it.
+pub fn sticky_footer<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, f32) {
+    let area = ui.available_rect_before_wrap();
+    let rect = area.with_min_y(area.bottom() - theme::CONTROL_H);
+    let mut footer = ui.new_child(egui::UiBuilder::new().id_salt(id_salt).max_rect(rect));
+    let result = add(&mut footer);
+    let height = (rect.top() - theme::GROUP_GAP - ui.cursor().top()).max(0.0);
+    (result, height)
+}
+
+/// A panel's scrolling rows: no scrollbar, the panel width fixed, and scrims
+/// over `surface`. `height` caps the list, or is infinite for a list as long
+/// as its rows; `shrink` lets a short list take only the height of its rows.
+pub fn panel_scroll<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    height: f32,
+    shrink: bool,
+    surface: Color32,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let area = egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(height)
+        .auto_shrink([false, shrink])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    scroll_with_fades_on(ui, area, false, surface, |ui, _| body(ui))
+}
+
 /// Like [`scroll_with_fades`], over an explicitly painted surface.
 pub fn scroll_with_fades_on<R>(
     ui: &mut Ui, area: egui::ScrollArea, horizontal: bool, surface: Color32,

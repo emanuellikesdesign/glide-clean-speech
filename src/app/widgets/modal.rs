@@ -303,6 +303,7 @@ pub struct Modal {
     closable: bool,
     centered: bool,
     width: f32,
+    submit_on_enter: bool,
 }
 
 /// What a modal did this frame.
@@ -328,6 +329,7 @@ impl Modal {
             closable: true,
             centered: false,
             width: CONTENT_W,
+            submit_on_enter: true,
         }
     }
 
@@ -366,8 +368,15 @@ impl Modal {
         self
     }
 
+    /// Whether Enter runs the primary action. A modal whose content is a
+    /// multiline editor turns this off so Enter inserts a line break.
+    pub fn submit_on_enter(mut self, submit: bool) -> Self {
+        self.submit_on_enter = submit;
+        self
+    }
+
     pub fn show<T>(self, ctx: &egui::Context, content: impl FnOnce(&mut Ui) -> T) -> ModalResponse<T> {
-        let Self { id, title, description, status, actions, closable, centered, width } = self;
+        let Self { id, title, description, status, actions, closable, centered, width, submit_on_enter } = self;
         // The layer of `egui::Modal::default_area`.
         let layer = egui::LayerId::new(egui::Order::Foreground, id);
         let first_frame = !ctx.memory(|m| m.areas().visible_last_frame(&layer));
@@ -382,7 +391,8 @@ impl Modal {
         // Enter belongs to the primary action. The modal claims it before its
         // content is drawn, so a focused button inside doesn't take it as well.
         // Key repeats are swallowed too, so holding Enter runs the action once.
-        let enter = is_top
+        let enter = submit_on_enter
+            && is_top
             && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| {
                 let first = i.events.iter().any(|event| matches!(
@@ -515,7 +525,11 @@ impl Card {
 /// the dismiss button was clicked.
 fn title_row(ui: &mut Ui, title: &str, closable: Option<bool>, centered: bool) -> bool {
     let mut clicked = false;
+    // egui measures a new dialog one frame before it places it, and reads a
+    // row of label and icon as shorter than a control. A fixed height keeps
+    // the dialog where it opens instead of letting it jump up a few points.
     ui.horizontal(|ui| {
+        ui.set_min_height(theme::CONTROL_H);
         if centered {
             // As much room on the left as the dismiss button takes on the
             // right, so the title lands on the dialog's axis.

@@ -98,109 +98,104 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     let mut followed = false;
     let text_height = ui.available_height();
     ui.set_max_width(scroll_width);
-    let area = egui::ScrollArea::vertical()
-        .id_salt("transcript-text")
-        .max_height(text_height)
-        .auto_shrink(false)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     let surface = pal(ui).inspector;
-    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
-            widgets::inspector_content(ui);
-            for (track, words) in tracks.iter().enumerate() {
-                if tracks.len() > 1 {
-                    if track > 0 {
-                        widgets::gap(ui, theme::GROUP_GAP);
-                    }
-                    widgets::heading_text(ui, &format!("Voice-over {}", track + 1));
+    widgets::panel_scroll(ui, "transcript-text", text_height, false, surface, |ui| {
+        widgets::inspector_content(ui);
+        for (track, words) in tracks.iter().enumerate() {
+            if tracks.len() > 1 {
+                if track > 0 {
+                    widgets::gap(ui, theme::GROUP_GAP);
                 }
-                let shown: Vec<_> = words
-                    .iter()
-                    .filter(|w| !clean || w.removed.is_none())
-                    .collect();
-                let mut first = 0;
-                while first < shown.len() {
-                    let mut last = first + 1;
-                    while last < shown.len() {
-                        let prev = shown[last - 1];
-                        if prev.phrase.is_none() || prev.phrase != shown[last].phrase {
-                            if prev.text.ends_with(['.', '?', '!'])
-                                || shown[last].start - prev.end > 850.
-                                || last - first >= 36
-                            {
-                                break;
+                widgets::heading_text(ui, &format!("Voice-over {}", track + 1));
+            }
+            let shown: Vec<_> = words
+                .iter()
+                .filter(|w| !clean || w.removed.is_none())
+                .collect();
+            let mut first = 0;
+            while first < shown.len() {
+                let mut last = first + 1;
+                while last < shown.len() {
+                    let prev = shown[last - 1];
+                    if prev.phrase.is_none() || prev.phrase != shown[last].phrase {
+                        if prev.text.ends_with(['.', '?', '!'])
+                            || shown[last].start - prev.end > 850.
+                            || last - first >= 36
+                        {
+                            break;
+                        }
+                    }
+                    last += 1;
+                }
+                if first > 0 {
+                    widgets::gap(ui, theme::GROUP_GAP);
+                }
+                let paragraph = &shown[first..last];
+                let at = paragraph[0].start;
+                let label = theme::text(theme::TypeRole::SmallLabel, widgets::fmt_time(at), colors.secondary);
+                if ui
+                    .add(egui::Label::new(label).sense(Sense::click()))
+                    .clicked()
+                {
+                    seek = Some(at);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = theme::BODY_LINE_H;
+                    ui.spacing_mut().item_spacing = vec2(theme::DETAIL_GAP, theme::DETAIL_GAP);
+                    for (i, w) in paragraph.iter().enumerate() {
+                        let next = paragraph[i + 1..].iter().find(|v| v.removed.is_none());
+                        let until = next.map_or(w.end, |v| v.start.min(w.end + 220.));
+                        let active = w.removed.is_none()
+                            && w.start <= ed.playhead
+                            && ed.playhead < until;
+                        let mut text = theme::text(theme::TypeRole::Body, w.text, colors.text);
+                        let mut edit = None;
+                        if let Some(index) = w.removed {
+                            text = text.strikethrough().color(red);
+                            edit = Some(Action::Restore(index));
+                        } else if !clean && let Some(index) = w.phrase {
+                            text = text.underline().color(colors.accent_text);
+                            edit = Some(Action::Remove(track, index));
+                        }
+                        if active {
+                            text = text.background_color(theme::YELLOW).color(theme::ON_YELLOW);
+                        }
+                        let resp = ui
+                            .add(
+                                egui::Label::new(text)
+                                    .selectable(false)
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if active && ed.is_playing() && !followed {
+                            followed = true;
+                            if !ui.clip_rect().shrink(6.).contains(resp.rect.center()) {
+                                resp.scroll_to_me(Some(Align::Center));
                             }
                         }
-                        last += 1;
-                    }
-                    if first > 0 {
-                        widgets::gap(ui, theme::GROUP_GAP);
-                    }
-                    let paragraph = &shown[first..last];
-                    let at = paragraph[0].start;
-                    let label = theme::text(theme::TypeRole::SmallLabel, widgets::fmt_time(at), colors.secondary);
-                    if ui
-                        .add(egui::Label::new(label).sense(Sense::click()))
-                        .clicked()
-                    {
-                        seek = Some(at);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().interact_size.y = theme::BODY_LINE_H;
-                        ui.spacing_mut().item_spacing = vec2(theme::DETAIL_GAP, theme::DETAIL_GAP);
-                        for (i, w) in paragraph.iter().enumerate() {
-                            let next = paragraph[i + 1..].iter().find(|v| v.removed.is_none());
-                            let until = next.map_or(w.end, |v| v.start.min(w.end + 220.));
-                            let active = w.removed.is_none()
-                                && w.start <= ed.playhead
-                                && ed.playhead < until;
-                            let mut text = theme::text(theme::TypeRole::Body, w.text, colors.text);
-                            let mut edit = None;
-                            if let Some(index) = w.removed {
-                                text = text.strikethrough().color(red);
-                                edit = Some(Action::Restore(index));
-                            } else if !clean && let Some(index) = w.phrase {
-                                text = text.underline().color(colors.accent_text);
-                                edit = Some(Action::Remove(track, index));
-                            }
-                            if active {
-                                text = text.background_color(theme::YELLOW).color(theme::ON_YELLOW);
-                            }
-                            let resp = ui
-                                .add(
-                                    egui::Label::new(text)
-                                        .selectable(false)
-                                        .sense(Sense::click()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if active && ed.is_playing() && !followed {
-                                followed = true;
-                                if !ui.clip_rect().shrink(6.).contains(resp.rect.center()) {
-                                    resp.scroll_to_me(Some(Align::Center));
-                                }
-                            }
-                            if resp.clicked() && enabled {
-                                if edit.is_some() {
-                                    action = edit;
-                                } else {
-                                    seek = Some(w.start);
-                                }
-                            }
-                            if resp.secondary_clicked() && enabled {
+                        if resp.clicked() && enabled {
+                            if edit.is_some() {
+                                action = edit;
+                            } else {
                                 seek = Some(w.start);
                             }
-                            resp.on_hover_text(if w.removed.is_some() {
-                                "Restore this phrase · Right-click to jump here"
-                            } else if edit.is_some() {
-                                "Cut this phrase · Right-click to jump here"
-                            } else {
-                                "Jump to this word"
-                            });
                         }
-                    });
-                    first = last;
-                }
+                        if resp.secondary_clicked() && enabled {
+                            seek = Some(w.start);
+                        }
+                        resp.on_hover_text(if w.removed.is_some() {
+                            "Restore this phrase · Right-click to jump here"
+                        } else if edit.is_some() {
+                            "Cut this phrase · Right-click to jump here"
+                        } else {
+                            "Jump to this word"
+                        });
+                    }
+                });
+                first = last;
             }
-        });
+        }
+    });
     if let Some(action) = action {
         speech::perform(ed, action);
     }

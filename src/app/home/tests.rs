@@ -1223,7 +1223,7 @@ fn focus_editor_covers_the_canvas_and_keeps_the_script() {
     let content = ctx.content_rect();
     assert!(rect.width() >= content.width() - 200.0 && rect.height() >= content.height() - 60.0, "{rect:?} vs {content:?}");
     // Centered, with its own margins.
-    assert!((rect.center().x - content.center().x).abs() < 1.0 && (rect.center().y - content.center().y).abs() < 1.0);
+    assert!((rect.center().x - content.center().x).abs() < 1.0 && (rect.center().y - content.center().y).abs() < 1.0, "{rect:?} vs {content:?}");
     let labels: Vec<String> = text_shapes(&out).into_iter().map(|(t, ..)| t.replace('\n', " ")).collect();
     for label in ["Done", "Script", "2 words · about 3s at 150 words a minute · 1 pause", "Reading speed", "150 wpm"] {
         assert!(labels.iter().any(|l| l == label), "missing {label}: {labels:?}");
@@ -1240,13 +1240,20 @@ fn focus_editor_covers_the_canvas_and_keeps_the_script() {
     assert_eq!(tp.script, "One [pause 2] twoa", "typing went elsewhere: {}", tp.script);
     assert!(matches!(action, Action::SaveSettings), "the changed script wasn't saved");
 
+    // Enter adds a line to the script instead of pressing Done.
+    let (out, _) = render(&mut tp, vec![egui::Event::Key {
+        key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    assert_eq!(tp.script, "One [pause 2] twoa\n", "Enter didn't stay in the editor: {}", tp.script);
+    assert!(text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "Enter closed the focused editor");
+
     // Esc returns to the editor and keeps the script.
     render(&mut tp, vec![egui::Event::Key {
         key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
     }]);
     let (out, _) = render(&mut tp, vec![]);
     assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "Esc didn't close the editor");
-    assert_eq!(tp.script, "One [pause 2] twoa");
+    assert_eq!(tp.script, "One [pause 2] twoa\n");
 
     // Done closes it too.
     let (out, _) = render(&mut tp, vec![]);
@@ -1265,7 +1272,7 @@ fn focus_editor_covers_the_canvas_and_keeps_the_script() {
     show_panel.set(true);
     let (out, _) = render(&mut tp, vec![]);
     assert!(!text_shapes(&out).iter().any(|(t, ..)| t == "Done"), "the editor reopened by itself");
-    assert_eq!(tp.script, "One [pause 2] twoa");
+    assert_eq!(tp.script, "One [pause 2] twoa\n");
 }
 
 /// Recording setup with the Area source, on this Mac's main display.

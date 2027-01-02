@@ -41,13 +41,8 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
             widgets::panel_divider(ui);
         });
         let mut draft = ed.project.clone();
-        let area = egui::ScrollArea::vertical()
-            .id_salt("caption-options")
-            .max_height(limit)
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let surface = pal(ui).inspector;
-        let measured = widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+        let measured = widgets::panel_scroll(ui, "caption-options", limit, true, surface, |ui| {
             widgets::inspector_content(ui);
             captions(ui, ed, &mut draft);
             ui.min_rect().height()
@@ -60,13 +55,9 @@ fn ui_inner(ui: &mut Ui, ed: &mut Editor) {
         return;
     }
     let panel = (ed.selection == Selection::None).then_some(ed.tab);
-    let area = egui::ScrollArea::vertical()
-        .id_salt(("inspector", panel, std::mem::discriminant(&ed.selection)))
-        .auto_shrink(false)
-        // Long panels fade at their edges instead of showing a scrollbar handle.
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    // Long panels fade at their edges instead of showing a scrollbar handle.
     let surface = pal(ui).inspector;
-    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+    widgets::panel_scroll(ui, ("inspector", panel, std::mem::discriminant(&ed.selection)), f32::INFINITY, false, surface, |ui| {
         widgets::inspector_content(ui);
         let mut draft = ed.project.clone();
         if !matches!(ed.selection, Selection::Slice(_) | Selection::Mask(_)) {
@@ -673,19 +664,16 @@ fn caption_lines(ui: &mut Ui, ed: &mut Editor) {
     widgets::description(ui, &format!("{count} {unit} · Press Return for the next line"));
     panel::divider(ui);
     // Process Done before the rows so the focused draft commits on this frame.
-    let footer = ui.available_rect_before_wrap();
-    let footer = footer.with_min_y(footer.bottom() - theme::CONTROL_H);
-    let mut buttons = ui.new_child(egui::UiBuilder::new().id_salt("caption-footer").max_rect(footer));
-    if widgets::primary_sized(&mut buttons, "Done", footer.size()).clicked() {
+    let (done, body_height) = widgets::sticky_footer(ui, "caption-footer", |ui| {
+        widgets::primary_sized(ui, "Done", vec2(ui.available_width(), theme::CONTROL_H))
+    });
+    if done.clicked() {
         ed.editing_captions = false;
     }
     let mut seek = None;
     let mut edited = None;
     let row_id = |i| egui::Id::new(("caption-row", &ed.package.root, i));
-    let area = egui::ScrollArea::vertical().id_salt("caption-editor").auto_shrink([false, false])
-        .max_height((footer.top() - theme::GROUP_GAP - ui.cursor().top()).max(0.))
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    widgets::scroll_with_fades_on(ui, area, false, pal(ui).inspector, |ui, _| {
+    widgets::panel_scroll(ui, "caption-editor", body_height, false, pal(ui).inspector, |ui| {
         for i in 0..count {
             let (line, time, end) = if let Some(rows) = playback {
                 let line = &rows[i].line;

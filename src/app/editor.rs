@@ -988,10 +988,8 @@ impl Editor {
                     let tab = (self.selection == Selection::None).then_some(self.tab);
                     super::motion::tab_content(ui, egui::Id::new((&self.package.root, tab)));
                     if tab == Some(Tab::Teleprompter) {
-                        let area = egui::ScrollArea::vertical().id_salt("editor-script")
-                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
                         let surface = pal(ui).inspector;
-                        widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+                        widgets::panel_scroll(ui, "editor-script", f32::INFINITY, true, surface, |ui| {
                             widgets::inspector_content(ui);
                             chrome.script_panel(ui);
                         });

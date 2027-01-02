@@ -472,12 +472,25 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
             panel::title(ui, "Filler words found");
             let mixed = active && count > tl.speech.len();
             ui.add_space(-theme::ROW_GAP);
-            let area = egui::ScrollArea::vertical().id_salt("speech-joins")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .max_height((ui.available_height() - theme::GROUP_GAP - theme::CONTROL_H).max(128.))
-                .auto_shrink([false, true]);
+            let (_, body_height) = widgets::sticky_footer(ui, "speech-footer", |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let button = panel::action(ui, if active { "Restore all" } else { "Remove all" });
+                    if button.clicked() {
+                        action = Some(if active { Action::RestoreAll } else { Action::RemoveAll });
+                    }
+                    if mixed {
+                        widgets::context_menu(ui, &button).show(|ui| {
+                            widgets::menu_contents(ui, widgets::CONTEXT_MENU_W);
+                            if widgets::menu_item(ui, "Remove all", false).clicked() {
+                                action = Some(Action::RemoveAll);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            });
             let surface = pal(ui).inspector;
-            widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+            widgets::panel_scroll(ui, "speech-joins", body_height, true, surface, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let mut previous = 0.;
                 for (i, Filler { at, mark, command, selected, .. }) in rows.into_iter().enumerate() {
@@ -495,22 +508,6 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor) {
                         row.scroll_to_me(Some(Align::Center));
                         ed.speech.scroll_list = false;
                     }
-                }
-            });
-            ui.add_space(8.);
-            ui.add_enabled_ui(enabled, |ui| {
-                let button = panel::action(ui, if active { "Restore all" } else { "Remove all" });
-                if button.clicked() {
-                    action = Some(if active { Action::RestoreAll } else { Action::RemoveAll });
-                }
-                if mixed {
-                    widgets::context_menu(ui, &button).show(|ui| {
-                        widgets::menu_contents(ui, widgets::CONTEXT_MENU_W);
-                        if widgets::menu_item(ui, "Remove all", false).clicked() {
-                            action = Some(Action::RemoveAll);
-                            ui.close();
-                        }
-                    });
                 }
             });
         }

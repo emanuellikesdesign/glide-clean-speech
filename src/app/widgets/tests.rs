@@ -73,6 +73,37 @@ fn scroll_fade_tracks_the_rendered_offset() {
 }
 
 #[test]
+fn sticky_footer_pins_actions_above_a_scrolling_body() {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    crate::app::disable_animations(&ctx);
+    let mut done = None;
+    let mut body_height = 0.;
+    let out = crate::app::test_frame(&ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(240., 180.))),
+        ..Default::default()
+    }, |ui| {
+        let (response, height) = sticky_footer(ui, "footer-test", |ui| {
+            primary_sized(ui, "Done", vec2(ui.available_width(), theme::CONTROL_H))
+        });
+        body_height = height;
+        done = Some(response.rect);
+        panel_scroll(ui, "body-test", height, true, pal(ui).inspector, |ui| {
+            for i in 0..30 {
+                ui.label(format!("Row {i}"));
+            }
+        });
+    });
+    let done = done.expect("footer");
+    assert!((done.bottom() - 180.0).abs() < 0.01, "footer moved: {done:?}");
+    assert!((done.height() - theme::CONTROL_H).abs() < 0.01, "footer height: {done:?}");
+    assert!((body_height - (180.0 - theme::CONTROL_H - theme::GROUP_GAP)).abs() < 0.01, "body height: {body_height}");
+    assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "Done" && done.contains(text.visual_bounding_rect().center())
+    )));
+}
+
+#[test]
 fn scrim_curve_stays_opaque_at_the_edge_and_smooth_to_zero() {
     assert_eq!(scrim_alpha(0.), 1.);
     assert_eq!(scrim_alpha(1.), 0.);

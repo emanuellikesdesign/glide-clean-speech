@@ -252,7 +252,7 @@ fn a_modal_keeps_its_size_once_it_has_settled() {
             rects.push(rect);
         }
     }
-    let settled = &rects[2..];
+    let settled = &rects[1..];
     assert!(settled.windows(2).all(|pair| pair[0] == pair[1]), "the modal should stop moving: {rects:?}");
 }
 
@@ -316,6 +316,29 @@ fn enter_waits_while_the_primary_action_is_disabled_or_a_list_is_open() {
     step(&ctx, vec![], sample(id), list);
     let (response, _) = step(&ctx, vec![enter()], sample(id), list);
     assert_eq!(response.action, None, "Enter belongs to the open list");
+}
+
+#[test]
+fn a_modal_can_leave_enter_to_its_editor() {
+    let ctx = context(false);
+    let id = egui::Id::new("editor");
+    let modal = || Modal::new(id, "Script").submit_on_enter(false).actions([Action::primary("Done")]);
+    let mut script = String::from("Line one");
+    let mut field = None;
+    for _ in 0..2 {
+        let _ = step(&ctx, vec![], modal(), |ui| {
+            let editor = ui.add(egui::TextEdit::multiline(&mut script));
+            editor.request_focus();
+            field = Some(editor.id);
+        });
+    }
+    assert_eq!(ctx.memory(|m| m.focused()), field);
+    let (response, _) = step(&ctx, vec![enter()], modal(), |ui| {
+        let editor = ui.add(egui::TextEdit::multiline(&mut script));
+        assert_eq!(Some(editor.id), field, "the editor should keep its focus");
+    });
+    assert_eq!(response.action, None, "Enter should not close an editor");
+    assert_eq!(script.matches('\n').count(), 1, "Enter should reach the editor: {script:?}");
 }
 
 #[test]

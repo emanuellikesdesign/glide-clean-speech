@@ -3,7 +3,7 @@
 
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::widgets::text_edit::TextEditOutput;
-use egui::{Align2, Color32, CornerRadius, FontId, Galley, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Galley, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use super::super::{panel, theme::{self, pal}, widgets};
 use super::TeleprompterSettings;
@@ -285,82 +285,69 @@ pub(super) fn focus_editor(ui: &mut Ui, tp: &mut TeleprompterSettings) -> bool {
     let mut changed = false;
     let content = ctx.content_rect();
     let width = (content.width() - 2.0 * theme::TASK_GAP).clamp(320.0, 880.0);
-    let height = (content.height() - 2.0 * theme::TASK_GAP).max(FOCUSED_FIELD.size * 9.0);
-    let footer = theme::CONTROL_H + 2.0 * theme::GROUP_GAP;
-    let modal = egui::Modal::new(focus_edit_id())
-        .frame(
-            egui::Frame::new()
-                .fill(p.popover)
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(theme::GROUP_GAP)
-                .stroke(Stroke::new(1.0, p.control_border)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            ui.set_min_height(height);
-            ui.set_max_height(height);
-            ui.spacing_mut().item_spacing = vec2(theme::DETAIL_GAP, theme::DETAIL_GAP);
-            let top = ui.cursor().top();
-            ui.horizontal(|ui| {
-                ui.label(theme::text(theme::TypeRole::Title, "Script", p.text));
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_sized([72.0, theme::CONTROL_H], super::recording_button(ui, "Done")).clicked() {
-                        ui.close();
-                    }
-                });
-            });
-            let estimate = estimate(&Script::parse(&tp.script), tp.wpm);
-            if !estimate.is_empty() {
-                ui.label(theme::text(theme::TypeRole::Body, estimate, p.secondary));
-            }
-            let editor_top = ui.cursor().top() + theme::ROW_GAP;
-            let editor = Rect::from_min_size(
-                pos2(ui.cursor().left(), editor_top),
-                vec2(ui.available_width(), (top + height - editor_top - footer).max(FOCUSED_FIELD.size * 3.0)),
-            );
-            ui.painter().rect(editor, 8, p.field, Stroke::new(1.0, p.control_border), egui::StrokeKind::Inside);
-            let surface = p.field;
-            let area = egui::ScrollArea::vertical()
-                .id_salt("script-focus-text")
-                .max_height(editor.height() - 2.0 * theme::GROUP_GAP as f32)
-                .auto_shrink([false, true]);
-            ui.scope_builder(
-                egui::UiBuilder::new().max_rect(editor.shrink(theme::GROUP_GAP as f32)),
-                |ui| {
-                    widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
-                        edit(ui, &mut tp.script, FOCUSED_FIELD, focus_text_id(), |response, _| {
-                            changed |= response.changed();
-                        });
+    let estimate = estimate(&Script::parse(&tp.script), tp.wpm);
+    // The shared modal supplies the frame, title, estimate, Done row and the
+    // spaces between them. The script takes the rest of the canvas height,
+    // so the dialog keeps a group gap above and below it.
+    let frame_h = 2.0 * f32::from(theme::PANEL_INSET) + 2.0;
+    let description = if estimate.is_empty() { 0.0 } else { theme::ROW_GAP + theme::BODY_LINE_H };
+    let chrome = frame_h + theme::CONTROL_H + description + theme::GROUP_GAP + 2.0 * theme::GROUP_GAP + theme::CONTROL_H;
+    let body_height = (content.height() - 2.0 * theme::GROUP_GAP - chrome)
+        .max(FOCUSED_FIELD.size * 3.0 + theme::CONTROL_H + theme::GROUP_GAP);
+    let mut modal = widgets::modal::Modal::new(focus_edit_id(), "Script")
+        .width(width)
+        .submit_on_enter(false)
+        .actions([widgets::modal::Action::primary("Done")]);
+    if !estimate.is_empty() {
+        modal = modal.description(estimate);
+    }
+    let out = modal.show(ctx, |ui| {
+        let width = ui.available_width();
+        let (_, body) = ui.allocate_space(vec2(width, body_height));
+        let editor_height = (body.height() - theme::CONTROL_H - theme::GROUP_GAP).max(FOCUSED_FIELD.size * 3.0);
+        let editor = Rect::from_min_size(body.min, vec2(body.width(), editor_height));
+        ui.painter().rect(editor, 8, p.field, Stroke::new(1.0, p.control_border), egui::StrokeKind::Inside);
+        let surface = p.field;
+        let area = egui::ScrollArea::vertical()
+            .id_salt("script-focus-text")
+            .max_height(editor.height() - 2.0 * theme::GROUP_GAP as f32)
+            .auto_shrink([false, true]);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(editor.shrink(theme::GROUP_GAP as f32)),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(theme::DETAIL_GAP, theme::DETAIL_GAP);
+                widgets::scroll_with_fades_on(ui, area, false, surface, |ui, _| {
+                    edit(ui, &mut tp.script, FOCUSED_FIELD, focus_text_id(), |response, _| {
+                        changed |= response.changed();
                     });
-                },
-            );
-            if focus.opened == frame {
-                // Typing goes straight into the script.
-                ui.memory_mut(|m| m.request_focus(focus_text_id()));
+                });
+            },
+        );
+        if focus.opened == frame {
+            // Typing goes straight into the script.
+            ui.memory_mut(|m| m.request_focus(focus_text_id()));
+        }
+        let footer = Rect::from_min_size(
+            pos2(editor.left(), editor.bottom() + theme::GROUP_GAP as f32),
+            vec2(body.width(), theme::CONTROL_H),
+        );
+        let speed = Rect::from_min_size(footer.right_top() - vec2(220.0, 0.0), vec2(220.0, footer.height()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(speed), |ui| {
+            let mut wpm = f64::from(tp.wpm);
+            if widgets::scrub(ui, "Reading speed", &mut wpm, 80.0..=260.0, " wpm") {
+                tp.wpm = wpm as f32;
+                changed = true;
             }
-            let footer = Rect::from_min_size(
-                pos2(editor.left(), editor.bottom() + theme::GROUP_GAP as f32),
-                vec2(ui.available_width(), theme::CONTROL_H),
-            );
-            let speed = Rect::from_min_size(footer.right_top() - vec2(220.0, 0.0), vec2(220.0, footer.height()));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(speed), |ui| {
-                let mut wpm = f64::from(tp.wpm);
-                if widgets::scrub(ui, "Reading speed", &mut wpm, 80.0..=260.0, " wpm") {
-                    tp.wpm = wpm as f32;
-                    changed = true;
-                }
-            });
-            let markup = ui.painter().layout_job(theme::layout_job(
-                theme::TypeRole::Caption,
-                "Markup: [pause 2], [slow] … [/slow], [fast] … [/fast], *word*",
-                p.secondary,
-                (speed.left() - footer.left() - theme::ROW_GAP).max(0.0),
-            ));
-            ui.painter().galley(footer.left_center() - vec2(0.0, markup.size().y / 2.0), markup, p.secondary);
         });
-    // Esc closes the editor even when a tooltip is showing above it.
-    let escape = modal.is_top_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    if escape || modal.should_close() {
+        let markup = ui.painter().layout_job(theme::layout_job(
+            theme::TypeRole::Caption,
+            "Markup: [pause 2], [slow] … [/slow], [fast] … [/fast], *word*",
+            p.secondary,
+            (speed.left() - footer.left() - theme::ROW_GAP).max(0.0),
+        ));
+        ui.painter().galley(footer.left_center() - vec2(0.0, markup.size().y / 2.0), markup, p.secondary);
+    });
+    if out.closed || out.action.is_some() {
         ctx.data_mut(|d| d.insert_temp(focus_id(), Focus { open: false, opened: frame, frame }));
         ctx.memory_mut(|m| m.surrender_focus(focus_text_id()));
     }
